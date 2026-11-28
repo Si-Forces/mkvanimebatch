@@ -3,7 +3,7 @@
 import "fonts/Onest-wght.ttf";
 import "fonts/Unbounded-wght.ttf";
 import "fonts/JetBrainsMono-wght.ttf";
-import { Surface, Theme } from "theme.slint";
+import { GlassPaneShadows, Surface, Theme } from "theme.slint";
 import { AppearanceMenu, TitleBar } from "title-bar.slint";
 import { Focus, Pressable, Tip, TipCard } from "focus.slint";
 import { FontProbe } from "font-probe.slint";
@@ -155,7 +155,7 @@ export component App inherits Window {
     // outside the rounded surface then, as the Linux webview window is; opaque and square
     // elsewhere, as tauri.conf.json's Windows window.
     in property <bool> rounded: true;
-    background: rounded ? transparent : Theme.wall-base;
+    background: rounded && !root.maximized ? transparent : Theme.wall-base;
     resize-border-width: root.maximized ? 0px : 6px;
     default-font-family: "Onest";
     default-font-size: 13px;
@@ -459,6 +459,11 @@ export component App inherits Window {
     // style.css's .panes columns: narrower panes in a narrower window.
     property <length> side-width: root.width >= 1180px ? 220px : root.width >= 980px ? 200px : 196px;
     property <length> insp-width: root.width >= 1180px ? 320px : root.width >= 980px ? 280px : 248px;
+    // The bottom bar's height, copied only when it changes. The cached wallpaper layer reads it,
+    // and the bar's own height is marked dirty by every clock tick and telemetry sample (Slint
+    // marks dependents dirty before the new value is known), which would redraw the whole layer
+    // each time (#250).
+    property <length> bar-height;
 
     // A row picked in `mode`'s list: commits a typed subtitle field first, then marks the row at
     // once and asks the host.
@@ -504,65 +509,86 @@ export component App inherits Window {
         // A maximized window is square, or the desktop shows through the corners.
         border-radius: root.maximized || !root.rounded ? 0px : Theme.window-radius;
         clip: true;
-        background: Theme.wall-base;
 
-        // A few CJK glyphs, drawn all but transparent under the wallpaper, so the system's
-        // fallback fonts load with the first frame and not in the frame where a CJK name first
-        // scrolls in (#135). Each weight a CJK name is drawn at loads its own fallbacks (a row's
-        // name and a release head at 600, the Inspector's title at 700). Drawn for good: a timer
-        // from the window's creation can run out before a slow first frame (a cold start, the
-        // bench), and the glyphs then never load early.
-        for weight in [400, 600, 700]: Text {
-            x: 0;
-            y: 0;
-            text: "あア漢药【】";
-            font-weight: weight;
-            color: #00000001;
-            accessible-role: none;
-        }
-        // The same for the floating panes' blurred shadows (GlassPane: far blur and 3px near
-        // shadow): their first draw costs a missed vsync on the HD 4000 (the Log drawer's first
-        // open in the FrameStats bench), so tiny ones are drawn, all but transparent, from the
-        // first frame. CapButton's 8px shadow needs none: BottomBar draws it on frame 1.
+        // The wallpaper (--wall) and static pane tints (--side, --content, --panel), cached into
+        // one opaque GPU texture so scrolling blits a single image instead of re-shading 3
+        // full-window elliptical radial gradients and blending a full-screen pane tint pass every
+        // frame. Startup pre-warms (CJK fallback fonts and LogDrawer's two BoxShadowCache
+        // textures) sit behind the opaque base fill, so they draw only when the layer does (its
+        // size or tokens change: a resize, a theme or Reduce transparency change), never per frame.
         Rectangle {
-            x: 0;
-            y: 0;
-            width: 1px;
-            height: 1px;
-            // A shadow needs a fill to cast it.
-            background: #00000001;
-            drop-shadow-blur: Theme.pane-shadow-blur;
-            drop-shadow-color: #00000001;
-        }
-        Rectangle {
-            x: 0;
-            y: 0;
-            width: 1px;
-            height: 1px;
-            background: #00000001;
-            drop-shadow-blur: Theme.pane-shadow-near-blur;
-            drop-shadow-color: #00000001;
-        }
-
-        // The wallpaper (--wall): three soft elliptical blobs over the base, painted bottom to top
-        // so blob A sits over B over C as CSS lists them top to bottom.
-        Rectangle {
-            property <length> cx: parent.width * 0.58;
-            property <length> cy: parent.height * 0.42;
-            width: parent.width;
-            height: parent.height;
-            background: @radial-gradient(ellipse 760px 520px at self.cx self.cy, Theme.wall-c 0%, Theme.wall-c.transparentize(100%) 62%);
-        }
-        Rectangle {
-            width: parent.width;
-            height: parent.height;
-            background: @radial-gradient(ellipse 900px 620px at parent.width parent.height, Theme.wall-b 0%, Theme.wall-b.transparentize(100%) 58%);
-        }
-        Rectangle {
-            property <length> cx: parent.width * 0.06;
-            width: parent.width;
-            height: parent.height;
-            background: @radial-gradient(ellipse 1100px 700px at self.cx 0px, Theme.wall-a 0%, Theme.wall-a.transparentize(100%) 60%);
+            cache-rendering-hint: true;
+            // A few CJK glyphs per weight (#135), so the system's fallback fonts load on the first
+            // frame rather than when a CJK name first scrolls in.
+            for weight in [400, 600, 700]: Text {
+                x: 0;
+                y: 0;
+                text: "あア漢药【】";
+                font-weight: weight;
+                color: #00000001;
+                accessible-role: none;
+            }
+            // Pre-warms Skia's window-wide BoxShadowCache with LogDrawer's exact far (32/40px)
+            // and near (3px) translucent shadows so its first open during scroll hits the cache
+            // instead of running two full-pane GPU Gaussian blurs in one frame.
+            if Surface.gpu && log-drawer.width > 0px && log-drawer.height > 0px
+                && log-drawer.width + 80px <= parent.width
+                && log-drawer.height + 96px <= parent.height: GlassPaneShadows {
+                x: 40px;
+                y: 40px;
+                width: log-drawer.width;
+                height: log-drawer.height;
+            }
+            Rectangle {
+                background: Theme.wall-base;
+            }
+            Rectangle {
+                property <length> cx: parent.width * 0.58;
+                property <length> cy: parent.height * 0.42;
+                background: @radial-gradient(ellipse 760px 520px at self.cx self.cy, Theme.wall-c 0%, Theme.wall-c.transparentize(100%) 62%);
+            }
+            Rectangle {
+                background: @radial-gradient(ellipse 900px 620px at parent.width parent.height, Theme.wall-b 0%, Theme.wall-b.transparentize(100%) 58%);
+            }
+            Rectangle {
+                property <length> cx: parent.width * 0.06;
+                background: @radial-gradient(ellipse 1100px 700px at self.cx 0px, Theme.wall-a 0%, Theme.wall-a.transparentize(100%) 60%);
+            }
+            // Static translucent pane tints (TitleBar, Sidebar, QueuePane, InspectorPane,
+            // BottomBar), composited once over the wallpaper blobs.
+            Rectangle {
+                x: 0;
+                y: 0;
+                height: title-bar.height;
+                background: Theme.side;
+            }
+            Rectangle {
+                x: 0;
+                y: title-bar.height;
+                width: root.side-width;
+                height: max(0px, parent.height - title-bar.height - root.bar-height);
+                background: Theme.side;
+            }
+            Rectangle {
+                x: root.side-width;
+                y: title-bar.height;
+                width: max(0px, parent.width - root.side-width - root.insp-width);
+                height: max(0px, parent.height - title-bar.height - root.bar-height);
+                background: Theme.content;
+            }
+            Rectangle {
+                x: parent.width - root.insp-width;
+                y: title-bar.height;
+                width: root.insp-width;
+                height: max(0px, parent.height - title-bar.height - root.bar-height);
+                background: Theme.panel;
+            }
+            Rectangle {
+                x: 0;
+                y: parent.height - root.bar-height;
+                height: root.bar-height;
+                background: Theme.side;
+            }
         }
 
         // Window-level pointer watcher: compares the real window pointer against the active
@@ -644,10 +670,9 @@ export component App inherits Window {
 
                 HorizontalLayout {
                     // The sidebar (.side): the Pipeline's mode tabs, then the Library: its tree and Open
-                    // folder. The presets are P4.
+                    // folder. Its Theme.side fill is baked into the cached wallpaper layer above.
                     Rectangle {
                         width: root.side-width;
-                        background: Theme.side;
                         // The sidebar scrolls, as .side's overflow does: a folder of many releases
                         // keeps Open folder reachable.
                         ScrollView {
@@ -864,6 +889,12 @@ export component App inherits Window {
 
                 // The bottom bar (.bar) of the mode shown.
                 bottom-bar := BottomBar {
+                    init => {
+                        root.bar-height = self.height;
+                    }
+                    changed height => {
+                        root.bar-height = self.height;
+                    }
                     job: root.mode == Mode.remux ? root.remux-job : root.extract-job;
                     workers: root.chips.workers;
                     io-jobs: root.chips.io-jobs;
