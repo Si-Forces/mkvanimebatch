@@ -41,6 +41,9 @@ export component LogToggle inherits Pressable {
     background: Theme.field;
     border-width: 1px;
     border-color: Theme.edge;
+    // One cached layer on Skia: drawn again when its badge or state changes, not on every frame
+    // the list scrolls (#250).
+    cache-rendering-hint: true;
     accessible-label: "Log";
     accessible-description: badge.description;
     accessible-expandable: true;

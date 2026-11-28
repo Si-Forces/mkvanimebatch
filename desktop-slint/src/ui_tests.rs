@@ -3641,12 +3641,20 @@ fn tab_walks_the_custom_controls_in_order_and_enter_or_space_activates_them() {
 
     let mut walked = Vec::new();
     while walked.last().is_none_or(|last: &String| last != "Log") {
-        key(&app, Key::Tab);
+        // Settled: the focused row's Move up fades in over 150 ms before its opacity is read.
+        key_and_settle(&app, Key::Tab);
         walked.push(focused(&app));
         assert!(walked.len() < 400, "Tab reaches the Log toggle: {walked:?}");
         if focused(&app) == "check:remux:a00" {
             let shown = ElementHandle::find_by_accessible_label(&app, "Move up")
-                .filter(|up| up.computed_opacity() > 0.99)
+                .filter(|up| {
+                    up.query_descendants()
+                        .match_type_name("Path")
+                        .find_first()
+                        .expect("Move up chevron")
+                        .computed_opacity()
+                        > 0.99
+                })
                 .count();
             assert_eq!(shown, 1, "the focused row's Move up shows, no other's");
         }

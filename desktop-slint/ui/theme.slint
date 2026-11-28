@@ -159,6 +159,47 @@ export global Theme {
 // and a re-show would need another bump) (#254, upstream: slint-ui/slint#15205).
 export global Surface {
     in property <int> epoch;
+    // True on the Skia GPU renderer, where the cached wallpaper layer runs startup pre-warms once
+    // and keeps their textures in GPU caches. False on the software renderer, which does not cache
+    // layers and would otherwise re-blur hidden pre-warm shadows on every frame.
+    in property <bool> gpu;
+}
+
+// Shared two-layer drop-shadow caster for GlassPane and its startup pre-warm in app.slint, so
+// both construct identical BoxShadowOptions and hit Skia's window-wide BoxShadowCache.
+export component GlassPaneShadows inherits Rectangle {
+    in property <bool> dimmed;
+    border-radius: Theme.pane-radius;
+    property <color> fill: !Theme.glass ? Theme.float : self.dimmed ? Theme.glass-float-dim : Theme.glass-float;
+    property <float> fill-alpha: self.fill.alpha / 255.0;
+    // Split the translucent fill across outer (far shadow) and inner (1px/3px near shadow) so
+    // their composite alpha equals `fill-alpha` (1 - (1 - outer) * (1 - inner) == fill-alpha)
+    // while both rectangles cast drop shadows. Both Skia (`SrcIn`) and the software renderer
+    // weight a drop shadow by its casting rectangle's fill alpha, so setting `outer-alpha` to
+    // `Theme.shadow.alpha / 255` keeps the far shadow unattenuated while maximising `inner-alpha`
+    // (minimising near-shadow bleed under the translucent fill), and both shadow colours divide
+    // by their casting layer's alpha.
+    property <float> outer-alpha: self.fill-alpha >= 1.0 ? 1.0
+        : max(0.01, min(self.fill-alpha, Theme.shadow.alpha / 255.0));
+    property <float> inner-alpha: self.fill-alpha >= 1.0 ? 1.0
+        : max(0.01, (self.fill-alpha - self.outer-alpha) / (1.0 - self.outer-alpha));
+
+    // Outer far shadow + outer translucent fill.
+    Rectangle {
+        border-radius: root.border-radius;
+        background: root.fill.with-alpha(root.outer-alpha);
+        drop-shadow-blur: Theme.pane-shadow-blur;
+        drop-shadow-offset-y: Theme.pane-shadow-y;
+        drop-shadow-color: Theme.shadow.with-alpha(min(1.0, (Theme.shadow.alpha / 255.0) / root.outer-alpha));
+    }
+    // Near layer of --shadow (0 1px 3px), fill-only so the 1px rim does not alter the shadow mask.
+    Rectangle {
+        border-radius: root.border-radius;
+        background: root.fill.with-alpha(root.inner-alpha);
+        drop-shadow-blur: Theme.pane-shadow-near-blur;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: Theme.shadow-near.with-alpha(min(1.0, (Theme.shadow-near.alpha / 255.0) / root.inner-alpha));
+    }
 }
 
 // A floating pane (.glass): the log drawer, the settings sheet and the dialog card. While
@@ -173,67 +214,58 @@ export component GlassPane inherits Rectangle {
     in property <bool> dimmed;
     // Clips `@children` to `border-radius` without clipping the inner shadow below.
     in property <bool> clip-content;
-    property <color> fill: !Theme.glass ? Theme.float : self.dimmed ? Theme.glass-float-dim : Theme.glass-float;
-    property <float> fill-alpha: self.fill.alpha / 255.0;
-    // Split the translucent fill across outer (far shadow) and inner (1px/3px near shadow) so
-    // their composite alpha equals `fill-alpha` (1 - (1 - outer) * (1 - inner) == fill-alpha)
-    // while both rectangles cast drop shadows. Both Skia (`SrcIn`) and the software renderer
-    // weight a drop shadow by its casting rectangle's fill alpha, so setting `outer-alpha` to
-    // `Theme.shadow.alpha / 255` keeps the far shadow unattenuated while maximising `inner-alpha`
-    // (minimising near-shadow bleed under the translucent fill), and both shadow colours divide
-    // by their casting layer's alpha.
-    property <float> outer-alpha: self.fill-alpha >= 1.0 ? 1.0
-        : max(0.01, min(self.fill-alpha, Theme.shadow.alpha / 255.0));
-    property <float> inner-alpha: self.fill-alpha >= 1.0 ? 1.0
-        : max(0.01, (self.fill-alpha - self.outer-alpha) / (1.0 - self.outer-alpha));
     border-radius: Theme.pane-radius;
-    backdrop-blur: self.blur;
-    background: self.fill.with-alpha(self.outer-alpha);
-    drop-shadow-blur: Theme.pane-shadow-blur;
-    drop-shadow-offset-y: Theme.pane-shadow-y;
-    drop-shadow-color: Theme.shadow.with-alpha(min(1.0, (Theme.shadow.alpha / 255.0) / self.outer-alpha));
 
-    // Near layer of --shadow (0 1px 3px), fill-only so the 1px rim does not alter the shadow mask.
-    Rectangle {
+    // Sibling to the cached chrome below so Skia can cache the static chrome even under real
+    // backdrop-blur (`!layer_item.wraps_backdrop_blur()`).
+    if Theme.glass: Rectangle {
         border-radius: parent.border-radius;
-        background: root.fill.with-alpha(root.inner-alpha);
-        drop-shadow-blur: Theme.pane-shadow-near-blur;
-        drop-shadow-offset-y: 1px;
-        drop-shadow-color: Theme.shadow-near.with-alpha(min(1.0, (Theme.shadow-near.alpha / 255.0) / root.inner-alpha));
+        backdrop-blur: root.blur;
     }
-    // The pane's 1px rim.
+
+    // All static pane chrome (both shadows, both fills, rim, linear gradient and inset top
+    // highlight) cached into one premultiplied GPU texture so scrolling beneath an open pane blits
+    // one image instead of 7 translucent/clipped layers per frame.
     Rectangle {
-        border-radius: parent.border-radius;
-        border-width: 1px;
-        border-color: Theme.edge;
-    }
-    Rectangle {
-        y: 0;
-        height: parent.height * 0.38;
-        border-radius: parent.border-radius;
-        background: @linear-gradient(180deg, Theme.glass-hi 0%, Theme.glass-hi.transparentize(100%) 100%);
-    }
-    // .glass's `inset 0 1px 0 var(--hi)` curved top highlight inside the 1px rim (drawn with a
-    // clipped shifted border rather than inner-shadow-*, which Slint 1.19's software renderer skips).
-    Rectangle {
-        x: 1px;
-        y: 1px;
-        width: max(0px, parent.width - 2px);
-        height: max(0px, parent.height - 2px);
-        border-radius: max(0px, parent.border-radius - 1px);
-        clip: true;
+        cache-rendering-hint: true;
+        GlassPaneShadows {
+            border-radius: root.border-radius;
+            dimmed: root.dimmed;
+        }
+        // The pane's 1px rim.
         Rectangle {
-            x: -1px;
-            y: 0px;
-            width: parent.width + 2px;
-            height: parent.height + 2px;
-            border-radius: parent.border-radius + 1px;
+            border-radius: root.border-radius;
             border-width: 1px;
-            border-color: Theme.hi;
+            border-color: Theme.edge;
+        }
+        Rectangle {
+            y: 0;
+            height: parent.height * 0.38;
+            border-radius: root.border-radius;
+            background: @linear-gradient(180deg, Theme.glass-hi 0%, Theme.glass-hi.transparentize(100%) 100%);
+        }
+        // .glass's `inset 0 1px 0 var(--hi)` curved top highlight inside the 1px rim (drawn with a
+        // clipped shifted border rather than inner-shadow-*, which Slint 1.19's software renderer skips).
+        Rectangle {
+            x: 1px;
+            y: 1px;
+            width: max(0px, parent.width - 2px);
+            height: max(0px, parent.height - 2px);
+            border-radius: max(0px, root.border-radius - 1px);
+            clip: true;
+            Rectangle {
+                x: -1px;
+                y: 0px;
+                width: parent.width + 2px;
+                height: parent.height + 2px;
+                border-radius: parent.border-radius + 1px;
+                border-width: 1px;
+                border-color: Theme.hi;
+            }
         }
     }
     Rectangle {
-        border-radius: parent.border-radius;
+        border-radius: root.border-radius;
         clip: root.clip-content;
         @children
     }

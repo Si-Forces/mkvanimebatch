@@ -233,7 +233,7 @@ export component TitleBar inherits Rectangle {
     out property <length> menu-top: appearance-button.y + appearance-button.height;
 
     height: 46px;
-    background: Theme.side;
+    // Theme.side fill is baked into app.slint's cached wallpaper layer.
     accessible-role: window-title-bar;
     accessible-label: "MKV Anime Batch";
 

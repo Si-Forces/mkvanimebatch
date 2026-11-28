@@ -86,13 +86,14 @@ component Ring inherits Rectangle {
     width: 20px;
     height: 20px;
 
-    Path {
-        width: 20px;
-        height: 20px;
-        fit: preserve;
-        stroke: Theme.line;
-        stroke-width: 3px;
-        commands: "M 10 2 A 8 8 0 1 1 9.99 2";
+    Rectangle {
+        x: 0.5px;
+        y: 0.5px;
+        width: 19px;
+        height: 19px;
+        border-radius: 9.5px;
+        border-width: 3px;
+        border-color: Theme.line;
     }
     Path {
         width: 20px;
@@ -168,12 +169,15 @@ component Glyph inherits Rectangle {
 
 component ReorderButton inherits Pressable {
     in property <string> glyph;
+    // Applied on the leaf Path below rather than on this Pressable or its container: Slint 1.19's
+    // `Opacity::need_layer` gives an item whose content is more than one leaf an offscreen layer
+    // at any opacity but 1, even 0, every frame (#250).
+    in property <float> visual-opacity: 1.0;
     width: 22px;
     height: 18px;
     border-radius: 5px;
-    background: self.hovered && self.enabled ? Theme.sel : transparent;
-    // Dimmed while locked, as the other buttons are.
-    opacity: self.enabled ? 1 : Theme.disabled-opacity;
+    // The hover fill fades with the chevron.
+    background: self.hovered && self.enabled ? Theme.sel.with-alpha((Theme.sel.alpha / 255.0) * root.visual-opacity) : transparent;
 
     Path {
         x: (parent.width - self.width) / 2;
@@ -189,6 +193,7 @@ component ReorderButton inherits Pressable {
         stroke-line-cap: round;
         stroke-line-join: round;
         commands: root.glyph;
+        opacity: root.visual-opacity * (root.enabled ? 1 : Theme.disabled-opacity);
         accessible-role: none;
     }
 }
@@ -368,13 +373,17 @@ component EpRow inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     check := Pressable {
+                        // Dimmed via leaf fill/border/Path alpha while locked so scrolling during
+                        // a batch avoids an unbounded `save_layer` FBO per visible row.
+                        property <float> dim: root.locked ? Theme.disabled-opacity : 1;
                         width: 16px;
                         height: 16px;
                         border-radius: 4px;
-                        background: root.item.selected ? Theme.accent : Theme.field;
+                        background: root.item.selected
+                            ? Theme.accent.with-alpha((Theme.accent.alpha / 255.0) * self.dim)
+                            : Theme.field.with-alpha((Theme.field.alpha / 255.0) * self.dim);
                         border-width: root.item.selected ? 0px : 1.5px;
-                        border-color: Theme.mute;
-                        opacity: root.locked ? Theme.disabled-opacity : 1;
+                        border-color: Theme.mute.with-alpha((Theme.mute.alpha / 255.0) * self.dim);
                         enabled: !root.locked;
                         cursor: default;
                         focus-key: "check:" + root.key;
@@ -393,6 +402,7 @@ component EpRow inherits Rectangle {
                             stroke-width: 1.8px;
                             stroke-line-cap: round;
                             stroke-line-join: round;
+                            opacity: check.dim;
                             accessible-role: none;
                         }
                     }
@@ -407,13 +417,14 @@ component EpRow inherits Rectangle {
                     accessible-label: root.item.name;
                     accessible-description: root.item.meta;
                     clicked => { root.pick(); }
+                    // Leaf Text opacity avoids an unbounded `save_layer` FBO on unselected rows.
                     HorizontalLayout {
                         spacing: 12px;
-                        opacity: root.item.selected ? 1 : 0.45;
                         Text {
                             width: 44px;
                             text: root.item.num;
                             color: Theme.fg;
+                            opacity: root.item.selected ? 1 : 0.45;
                             font-family: "Unbounded";
                             font-size: 17px;
                             font-weight: 700;
@@ -427,6 +438,7 @@ component EpRow inherits Rectangle {
                             Text {
                                 text: root.item.name;
                                 color: Theme.fg;
+                                opacity: root.item.selected ? 1 : 0.45;
                                 font-weight: 600;
                                 line-height-factor: Theme.lh-body;
                                 overflow: elide;
@@ -435,6 +447,7 @@ component EpRow inherits Rectangle {
                             Text {
                                 text: root.item.meta;
                                 color: root.item.meta-error ? Theme.err : Theme.path;
+                                opacity: root.item.selected ? 1 : 0.45;
                                 font-size: 12px;
                                 line-height-factor: Theme.lh-body;
                                 overflow: elide;
@@ -491,15 +504,16 @@ component EpRow inherits Rectangle {
                 // (`Focus.restore`, `follow-key`) reaches them: a hidden scope still takes it.
                 // They fade in and out over 150ms, as .ep-reorder's transition (which style.css's
                 // prefers-reduced-motion rule keeps).
-                Rectangle {
+                reorder-box := Rectangle {
                     width: 22px;
                     visible: !root.filtered;
-                    opacity: body.has-hover || body.focus-within ? 1 : 0;
-                    animate opacity { duration: 150ms; easing: ease; }
+                    property <float> shown-opacity: body.has-hover || body.focus-within ? 1 : 0;
+                    animate shown-opacity { duration: 150ms; easing: ease; }
                     VerticalLayout {
                         alignment: center;
                         up := ReorderButton {
                             glyph: "M6 15l6-6 6 6";
+                            visual-opacity: reorder-box.shown-opacity;
                             enabled: !root.locked && !root.filtered;
                             focus-key: "up:" + root.key;
                             accessible-label: "Move up";
@@ -507,6 +521,7 @@ component EpRow inherits Rectangle {
                         }
                         down := ReorderButton {
                             glyph: "M6 9l6 6 6-6";
+                            visual-opacity: reorder-box.shown-opacity;
                             enabled: !root.locked && !root.filtered;
                             focus-key: "down:" + root.key;
                             accessible-label: "Move down";
@@ -737,7 +752,7 @@ export component QueuePane inherits Rectangle {
         }
     }
     property <bool> filtered: head.filter != QueueFilter.all;
-    background: Theme.content;
+    // Theme.content fill is baked into app.slint's cached wallpaper layer.
 
     VerticalLayout {
         // The list header (.list-head): its own height; the list or the card takes the rest.

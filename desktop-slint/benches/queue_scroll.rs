@@ -65,6 +65,11 @@ mod intents;
 #[allow(dead_code, unused_imports)]
 #[path = "../src/jobs.rs"]
 mod jobs;
+// The maximized window's opaque region, as the app sets it.
+#[cfg(target_os = "linux")]
+#[allow(dead_code, unused_imports)]
+#[path = "../src/opaque.rs"]
+mod opaque;
 #[allow(dead_code, unused_imports)]
 #[path = "../src/publisher.rs"]
 mod publisher;
@@ -84,7 +89,7 @@ mod settings;
 #[path = "../src/telemetry.rs"]
 mod telemetry;
 
-use mkv_anime_batch_slint_ui::{App, Mode, QueueFilter, Theme};
+use mkv_anime_batch_slint_ui::{App, Mode, QueueFilter, Surface, Theme};
 use mkv_desktop_core::actor::{ModeView, ViewState};
 use mkv_desktop_core::presentation::{
     bucket, filter_counts, library, status_label, status_title, status_tone, Tone,
@@ -363,6 +368,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     // blur instead, for P9's gate.
     let blur = std::env::var_os("MKV_BENCH_BLUR").is_some_and(|v| v == "1");
     app.global::<Theme>().set_glass(blur);
+    // Skia OpenGL, selected above, as the app sets it.
+    app.global::<Surface>().set_gpu(true);
     publisher::install_models(&app);
     app.window().set_maximized(true);
 
@@ -432,10 +439,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
 
     // When the frame started, for `filter_frame` and `run_reset_frame`: winit's RedrawRequested,
-    // before Slint's layout.
+    // before Slint's layout. The window also follows the app's opaque region (`opaque::follow`).
     let redraw = Rc::new(Cell::new(Instant::now()));
     let redraw_at = Rc::clone(&redraw);
+    #[cfg(target_os = "linux")]
+    let (opaque_app, last_transparent) = (app.as_weak(), Cell::new(None::<bool>));
     app.window().on_winit_window_event(move |_, event| {
+        #[cfg(target_os = "linux")]
+        if let Some(app) = opaque_app.upgrade() {
+            opaque::follow(&app, event, &last_transparent);
+        }
         if matches!(event, WindowEvent::RedrawRequested) {
             redraw_at.set(Instant::now());
         }
