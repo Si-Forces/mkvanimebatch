@@ -9,6 +9,8 @@ mod diagnostics;
 mod inspector;
 mod intents;
 mod jobs;
+#[cfg(target_os = "linux")]
+mod opaque;
 mod publisher;
 mod queue;
 mod renderer;
@@ -157,6 +159,7 @@ fn run(
     // Before the first frame: a saved theme pins the colour scheme from the start.
     appearance::wire(&app, renderer::config_dir(), choice.renderer);
     if choice.renderer == Renderer::OpenGl {
+        app.global::<Surface>().set_gpu(true);
         watch_start(
             &app,
             choice_dir.filter(|_| choice.forget_saved),
@@ -477,12 +480,18 @@ fn watch_window(app: &App, save: Option<PathBuf>, send: intents::Intents) -> Tim
     let tell = Rc::new(tell);
     let (seen, told) = (Rc::clone(&visibility), Rc::clone(&tell));
     let mut pending = save;
+    #[cfg(target_os = "linux")]
+    let last_transparent = Cell::new(None::<bool>);
     let pressed = app.as_weak();
     app.window().on_winit_window_event(move |_, event| {
         handle_window_tip_event(&pressed, event);
         // The borrow ends before `told` sends.
         let change = seen.borrow_mut().event(event);
         told(change);
+        #[cfg(target_os = "linux")]
+        if let Some(app) = pressed.upgrade() {
+            opaque::follow(&app, event, &last_transparent);
+        }
         if matches!(event, WindowEvent::RedrawRequested) {
             if let Some(dir) = pending.take() {
                 Timer::single_shot(

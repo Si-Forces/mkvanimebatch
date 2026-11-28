@@ -259,7 +259,7 @@ export component InspectorPane inherits Rectangle {
     // Picking "Custom tag…" puts the cursor in the tag field, made or already there.
     property <bool> focus-custom;
 
-    background: Theme.panel;
+    // Theme.panel fill is baked into app.slint's cached wallpaper layer.
 
     Rectangle {
         x: 0;

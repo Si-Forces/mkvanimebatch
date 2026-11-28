@@ -65,6 +65,9 @@ export component CapButton inherits Pressable {
     drop-shadow-offset-y: 2px;
     drop-shadow-blur: 8px;
     drop-shadow-color: Theme.cap-shadow;
+    // One cached layer on Skia: drawn again when its label or state changes, not on every frame
+    // the list scrolls (#250).
+    cache-rendering-hint: true;
     accessible-label: text;
     // .cap's inset 0 1px 0 rgba(255,255,255,.4) top crescent (drawn with a clipped shifted border
     // rather than inner-shadow-*, which Slint 1.19's software renderer skips).
@@ -252,7 +255,7 @@ export component BottomBar inherits Rectangle {
         }
     }
     height: bar.preferred-height;
-    background: Theme.side;
+    // Theme.side fill is baked into app.slint's cached wallpaper layer.
     Rectangle {
         y: 0;
         height: 1px;
