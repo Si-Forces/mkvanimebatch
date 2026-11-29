@@ -8,14 +8,14 @@ import { AppearanceMenu, TitleBar } from "title-bar.slint";
 import { Focus, Pressable, Tip, TipCard } from "focus.slint";
 import { FontProbe } from "font-probe.slint";
 import { ScrollView } from "std-widgets.slint";
-import { Mode, QueueFilter, QueueHead, QueuePane, QueueRow, RowMark, RowTone, Spin } from "queue.slint";
+import { Mode, QueueCounts, QueueFilter, QueueHead, QueuePane, QueueRow, RowMark, RowTone, Spin } from "queue.slint";
 import { CrumbPart, Inspector, InspectorPane, LibraryEntry, LibraryItem, Rung } from "inspector.slint";
 import { ChipTexts, DraftForm, GearButton, PresetItem, PresetRow, SettingsSheet, Sheet, SheetLimits } from "settings.slint";
 import { BottomBar, ConfirmDialog, DialogTexts, JobBar, StatusDot, StatusTone, Telemetry } from "jobs.slint";
 import { LogBadge, LogDrawer, LogRow, LogSerials, LogTone, LogToggle } from "log.slint";
 
 // FontProbe is test only; a .slint file cannot be compiled per cfg, so it ships (a few bytes).
-export { Surface, Theme, Focus, Tip, Spin, FontProbe, CrumbPart, Inspector, LibraryItem, Mode, QueueFilter, QueueHead, QueueRow, RowMark, RowTone, Rung, ChipTexts, DraftForm, PresetItem, Sheet, SheetLimits, DialogTexts, JobBar, StatusTone, Telemetry, LogBadge, LogRow, LogSerials, LogTone }
+export { Surface, Theme, Focus, Tip, Spin, FontProbe, CrumbPart, Inspector, LibraryItem, Mode, QueueCounts, QueueFilter, QueueHead, QueueRow, RowMark, RowTone, Rung, ChipTexts, DraftForm, PresetItem, Sheet, SheetLimits, DialogTexts, JobBar, StatusTone, Telemetry, LogBadge, LogRow, LogSerials, LogTone }
 
 // A mode's tab in the sidebar (.task-row): its icon, its name over what it does and its status
 // pill (a dot), then the gear that opens its settings sheet.
@@ -25,8 +25,14 @@ component ModeTab inherits Rectangle {
     // The icon's path, in a 24x24 viewbox.
     in property <string> icon;
     in property <bool> active;
-    in property <StatusTone> tone;
-    in property <string> status;
+    in property <JobBar> job;
+    // Keep the sidebar layer clean when only the bottom bar's clock or progress changes.
+    property <StatusTone> tone;
+    function update-status() {
+        self.tone = self.job.tone;
+    }
+    init => { self.update-status(); }
+    changed job => { self.update-status(); }
     callback clicked();
     callback settings();
     // .task-row .nav's 44px at least, taller when the subtitle wraps (its 7px padding each side).
@@ -47,7 +53,8 @@ component ModeTab inherits Rectangle {
         accessible-role: tab;
         accessible-label: root.title;
         // The pill's text, which the webview's tab reads out unless idle.
-        accessible-description: root.tone == StatusTone.idle ? "" : root.status;
+        // Read live: the copy above is only for the cached layer's pixels.
+        accessible-description: root.job.tone == StatusTone.idle ? "" : root.job.status;
         accessible-item-selected: root.active;
         clicked => { root.clicked(); }
     }
@@ -164,6 +171,8 @@ export component App inherits Window {
     // job holds the batch.
     in property <QueueHead> remux-head;
     in property <QueueHead> extract-head;
+    in property <QueueCounts> remux-counts;
+    in property <QueueCounts> extract-counts;
     in property <[QueueRow]> remux-rows;
     in property <[QueueRow]> extract-rows;
     in property <bool> busy;
@@ -459,12 +468,7 @@ export component App inherits Window {
     // style.css's .panes columns: narrower panes in a narrower window.
     property <length> side-width: root.width >= 1180px ? 220px : root.width >= 980px ? 200px : 196px;
     property <length> insp-width: root.width >= 1180px ? 320px : root.width >= 980px ? 280px : 248px;
-    // The bottom bar's height, copied only when it changes. The cached wallpaper layer reads it,
-    // and the bar's own height is marked dirty by every clock tick and telemetry sample (Slint
-    // marks dependents dirty before the new value is known), which would redraw the whole layer
-    // each time (#250).
-    property <length> bar-height;
-
+    property <length> queue-width: max(0px, root.width - root.side-width - root.insp-width);
     // A row picked in `mode`'s list: commits a typed subtitle field first, then marks the row at
     // once and asks the host.
     function pick(mode: Mode, id: string) {
@@ -509,87 +513,6 @@ export component App inherits Window {
         // A maximized window is square, or the desktop shows through the corners.
         border-radius: root.maximized || !root.rounded ? 0px : Theme.window-radius;
         clip: true;
-
-        // The wallpaper (--wall) and static pane tints (--side, --content, --panel), cached into
-        // one opaque GPU texture so scrolling blits a single image instead of re-shading 3
-        // full-window elliptical radial gradients and blending a full-screen pane tint pass every
-        // frame. Startup pre-warms (CJK fallback fonts and LogDrawer's two BoxShadowCache
-        // textures) sit behind the opaque base fill, so they draw only when the layer does (its
-        // size or tokens change: a resize, a theme or Reduce transparency change), never per frame.
-        Rectangle {
-            cache-rendering-hint: true;
-            // A few CJK glyphs per weight (#135), so the system's fallback fonts load on the first
-            // frame rather than when a CJK name first scrolls in.
-            for weight in [400, 600, 700]: Text {
-                x: 0;
-                y: 0;
-                text: "あア漢药【】";
-                font-weight: weight;
-                color: #00000001;
-                accessible-role: none;
-            }
-            // Pre-warms Skia's window-wide BoxShadowCache with LogDrawer's exact far (32/40px)
-            // and near (3px) translucent shadows so its first open during scroll hits the cache
-            // instead of running two full-pane GPU Gaussian blurs in one frame.
-            if Surface.gpu && log-drawer.width > 0px && log-drawer.height > 0px
-                && log-drawer.width + 80px <= parent.width
-                && log-drawer.height + 96px <= parent.height: GlassPaneShadows {
-                x: 40px;
-                y: 40px;
-                width: log-drawer.width;
-                height: log-drawer.height;
-            }
-            Rectangle {
-                background: Theme.wall-base;
-            }
-            Rectangle {
-                property <length> cx: parent.width * 0.58;
-                property <length> cy: parent.height * 0.42;
-                background: @radial-gradient(ellipse 760px 520px at self.cx self.cy, Theme.wall-c 0%, Theme.wall-c.transparentize(100%) 62%);
-            }
-            Rectangle {
-                background: @radial-gradient(ellipse 900px 620px at parent.width parent.height, Theme.wall-b 0%, Theme.wall-b.transparentize(100%) 58%);
-            }
-            Rectangle {
-                property <length> cx: parent.width * 0.06;
-                background: @radial-gradient(ellipse 1100px 700px at self.cx 0px, Theme.wall-a 0%, Theme.wall-a.transparentize(100%) 60%);
-            }
-            // Static translucent pane tints (TitleBar, Sidebar, QueuePane, InspectorPane,
-            // BottomBar), composited once over the wallpaper blobs.
-            Rectangle {
-                x: 0;
-                y: 0;
-                height: title-bar.height;
-                background: Theme.side;
-            }
-            Rectangle {
-                x: 0;
-                y: title-bar.height;
-                width: root.side-width;
-                height: max(0px, parent.height - title-bar.height - root.bar-height);
-                background: Theme.side;
-            }
-            Rectangle {
-                x: root.side-width;
-                y: title-bar.height;
-                width: max(0px, parent.width - root.side-width - root.insp-width);
-                height: max(0px, parent.height - title-bar.height - root.bar-height);
-                background: Theme.content;
-            }
-            Rectangle {
-                x: parent.width - root.insp-width;
-                y: title-bar.height;
-                width: root.insp-width;
-                height: max(0px, parent.height - title-bar.height - root.bar-height);
-                background: Theme.panel;
-            }
-            Rectangle {
-                x: 0;
-                y: parent.height - root.bar-height;
-                height: root.bar-height;
-                background: Theme.side;
-            }
-        }
 
         // Window-level pointer watcher: compares the real window pointer against the active
         // TipArea/Pressable's last reported position so a tooltip can never stay stuck after its
@@ -653,373 +576,472 @@ export component App inherits Window {
                     }
                     reject
                 }
-            VerticalLayout {
-                title-bar := TitleBar {
-                    appearance-open: root.appearance-open;
-                    appearance => {
-                        if root.appearance-open {
-                            root.close-appearance();
-                        } else {
-                            root.appearance-open = true;
-                        }
+                // Cache the opaque wallpaper and its pane tints together. The first frame
+                // draws the drawer behind it to warm the chrome and any blur.
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: root.width;
+                    height: root.height;
+                    cache-rendering-hint: true;
+                    // A few CJK glyphs per weight (#135), so the system's fallback fonts load on the first
+                    // frame rather than when a CJK name first scrolls in.
+                    for weight in [400, 600, 700]: Text {
+                        x: 0;
+                        y: 0;
+                        text: "あア漢药【】";
+                        font-weight: weight;
+                        color: #00000001;
+                        accessible-role: none;
                     }
-                    close => { root.close-window(); }
-                    minimize => { root.minimize-window(); }
-                    toggle-maximize => { root.maximized = !root.maximized; }
+                    // Keep the shadow cache warm when a resize or theme change invalidates the chrome.
+                    if Surface.gpu && log-drawer.width > 0px && log-drawer.height > 0px
+                        && log-drawer.width + 80px <= parent.width
+                        && log-drawer.height + 96px <= parent.height: GlassPaneShadows {
+                        x: 40px;
+                        y: 40px;
+                        width: log-drawer.width;
+                        height: log-drawer.height;
+                    }
+                    Rectangle {
+                        background: Theme.wall-base;
+                    }
+                    Rectangle {
+                        property <length> cx: parent.width * 0.58;
+                        property <length> cy: parent.height * 0.42;
+                        background: @radial-gradient(ellipse 760px 520px at self.cx self.cy, Theme.wall-c 0%, Theme.wall-c.transparentize(100%) 62%);
+                    }
+                    Rectangle {
+                        background: @radial-gradient(ellipse 900px 620px at parent.width parent.height, Theme.wall-b 0%, Theme.wall-b.transparentize(100%) 58%);
+                    }
+                    Rectangle {
+                        property <length> cx: parent.width * 0.06;
+                        background: @radial-gradient(ellipse 1100px 700px at self.cx 0px, Theme.wall-a 0%, Theme.wall-a.transparentize(100%) 60%);
+                    }
+                    // Static translucent pane tints (TitleBar, Sidebar, QueuePane, InspectorPane,
+                    // BottomBar), composited once over the wallpaper blobs.
+                    Rectangle {
+                        x: 0;
+                        y: 0;
+                        height: title-bar.height;
+                        background: Theme.side;
+                    }
+                    Rectangle {
+                        x: 0;
+                        y: title-bar.height;
+                        width: root.side-width;
+                        height: panes.height;
+                        background: Theme.side;
+                    }
+                    Rectangle {
+                        x: root.side-width;
+                        y: title-bar.height;
+                        width: root.queue-width;
+                        height: panes.height;
+                        background: Theme.content;
+                    }
+                    Rectangle {
+                        x: parent.width - root.insp-width;
+                        y: title-bar.height;
+                        width: root.insp-width;
+                        height: panes.height;
+                        background: Theme.panel;
+                    }
+                    Rectangle {
+                        x: 0;
+                        y: parent.height - bottom-bar.height;
+                        height: bottom-bar.height;
+                        background: Theme.side;
+                    }
                 }
 
-                HorizontalLayout {
-                    // The sidebar (.side): the Pipeline's mode tabs, then the Library: its tree and Open
-                    // folder. Its Theme.side fill is baked into the cached wallpaper layer above.
-                    Rectangle {
-                        width: root.side-width;
-                        // The sidebar scrolls, as .side's overflow does: a folder of many releases
-                        // keeps Open folder reachable.
-                        ScrollView {
-                            content-width: self.visible-width;
-                            content-height: side.preferred-height;
-                            side := VerticalLayout {
-                                width: parent.width;
-                                padding-top: 14px;
-                                padding-bottom: 14px;
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                spacing: 2px;
-                                alignment: start;
-                                SideHeading { text: "PIPELINE"; }
-                                remux-tab := ModeTab {
-                                    title: "Remux";
-                                    subtitle: "FLAC → Opus, mux subs";
-                                    // A film strip.
-                                    icon: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M7 4v16 M17 4v16 M3 9h4 M3 15h4 M17 9h4 M17 15h4";
-                                    active: root.mode == Mode.remux;
-                                    tone: root.remux-job.tone;
-                                    status: root.remux-job.status;
-                                    clicked => {
-                                        root.leave-field();
-                                        root.mode = Mode.remux;
-                                    }
-                                    settings => { root.open-from-gear(Mode.remux); }
-                                }
-                                extract-tab := ModeTab {
-                                    title: "Extract";
-                                    subtitle: "Subs, fonts, chapters";
-                                    // A screen with subtitle lines.
-                                    icon: "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M7 15h4 M13 15h4 M7 11h10";
-                                    active: root.mode == Mode.extract;
-                                    tone: root.extract-job.tone;
-                                    status: root.extract-job.status;
-                                    clicked => {
-                                        root.leave-field();
-                                        root.mode = Mode.extract;
-                                    }
-                                    settings => { root.open-from-gear(Mode.extract); }
-                                }
-                                // .side's 18px gap between groups, less the 2px spacing on each side.
-                                Rectangle { height: 14px; }
-                                SideHeading { text: "LIBRARY"; }
-                                // .library-tree: a cell even when empty, as the webview's empty
-                                // div takes the group's 2px gap on each side.
-                                VerticalLayout {
+                Rectangle {
+                    title-bar := TitleBar {
+                        x: 0;
+                        y: 0;
+                        width: root.width;
+                        cache-rendering-hint: Surface.gpu;
+                        appearance-open: root.appearance-open;
+                        appearance => {
+                            if root.appearance-open {
+                                root.close-appearance();
+                            } else {
+                                root.appearance-open = true;
+                            }
+                        }
+                        close => { root.close-window(); }
+                        minimize => { root.minimize-window(); }
+                        toggle-maximize => { root.maximized = !root.maximized; }
+                    }
+
+                    // Each pane's geometry follows the window and bar sizes. Changes to text
+                    // or counts inside one pane leave the other panes' cached content alone.
+                    panes := Rectangle {
+                        x: 0;
+                        y: title-bar.height;
+                        width: root.width;
+                        height: max(0px, root.height - self.y - bottom-bar.height);
+                        // The sidebar (.side): the Pipeline's mode tabs, then the Library: its tree and Open
+                        // folder. Its Theme.side fill is baked into the cached wallpaper layer above.
+                        Rectangle {
+                            x: 0;
+                            y: 0;
+                            width: root.side-width;
+                            height: parent.height;
+                            cache-rendering-hint: Surface.gpu;
+                            // The sidebar scrolls, as .side's overflow does: a folder of many releases
+                            // keeps Open folder reachable.
+                            ScrollView {
+                                content-width: self.visible-width;
+                                content-height: side.preferred-height;
+                                side := VerticalLayout {
+                                    width: parent.width;
+                                    padding-top: 14px;
+                                    padding-bottom: 14px;
+                                    padding-left: 10px;
+                                    padding-right: 10px;
                                     spacing: 2px;
-                                    for item in root.library: LibraryEntry {
-                                        item: item;
-                                        tip-owner: "library:" + root.mode-name;
+                                    alignment: start;
+                                    SideHeading { text: "PIPELINE"; }
+                                    remux-tab := ModeTab {
+                                        title: "Remux";
+                                        subtitle: "FLAC → Opus, mux subs";
+                                        // A film strip.
+                                        icon: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M7 4v16 M17 4v16 M3 9h4 M3 15h4 M17 9h4 M17 15h4";
+                                        active: root.mode == Mode.remux;
+                                        job: root.remux-job;
                                         clicked => {
                                             root.leave-field();
-                                            root.reveal-release(item.release, item.root);
+                                            root.mode = Mode.remux;
                                         }
+                                        settings => { root.open-from-gear(Mode.remux); }
                                     }
-                                }
-                                OpenFolderNav {
-                                    enabled: !root.locked;
-                                    clicked => {
-                                        root.leave-field();
-                                        root.open-folder();
+                                    extract-tab := ModeTab {
+                                        title: "Extract";
+                                        subtitle: "Subs, fonts, chapters";
+                                        // A screen with subtitle lines.
+                                        icon: "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M7 15h4 M13 15h4 M7 11h10";
+                                        active: root.mode == Mode.extract;
+                                        job: root.extract-job;
+                                        clicked => {
+                                            root.leave-field();
+                                            root.mode = Mode.extract;
+                                        }
+                                        settings => { root.open-from-gear(Mode.extract); }
                                     }
-                                }
-                                // The Preset Profiles (#preset-list), remux's only.
-                                if root.mode == Mode.remux: VerticalLayout {
-                                    spacing: 2px;
+                                    // .side's 18px gap between groups, less the 2px spacing on each side.
                                     Rectangle { height: 14px; }
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        SideHeading { text: "PRESET"; }
-                                        Rectangle { horizontal-stretch: 1; }
-                                        // .locked-label: a lock before the word, at the heading's
-                                        // right edge (justify-content: space-between), inside the
-                                        // h2's 8px padding and over its 4px margin.
-                                        if root.busy: VerticalLayout {
-                                            padding-right: 8px;
-                                            padding-bottom: 4px;
-                                            HorizontalLayout {
-                                                spacing: 4px;
-                                                Rectangle {
-                                                    y: (parent.height - self.height) / 2;
-                                                    width: 11px;
-                                                    height: 11px;
-                                                    // Grow the Path by stroke-width to cancel Slint's default-fit inset.
-                                                    Path {
-                                                        x: -self.stroke-width / 2;
-                                                        y: -self.stroke-width / 2;
-                                                        width: parent.width + self.stroke-width;
-                                                        height: parent.height + self.stroke-width;
-                                                        viewbox-width: 24;
-                                                        viewbox-height: 24;
-                                                        stroke: Theme.warn;
-                                                        // The SVG's 2.4 in its 24-unit viewbox.
-                                                        stroke-width: 2.4px * 11 / 24;
-                                                        stroke-line-cap: round;
-                                                        commands: "M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2z M8 11V7a4 4 0 0 1 8 0v4";
-                                                        accessible-role: none;
-                                                    }
-                                                }
-                                                Text {
-                                                    text: "Locked";
-                                                    color: Theme.warn;
-                                                    font-size: 11px;
-                                                    font-weight: 500;
-                                                    line-height-factor: Theme.lh-body;
-                                                }
+                                    SideHeading { text: "LIBRARY"; }
+                                    // .library-tree: a cell even when empty, as the webview's empty
+                                    // div takes the group's 2px gap on each side.
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        for item in root.library: LibraryEntry {
+                                            item: item;
+                                            tip-owner: "library:" + root.mode-name;
+                                            clicked => {
+                                                root.leave-field();
+                                                root.reveal-release(item.release, item.root);
                                             }
                                         }
                                     }
-                                    for item in root.presets: PresetRow {
-                                        item: item;
+                                    OpenFolderNav {
                                         enabled: !root.locked;
                                         clicked => {
                                             root.leave-field();
-                                            Sheet.pick-preset(item.id);
+                                            root.open-folder();
+                                        }
+                                    }
+                                    // The Preset Profiles (#preset-list), remux's only.
+                                    if root.mode == Mode.remux: VerticalLayout {
+                                        spacing: 2px;
+                                        Rectangle { height: 14px; }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            SideHeading { text: "PRESET"; }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            // .locked-label: a lock before the word, at the heading's
+                                            // right edge (justify-content: space-between), inside the
+                                            // h2's 8px padding and over its 4px margin.
+                                            if root.busy: VerticalLayout {
+                                                padding-right: 8px;
+                                                padding-bottom: 4px;
+                                                HorizontalLayout {
+                                                    spacing: 4px;
+                                                    Rectangle {
+                                                        y: (parent.height - self.height) / 2;
+                                                        width: 11px;
+                                                        height: 11px;
+                                                        // Grow the Path by stroke-width to cancel Slint's default-fit inset.
+                                                        Path {
+                                                            x: -self.stroke-width / 2;
+                                                            y: -self.stroke-width / 2;
+                                                            width: parent.width + self.stroke-width;
+                                                            height: parent.height + self.stroke-width;
+                                                            viewbox-width: 24;
+                                                            viewbox-height: 24;
+                                                            stroke: Theme.warn;
+                                                            // The SVG's 2.4 in its 24-unit viewbox.
+                                                            stroke-width: 2.4px * 11 / 24;
+                                                            stroke-line-cap: round;
+                                                            commands: "M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2z M8 11V7a4 4 0 0 1 8 0v4";
+                                                            accessible-role: none;
+                                                        }
+                                                    }
+                                                    Text {
+                                                        text: "Locked";
+                                                        color: Theme.warn;
+                                                        font-size: 11px;
+                                                        font-weight: 500;
+                                                        line-height-factor: Theme.lh-body;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        for item in root.presets: PresetRow {
+                                            item: item;
+                                            enabled: !root.locked;
+                                            clicked => {
+                                                root.leave-field();
+                                                Sheet.pick-preset(item.id);
+                                            }
                                         }
                                     }
                                 }
                             }
+                            Rectangle {
+                                x: parent.width - 1px;
+                                width: 1px;
+                                background: Theme.line;
+                            }
                         }
+
+                        // One pane per mode, as the webview has one list per mode: both stay alive, so the
+                        // hidden one keeps its scroll exactly (a ListView made again places its rows by an
+                        // estimated row height).
                         Rectangle {
-                            x: parent.width - 1px;
-                            width: 1px;
-                            background: Theme.line;
+                            x: root.side-width;
+                            y: 0;
+                            width: root.queue-width;
+                            height: parent.height;
+                            remux-pane := QueuePane {
+                                width: parent.width;
+                                height: parent.height;
+                                visible: root.mode == Mode.remux;
+                                name: "remux";
+                                head: root.remux-head;
+                                counts: root.remux-counts;
+                                rows: root.remux-rows;
+                                list-scroll <=> root.remux-scroll;
+                                busy: root.busy;
+                                locked: root.locked;
+                                pending-inspect: root.remux-pending-inspect;
+                                set-selected(id, selected) => { root.set-selected(id, selected); }
+                                set-all-selected(selected) => { root.set-all-selected(selected); }
+                                reorder(id, up) => { root.reorder(id, up); }
+                                inspect(id) => { root.pick(Mode.remux, id); }
+                                set-filter(filter) => {
+                                    root.leave-field();
+                                    root.set-filter(filter);
+                                }
+                                open-folder => {
+                                    root.leave-field();
+                                    root.open-folder();
+                                }
+                            }
+                            extract-pane := QueuePane {
+                                width: parent.width;
+                                height: parent.height;
+                                visible: root.mode == Mode.extract;
+                                name: "extract";
+                                head: root.extract-head;
+                                counts: root.extract-counts;
+                                rows: root.extract-rows;
+                                list-scroll <=> root.extract-scroll;
+                                busy: root.busy;
+                                locked: root.locked;
+                                pending-inspect: root.extract-pending-inspect;
+                                set-selected(id, selected) => { root.set-selected(id, selected); }
+                                set-all-selected(selected) => { root.set-all-selected(selected); }
+                                reorder(id, up) => { root.reorder(id, up); }
+                                inspect(id) => { root.pick(Mode.extract, id); }
+                                set-filter(filter) => {
+                                    root.leave-field();
+                                    root.set-filter(filter);
+                                }
+                                open-folder => {
+                                    root.leave-field();
+                                    root.open-folder();
+                                }
+                            }
+                        }
+
+                        // The Episode Inspector (.insp) of the mode shown; the subtitle section is remux's.
+                        insp-pane := InspectorPane {
+                            x: root.width - root.insp-width;
+                            y: 0;
+                            width: root.insp-width;
+                            height: parent.height;
+                            name: root.mode-name;
+                            insp: root.mode == Mode.remux ? root.remux-inspector : root.extract-inspector;
+                            ladder: root.sub-ladder;
+                            options: root.sub-options;
+                            languages: root.sub-languages;
+                            busy: root.locked;
+                            choice <=> root.sub-choice;
+                            language <=> root.sub-language;
+                            custom-language <=> root.sub-custom;
+                            track-title <=> root.sub-title;
+                            offset <=> root.sub-offset;
+                            dirty <=> root.sub-dirty;
+                            choose(index) => { root.choose-subtitle(index); }
+                            choose-language(index) => { root.choose-language(index); }
+                            language-tag-edited(text) => { root.language-tag-edited(text); }
+                            // A typed field commits first, then clears. Reset goes with the
+                            // assignment, and a removed focused control leaves no key target: the
+                            // window's keys take the focus first, so Esc and Ctrl+T still act.
+                            reset => {
+                                root.leave-field();
+                                keys.focus();
+                                root.reset-subtitle();
+                            }
+                            options-changed => { root.subtitle-options-changed(); }
                         }
                     }
 
-                    // One pane per mode, as the webview has one list per mode: both stay alive, so the
-                    // hidden one keeps its scroll exactly (a ListView made again places its rows by an
-                    // estimated row height).
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        remux-pane := QueuePane {
-                            width: parent.width;
-                            height: parent.height;
-                            visible: root.mode == Mode.remux;
-                            name: "remux";
-                            head: root.remux-head;
-                            rows: root.remux-rows;
-                            list-scroll <=> root.remux-scroll;
-                            busy: root.busy;
-                            locked: root.locked;
-                            pending-inspect: root.remux-pending-inspect;
-                            set-selected(id, selected) => { root.set-selected(id, selected); }
-                            set-all-selected(selected) => { root.set-all-selected(selected); }
-                            reorder(id, up) => { root.reorder(id, up); }
-                            inspect(id) => { root.pick(Mode.remux, id); }
-                            set-filter(filter) => {
-                                root.leave-field();
-                                root.set-filter(filter);
-                            }
-                            open-folder => {
-                                root.leave-field();
-                                root.open-folder();
-                            }
-                        }
-                        extract-pane := QueuePane {
-                            width: parent.width;
-                            height: parent.height;
-                            visible: root.mode == Mode.extract;
-                            name: "extract";
-                            head: root.extract-head;
-                            rows: root.extract-rows;
-                            list-scroll <=> root.extract-scroll;
-                            busy: root.busy;
-                            locked: root.locked;
-                            pending-inspect: root.extract-pending-inspect;
-                            set-selected(id, selected) => { root.set-selected(id, selected); }
-                            set-all-selected(selected) => { root.set-all-selected(selected); }
-                            reorder(id, up) => { root.reorder(id, up); }
-                            inspect(id) => { root.pick(Mode.extract, id); }
-                            set-filter(filter) => {
-                                root.leave-field();
-                                root.set-filter(filter);
-                            }
-                            open-folder => {
-                                root.leave-field();
-                                root.open-folder();
-                            }
-                        }
-                    }
-
-                    // The Episode Inspector (.insp) of the mode shown; the subtitle section is remux's.
-                    insp-pane := InspectorPane {
-                        width: root.insp-width;
-                        name: root.mode-name;
-                        insp: root.mode == Mode.remux ? root.remux-inspector : root.extract-inspector;
-                        ladder: root.sub-ladder;
-                        options: root.sub-options;
-                        languages: root.sub-languages;
-                        busy: root.locked;
-                        choice <=> root.sub-choice;
-                        language <=> root.sub-language;
-                        custom-language <=> root.sub-custom;
-                        track-title <=> root.sub-title;
-                        offset <=> root.sub-offset;
-                        dirty <=> root.sub-dirty;
-                        choose(index) => { root.choose-subtitle(index); }
-                        choose-language(index) => { root.choose-language(index); }
-                        language-tag-edited(text) => { root.language-tag-edited(text); }
-                        // A typed field commits first, then clears. Reset goes with the
-                        // assignment, and a removed focused control leaves no key target: the
-                        // window's keys take the focus first, so Esc and Ctrl+T still act.
-                        reset => {
+                    // The bottom bar (.bar) of the mode shown.
+                    bottom-bar := BottomBar {
+                        x: 0;
+                        y: root.height - self.height;
+                        width: root.width;
+                        job: root.mode == Mode.remux ? root.remux-job : root.extract-job;
+                        workers: root.chips.workers;
+                        io-jobs: root.chips.io-jobs;
+                        run-pending: root.run-pending;
+                        telemetry: root.telemetry;
+                        // A typed subtitle field commits first, as the webview's blur does.
+                        run => {
                             root.leave-field();
-                            keys.focus();
-                            root.reset-subtitle();
+                            root.run();
                         }
-                        options-changed => { root.subtitle-options-changed(); }
-                    }
-                }
-
-                // The bottom bar (.bar) of the mode shown.
-                bottom-bar := BottomBar {
-                    init => {
-                        root.bar-height = self.height;
-                    }
-                    changed height => {
-                        root.bar-height = self.height;
-                    }
-                    job: root.mode == Mode.remux ? root.remux-job : root.extract-job;
-                    workers: root.chips.workers;
-                    io-jobs: root.chips.io-jobs;
-                    run-pending: root.run-pending;
-                    telemetry: root.telemetry;
-                    // A typed subtitle field commits first, as the webview's blur does.
-                    run => {
-                        root.leave-field();
-                        root.run();
-                    }
-                    stop => {
-                        root.leave-field();
-                        root.stop();
-                    }
-                    focus-left => { root.focus-keys(); }
-                    log-toggle := LogToggle {
-                        y: (parent.height - self.height) / 2;
-                        open: root.log-open;
-                        badge: root.mode == Mode.remux ? root.remux-log-badge : root.extract-log-badge;
-                        clicked => {
-                            if root.log-open {
-                                root.close-log();
-                            } else {
-                                root.log-open = true;
+                        stop => {
+                            root.leave-field();
+                            root.stop();
+                        }
+                        focus-left => { root.focus-keys(); }
+                        log-toggle := LogToggle {
+                            y: (parent.height - self.height) / 2;
+                            open: root.log-open;
+                            badge: root.mode == Mode.remux ? root.remux-log-badge : root.extract-log-badge;
+                            clicked => {
+                                if root.log-open {
+                                    root.close-log();
+                                } else {
+                                    root.log-open = true;
+                                }
                             }
                         }
                     }
                 }
-            }
-            // The Log drawer (.logdrawer) over the list, between the sidebar and the Inspector, above
-            // the bar. Made from the start, so a console follows its newest line while the drawer
-            // is closed.
-            log-drawer := LogDrawer {
-                x: root.side-width + 12px;
-                y: root.height - bottom-bar.height - 12px - self.height;
-                width: root.width - root.side-width - root.insp-width - 24px;
-                height: root.height * 0.44;
-                visible: root.log-open;
-                title: root.mode == Mode.remux ? "Log · Remux" : "Log · Extract";
-                copy-label: root.log-copy-label;
-                copy => { root.copy-log(); }
-                close => { root.close-log(); }
-                remux-rows: root.remux-log;
-                extract-rows: root.extract-log;
-                remux-serials: root.remux-log-serials;
-                extract-serials: root.extract-log-serials;
-                extract: root.mode == Mode.extract;
-            }
-
-            // The Appearance menu, under its button and right-aligned to it, kept in the window; not
-            // modal (no dimmer): a click outside it closes it, the pointer's close leaving no ring.
-            if root.appearance-open: TouchArea {
-                clicked => {
-                    Focus.keyboard = false;
-                    root.close-appearance();
+                // The Log drawer (.logdrawer) over the list, between the sidebar and the Inspector, above
+                // the bar. Made from the start, so a console follows its newest line while the drawer
+                // is closed.
+                log-drawer := LogDrawer {
+                    x: root.side-width + 12px;
+                    y: root.height - bottom-bar.height - 12px - self.height;
+                    width: root.queue-width - 24px;
+                    height: root.height * 0.44;
+                    // Warm the drawer's effects on the first GPU frame, behind the wallpaper.
+                    z: root.log-open ? 0 : -1;
+                    visible: root.log-open || (Surface.gpu && Surface.epoch == 0);
+                    content-visible: root.log-open;
+                    title: root.mode == Mode.remux ? "Log · Remux" : "Log · Extract";
+                    copy-label: root.log-copy-label;
+                    copy => { root.copy-log(); }
+                    close => { root.close-log(); }
+                    remux-rows: root.remux-log;
+                    extract-rows: root.extract-log;
+                    remux-serials: root.remux-log-serials;
+                    extract-serials: root.extract-log-serials;
+                    extract: root.mode == Mode.extract;
                 }
-                AppearanceMenu {
-                    x: max(8px, min(title-bar.menu-right, root.width - 8px) - self.width);
-                    y: title-bar.menu-top + 6px;
-                }
-            }
 
-            // The settings sheet of the mode shown (#settings-sheet), over a backdrop that covers the
-            // window: a click on it or Esc closes the sheet.
-            if root.sheet-open && root.sheet-made: Rectangle {
-                background: Theme.dim;
-                FocusScope {
-                    // Under a dialog it takes no focus, as the sheet's controls: a screen reader's
-                    // Focus action on a control behind moves the focus on, to the dialog's.
-                    enabled: !root.dialog-open;
-                    key-pressed(event) => {
-                        if event.text == Key.Escape {
-                            root.close-sheet();
-                            return accept;
+                // The Appearance menu, under its button and right-aligned to it, kept in the window; not
+                // modal (no dimmer): a click outside it closes it, the pointer's close leaving no ring.
+                if root.appearance-open: TouchArea {
+                    clicked => {
+                        Focus.keyboard = false;
+                        root.close-appearance();
+                    }
+                    AppearanceMenu {
+                        x: max(8px, min(title-bar.menu-right, root.width - 8px) - self.width);
+                        y: title-bar.menu-top + 6px;
+                    }
+                }
+
+                // The settings sheet of the mode shown (#settings-sheet), over a backdrop that covers the
+                // window: a click on it or Esc closes the sheet.
+                if root.sheet-open && root.sheet-made: Rectangle {
+                    background: Theme.dim;
+                    FocusScope {
+                        // Under a dialog it takes no focus, as the sheet's controls: a screen reader's
+                        // Focus action on a control behind moves the focus on, to the dialog's.
+                        enabled: !root.dialog-open;
+                        key-pressed(event) => {
+                            if event.text == Key.Escape {
+                                root.close-sheet();
+                                return accept;
+                            }
+                            reject
                         }
-                        reject
-                    }
-                    TouchArea {
-                        clicked => {
-                            Focus.keyboard = false;
-                            root.close-sheet();
+                        TouchArea {
+                            clicked => {
+                                Focus.keyboard = false;
+                                root.close-sheet();
+                            }
+                        }
+                        if root.mode == Mode.remux: SettingsSheet {
+                            y: 36px;
+                            width: min(580px, parent.width - 32px);
+                            height: min(self.natural-height, parent.height - 72px);
+                            title: "Remux settings";
+                            remux: true;
+                            form <=> root.remux-form;
+                            invalid: root.remux-invalid;
+                            out-placeholder: "Output folder next to the input";
+                            bitrates: root.bitrates;
+                            chips: root.chips;
+                            limits: root.sheet-limits;
+                            busy: root.busy;
+                            locked: root.locked;
+                            dialog-open: root.dialog-open;
+                            done => { root.close-sheet(); }
+                        }
+                        if root.mode == Mode.extract: SettingsSheet {
+                            y: 36px;
+                            width: min(580px, parent.width - 32px);
+                            height: min(self.natural-height, parent.height - 72px);
+                            title: "Extract settings";
+                            form <=> root.extract-form;
+                            invalid: root.extract-invalid;
+                            out-placeholder: "Same folder as the input";
+                            bitrates: root.bitrates;
+                            chips: root.chips;
+                            limits: root.sheet-limits;
+                            busy: root.busy;
+                            locked: root.locked;
+                            dialog-open: root.dialog-open;
+                            done => { root.close-sheet(); }
                         }
                     }
-                    if root.mode == Mode.remux: SettingsSheet {
-                        y: 36px;
-                        width: min(580px, parent.width - 32px);
-                        height: min(self.natural-height, parent.height - 72px);
-                        title: "Remux settings";
-                        remux: true;
-                        form <=> root.remux-form;
-                        invalid: root.remux-invalid;
-                        out-placeholder: "Output folder next to the input";
-                        bitrates: root.bitrates;
-                        chips: root.chips;
-                        limits: root.sheet-limits;
-                        busy: root.busy;
-                        locked: root.locked;
-                        dialog-open: root.dialog-open;
-                        done => { root.close-sheet(); }
-                    }
-                    if root.mode == Mode.extract: SettingsSheet {
-                        y: 36px;
-                        width: min(580px, parent.width - 32px);
-                        height: min(self.natural-height, parent.height - 72px);
-                        title: "Extract settings";
-                        form <=> root.extract-form;
-                        invalid: root.extract-invalid;
-                        out-placeholder: "Same folder as the input";
-                        bitrates: root.bitrates;
-                        chips: root.chips;
-                        limits: root.sheet-limits;
-                        busy: root.busy;
-                        locked: root.locked;
-                        dialog-open: root.dialog-open;
-                        done => { root.close-sheet(); }
-                    }
                 }
-            }
 
-            // The confirm dialog (#confirm-modal), over the sheet too.
-            if root.dialog-open && root.dialog-made: ConfirmDialog {
-                texts: root.dialog;
-                serial: root.dialog-serial;
-                answered(confirmed) => { root.dialog-answered(confirmed); }
-            }
+                // The confirm dialog (#confirm-modal), over the sheet too.
+                if root.dialog-open && root.dialog-made: ConfirmDialog {
+                    texts: root.dialog;
+                    serial: root.dialog-serial;
+                    answered(confirmed) => { root.dialog-answered(confirmed); }
+                }
             }
         }
 

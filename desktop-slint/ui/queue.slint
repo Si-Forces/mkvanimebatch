@@ -14,6 +14,8 @@ export enum RowTone { info, ok, err, mute }
 // The status mark beside the label.
 export enum RowMark { none, ring, spin, ok, err }
 
+// EpRow copies the fields its cached body draws in a change handler (`update-row`): a new field
+// drawn there needs copying too, or each patch draws the row's layer again.
 export struct QueueRow {
     id: string,
     num: string,
@@ -28,7 +30,6 @@ export struct QueueRow {
     // The status hover text.
     title: string,
     selected: bool,
-    check-label: string,
     // Whether the filter shows the row; a hidden row stays in the model with no height.
     shown: bool,
     // The header of the row's release, and how many rows of its run the filter shows, when the
@@ -46,10 +47,6 @@ export struct QueueHead {
     title: string,
     crumbs-lead: string,
     crumbs-end: string,
-    all: int,
-    todo: int,
-    done: int,
-    failed: int,
     filter: QueueFilter,
     filter-empty: bool,
     // The card shown instead of the rows: its texts, its button (none when empty) and a spinner.
@@ -65,6 +62,13 @@ export struct QueueHead {
     // the controls above it, and Shift+Tab from those after it.
     first: int,
     last: int,
+}
+
+export struct QueueCounts {
+    all: int,
+    todo: int,
+    done: int,
+    failed: int,
 }
 
 // The spinning rings' turn, one for all of them: still under Reduce motion, as style.css's
@@ -182,6 +186,8 @@ component ReorderButton inherits Pressable {
     Path {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
+        // At 0 the chevron is not drawn at all, rather than drawn transparent (above).
+        visible: root.visual-opacity > 0;
         // Grow by stroke-width to cancel Slint's default-fit stroke inset (10px visual box).
         width: 10px + self.stroke-width;
         height: 10px + self.stroke-width;
@@ -260,6 +266,14 @@ struct PinnedHead {
     row: int,
 }
 
+struct EpisodeText {
+    num: string,
+    name: string,
+    meta: string,
+    meta-error: bool,
+    selected: bool,
+}
+
 // One row (.ep-row) with the release header above it when it starts a run.
 component EpRow inherits Rectangle {
     in property <QueueRow> item;
@@ -284,6 +298,28 @@ component EpRow inherits Rectangle {
     // within the 34px that header covers).
     callback scroll-into-view(under-pin: bool);
 
+    // Progress updates replace the QueueRow. Copy the text and status separately so progress
+    // alone doesn't invalidate the filename layer or recalculate the status label's width.
+    property <EpisodeText> episode-text;
+    property <string> status-label;
+    property <RowMark> status-mark;
+    property <RowTone> status-tone;
+    function update-row() {
+        let item = self.item;
+        self.episode-text = {
+            num: item.num,
+            name: item.name,
+            meta: item.meta,
+            meta-error: item.meta-error,
+            selected: item.selected,
+        };
+        self.status-label = item.label;
+        self.status-mark = item.mark;
+        self.status-tone = item.tone;
+    }
+    init => { self.update-row(); }
+    changed item => { self.update-row(); }
+
     // The row spans the list's top edge: its run's header pins there (`position: sticky`), unless
     // the row's own header shows whole at the top. One comparison per row laid out, on a scroll.
     out property <PinnedHead> pinned: item.shown && item.head != ""
@@ -292,9 +328,9 @@ component EpRow inherits Rectangle {
         ? { text: item.head, count: item.head-count, y: self.y, row: root.index } : { text: "", count: 0, y: 0, row: -1 };
 
     property <length> head-height: item.opens ? ListMetrics.head-height : 0px;
-    property <color> tone-color: item.tone == RowTone.info ? Theme.info
-        : item.tone == RowTone.ok ? Theme.ok
-        : item.tone == RowTone.err ? Theme.err
+    property <color> tone-color: status-tone == RowTone.info ? Theme.info
+        : status-tone == RowTone.ok ? Theme.ok
+        : status-tone == RowTone.err ? Theme.err
         : Theme.mute;
     // Not `visible`: on a ListView row's root it wraps the row, and the ListView then cannot
     // place it. A hidden row has no height and draws nothing; a filter that hides every row makes
@@ -342,6 +378,11 @@ component EpRow inherits Rectangle {
             y: root.head-height;
             width: parent.width - 24px;
             height: 52px;
+            // A row with a static status needs one texture. Keep the progress mark and keyboard
+            // focus outline out of that texture so they can repaint or clip as the row moves.
+            property <bool> cache-body: Surface.gpu && root.status-mark != RowMark.ring
+                && root.status-mark != RowMark.spin && !(Focus.keyboard && self.focus-within);
+            cache-rendering-hint: self.cache-body;
             // A control of the row has the focus: Move up / Move down show (.ep-row:focus-within).
             property <bool> focus-within: check.focused || pick.focused || up.focused || down.focused;
             // Which of them has it: one taken from the keyboard scrolls the row into view, as a
@@ -379,10 +420,10 @@ component EpRow inherits Rectangle {
                         width: 16px;
                         height: 16px;
                         border-radius: 4px;
-                        background: root.item.selected
+                        background: root.episode-text.selected
                             ? Theme.accent.with-alpha((Theme.accent.alpha / 255.0) * self.dim)
                             : Theme.field.with-alpha((Theme.field.alpha / 255.0) * self.dim);
-                        border-width: root.item.selected ? 0px : 1.5px;
+                        border-width: root.episode-text.selected ? 0px : 1.5px;
                         border-color: Theme.mute.with-alpha((Theme.mute.alpha / 255.0) * self.dim);
                         enabled: !root.locked;
                         cursor: default;
@@ -390,10 +431,10 @@ component EpRow inherits Rectangle {
                         accessible-role: checkbox;
                         accessible-checkable: true;
                         accessible-checked: root.item.selected;
-                        accessible-label: root.item.check-label;
+                        accessible-label: "Include " + root.item.name + " in the batch";
                         clicked => { root.toggle(); }
 
-                        if root.item.selected: Path {
+                        if root.episode-text.selected: Path {
                             width: 10px;
                             height: 10px;
                             fit: preserve;
@@ -417,14 +458,28 @@ component EpRow inherits Rectangle {
                     accessible-label: root.item.name;
                     accessible-description: root.item.meta;
                     clicked => { root.pick(); }
+                    // The name's cached layer reads a copy of the pick's width, written only when
+                    // the width changes. A binding to `pick.width` is dirtied with the row's layout,
+                    // which a status tick (the progress label's text) dirties even when the width
+                    // holds, and that would draw the layer again on every tick. The copy lags the
+                    // layout by one pass: after a resize or a wider status label the name draws at
+                    // its old width, centred over the pick, for one frame. An explicit `x` would
+                    // take the layout out of the pick's layout info, and the row would then lay the
+                    // pick out at its minimum width. A new row's layer follows `pick.width` until
+                    // the first change: an `init` copy would take the width before the row is laid
+                    // out, and the row would then keep that width.
+                    property <length> text-width;
+                    changed width => { self.text-width = self.width; }
                     // Leaf Text opacity avoids an unbounded `save_layer` FBO on unselected rows.
                     HorizontalLayout {
+                        width: pick.text-width > 0px ? pick.text-width : pick.width;
                         spacing: 12px;
+                        cache-rendering-hint: Surface.gpu && !body.cache-body;
                         Text {
                             width: 44px;
-                            text: root.item.num;
+                            text: root.episode-text.num;
                             color: Theme.fg;
-                            opacity: root.item.selected ? 1 : 0.45;
+                            opacity: root.episode-text.selected ? 1 : 0.45;
                             font-family: "Unbounded";
                             font-size: 17px;
                             font-weight: 700;
@@ -436,18 +491,18 @@ component EpRow inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             Text {
-                                text: root.item.name;
+                                text: root.episode-text.name;
                                 color: Theme.fg;
-                                opacity: root.item.selected ? 1 : 0.45;
+                                opacity: root.episode-text.selected ? 1 : 0.45;
                                 font-weight: 600;
                                 line-height-factor: Theme.lh-body;
                                 overflow: elide;
                                 accessible-role: none;
                             }
                             Text {
-                                text: root.item.meta;
-                                color: root.item.meta-error ? Theme.err : Theme.path;
-                                opacity: root.item.selected ? 1 : 0.45;
+                                text: root.episode-text.meta;
+                                color: root.episode-text.meta-error ? Theme.err : Theme.path;
+                                opacity: root.episode-text.selected ? 1 : 0.45;
                                 font-size: 12px;
                                 line-height-factor: Theme.lh-body;
                                 overflow: elide;
@@ -467,22 +522,22 @@ component EpRow inherits Rectangle {
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: end;
-                        if root.item.mark == RowMark.ring || root.item.mark == RowMark.spin: VerticalLayout {
+                        if root.status-mark == RowMark.ring || root.status-mark == RowMark.spin: VerticalLayout {
                             alignment: center;
                             Ring {
                                 progress: root.item.progress;
-                                spinning: root.item.mark == RowMark.spin;
+                                spinning: root.status-mark == RowMark.spin;
                             }
                         }
-                        if root.item.mark == RowMark.ok || root.item.mark == RowMark.err: VerticalLayout {
+                        if root.status-mark == RowMark.ok || root.status-mark == RowMark.err: VerticalLayout {
                             alignment: center;
                             Glyph {
                                 stroke: root.tone-color;
-                                glyph: root.item.mark == RowMark.ok ? "M5 12.5l4.5 4.5L19 7.5" : "M6 6l12 12M18 6L6 18";
+                                glyph: root.status-mark == RowMark.ok ? "M5 12.5l4.5 4.5L19 7.5" : "M6 6l12 12M18 6L6 18";
                             }
                         }
                         Text {
-                            text: root.item.label;
+                            text: root.status-label;
                             color: root.tone-color;
                             font-size: 12px;
                             vertical-alignment: center;
@@ -616,6 +671,7 @@ component AccentButton inherits Pressable {
 // One mode's list pane (.main): the list header, the filters, then the rows or a card.
 export component QueuePane inherits Rectangle {
     in property <QueueHead> head;
+    in property <QueueCounts> counts;
     in property <[QueueRow]> rows;
     // A start or a job holds the batch: the selection hint says so (html.job-locked).
     in property <bool> busy;
@@ -758,6 +814,7 @@ export component QueuePane inherits Rectangle {
         // The list header (.list-head): its own height; the list or the card takes the rest.
         VerticalLayout {
             vertical-stretch: 0;
+            cache-rendering-hint: Surface.gpu;
             padding-left: 20px;
             padding-right: 20px;
             padding-top: 16px;
@@ -816,28 +873,28 @@ export component QueuePane inherits Rectangle {
                 Chip {
                     label: "All";
                     focus-key: root.name + ":" + self.label;
-                    count: root.head.all;
+                    count: root.counts.all;
                     on: root.head.filter == QueueFilter.all;
                     clicked => { root.filter(QueueFilter.all); }
                 }
                 Chip {
                     label: "To do";
                     focus-key: root.name + ":" + self.label;
-                    count: root.head.todo;
+                    count: root.counts.todo;
                     on: root.head.filter == QueueFilter.todo;
                     clicked => { root.filter(QueueFilter.todo); }
                 }
                 Chip {
                     label: "Done";
                     focus-key: root.name + ":" + self.label;
-                    count: root.head.done;
+                    count: root.counts.done;
                     on: root.head.filter == QueueFilter.done;
                     clicked => { root.filter(QueueFilter.done); }
                 }
                 Chip {
                     label: "Failed";
                     focus-key: root.name + ":" + self.label;
-                    count: root.head.failed;
+                    count: root.counts.failed;
                     on: root.head.filter == QueueFilter.failed;
                     clicked => { root.filter(QueueFilter.failed); }
                 }
@@ -884,7 +941,9 @@ export component QueuePane inherits Rectangle {
                 focus-gained => { root.hand-focus(root.head.first, true); }
             }
             list := ListView {
-                width: parent.width;
+                // The pane's own width, set from the window (app.slint): the same value as
+                // `parent.width` here, without a dependency on the layout the list head changes.
+                width: root.width;
                 height: parent.height;
                 visible: !root.head.card-shown;
                 content-y <=> root.list-scroll;
