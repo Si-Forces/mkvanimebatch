@@ -1,6 +1,6 @@
 # 0017. Slint Native Desktop Host and Packaging
 
-> **Status**: Accepted (port in progress from P0, #133; the Tauri host ships until the switch; amended 2026-10-23 three times, 2026-10-27, 2026-11-20 and 2026-11-27)
+> **Status**: Accepted (port in progress from P0, #133; the Tauri host ships until the switch; amended 2026-10-23 three times, 2026-10-27, 2026-11-20, 2026-11-27 and 2026-11-29)
 > **Date**: 2026-10-22
 > **Context**: Desktop Application Context
 > **Supersedes**: ADR-0007 and ADR-0015, at the switch; ADR-0007's engine-bridge rules carry over in decision 9
@@ -158,3 +158,11 @@ Settled for P8 (#141), refining decisions 6 and 7:
 - **Explicit XDG app id.** The host calls `slint::set_xdg_app_id(APP_ID)` after platform selection and before the window is created, so winit sets the Wayland app id and X11 `WM_CLASS` to `mkv-anime-batch-slint`, matching the `.desktop` entry's `StartupWMClass`, `Exec`, `Icon` and file stem (guarded by `desktop-slint`'s `tests::desktop_entry_matches_app_id`).
 - **Icons copied rather than moved.** `32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.png`, `icon.svg` and `icon.ico` are copied from `desktop-tauri/src-tauri/icons/` into `desktop-slint/icons/` instead of moved, keeping the shipping Tauri host untouched until P9 deletes `desktop-tauri`; `desktop-slint/ui/app.slint` (`App.icon`) and `desktop-slint/build.rs` (`icon.ico`) point at the copies.
 - **Pre-release workflow and tag scheme.** The NVIDIA pre-release runs in its own `.github/workflows/slint-prerelease.yml`, leaving `release.yml` untouched until P9: manual `workflow_dispatch` publishes only from `main` (with `publish: true` and a required open `tracking_issue` number), while `publish: false` dry runs and filtered `pull_request` runs build and verify packages without publishing. Pre-releases tag `slint-preview.N` (not `v*`, so `release.yml` never triggers), keep `<workspace>~slint.N` as the internal `.deb` and `.rpm` package version so `apt` and `dnf` sort previews below `<workspace>`, and use GitHub-safe `<workspace>-slint.N` in the `.deb`, `.rpm`, and `.AppImage` file names because GitHub release uploads rename asset filenames containing `~`; `scripts/release-body.sh prerelease-page` generates the release page.
+
+## Amendment — 2026-11-29 (Skia partial rendering stays off)
+
+**The `skia-opengl` renderer keeps repainting the whole window each frame (#270).** At Slint 1.19.0 Skia's partial rendering is opt-in for GPU surfaces: `SkiaRenderer::default_opengl` passes no surface to `create_partial_renderer_state`, which then turns it on only when `SLINT_SKIA_PARTIAL_RENDERING` is set (`i-slint-renderer-skia-1.19.0/lib.rs:403-411`). A rendering notifier also turns it off for the window's whole life (`lib.rs:1017-1019`; a second notifier is refused, `:1032`), so opting in would also mean replacing the first-frame notifier of the renderer fallback amendment's Detection.
+
+The bar, set before measuring: adopt it only if GPU busy drops by at least 30%. Measured on the HD 4000 laptop (KWin 6.8.3 on Wayland, Mesa 26.2.7), with this machine otherwise idle, a batch running, the list still and the Log drawer closed: today's full repaint against an experiment build with no notifier and `SLINT_SKIA_PARTIAL_RENDERING=1`, GPU busy read from the RC6 idle counters over 30 s. Full repaint read 48.8% and 43.5%, partial 68.5% and 64.2%: worse in both pairs. Two runs of each were kept, of the three planned; the drawer-open samples are not used, as the app had exited or stopped drawing before some of them ended.
+
+**Decision.** Neither the host nor the packages set `SLINT_SKIA_PARTIAL_RENDERING`, and the first-frame notifier stays as the renderer fallback amendment's Detection describes it. Measure again, the same way, only on a Slint release that turns partial rendering on for OpenGL by default or lets an application remove its notifier.
