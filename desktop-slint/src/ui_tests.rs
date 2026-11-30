@@ -57,10 +57,10 @@ fn the_window_shows_published_values_and_its_title_bar_buttons_answer() {
     }
     assert!(app.get_busy());
 
-    let mut job = app.get_remux_job();
-    job.tone = mkv_anime_batch_slint_ui::StatusTone::Running;
-    job.status = "Running".into();
-    app.set_remux_job(job);
+    let mut controls = app.get_remux_controls();
+    controls.tone = mkv_anime_batch_slint_ui::StatusTone::Running;
+    controls.status = "Running".into();
+    app.set_remux_controls(controls);
     frame(&app);
     assert_eq!(
         only(&app, "Remux").accessible_description().as_deref(),
@@ -410,11 +410,11 @@ fn rows_render_with_their_accessible_labels_and_their_controls_answer() {
 /// An accessibility action uses the current mode even before its button has been repainted.
 #[test]
 fn a_job_button_action_reads_the_current_mode_before_paint() {
-    use mkv_anime_batch_slint_ui::JobBar;
+    use mkv_anime_batch_slint_ui::JobControls;
 
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
-    app.set_extract_job(JobBar {
+    app.set_extract_controls(JobControls {
         owns: true,
         stop_label: "Stop".into(),
         ..Default::default()
@@ -437,9 +437,9 @@ fn a_job_button_action_reads_the_current_mode_before_paint() {
     button.invoke_accessible_default_action();
     assert_eq!(*actions.borrow(), ["stop"]);
 
-    app.set_extract_job(JobBar {
+    app.set_extract_controls(JobControls {
         stop_disabled: true,
-        ..app.get_extract_job()
+        ..app.get_extract_controls()
     });
     button.invoke_accessible_default_action();
     assert_eq!(*actions.borrow(), ["stop"]);

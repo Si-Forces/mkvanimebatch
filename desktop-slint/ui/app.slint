@@ -11,11 +11,11 @@ import { ScrollView } from "std-widgets.slint";
 import { Mode, QueueCounts, QueueFilter, QueueHead, QueuePane, QueueRow, RowMark, RowTone, Spin } from "queue.slint";
 import { CrumbPart, Inspector, InspectorPane, LibraryEntry, LibraryItem, Rung } from "inspector.slint";
 import { ChipTexts, DraftForm, GearButton, PresetItem, PresetRow, SettingsSheet, Sheet, SheetLimits } from "settings.slint";
-import { BottomBar, ConfirmDialog, DialogTexts, JobBar, StatusDot, StatusTone, Telemetry } from "jobs.slint";
+import { BottomBar, ConfirmDialog, DialogTexts, JobControls, JobProgress, StatusDot, StatusTone, Telemetry } from "jobs.slint";
 import { LogBadge, LogDrawer, LogRow, LogSerials, LogTone, LogToggle } from "log.slint";
 
 // FontProbe is test only; a .slint file cannot be compiled per cfg, so it ships (a few bytes).
-export { Surface, Theme, Focus, Tip, Spin, FontProbe, CrumbPart, Inspector, LibraryItem, Mode, QueueCounts, QueueFilter, QueueHead, QueueRow, RowMark, RowTone, Rung, ChipTexts, DraftForm, PresetItem, Sheet, SheetLimits, DialogTexts, JobBar, StatusTone, Telemetry, LogBadge, LogRow, LogSerials, LogTone }
+export { Surface, Theme, Focus, Tip, Spin, FontProbe, CrumbPart, Inspector, LibraryItem, Mode, QueueCounts, QueueFilter, QueueHead, QueueRow, RowMark, RowTone, Rung, ChipTexts, DraftForm, PresetItem, Sheet, SheetLimits, DialogTexts, JobControls, JobProgress, StatusTone, Telemetry, LogBadge, LogRow, LogSerials, LogTone }
 
 // A mode's tab in the sidebar (.task-row): its icon, its name over what it does and its status
 // pill (a dot), then the gear that opens its settings sheet.
@@ -25,14 +25,7 @@ component ModeTab inherits Rectangle {
     // The icon's path, in a 24x24 viewbox.
     in property <string> icon;
     in property <bool> active;
-    in property <JobBar> job;
-    // Keep the sidebar layer clean when only the bottom bar's clock or progress changes.
-    property <StatusTone> tone;
-    function update-status() {
-        self.tone = self.job.tone;
-    }
-    init => { self.update-status(); }
-    changed job => { self.update-status(); }
+    in property <JobControls> controls;
     callback clicked();
     callback settings();
     // .task-row .nav's 44px at least, taller when the subtitle wraps (its 7px padding each side).
@@ -53,8 +46,7 @@ component ModeTab inherits Rectangle {
         accessible-role: tab;
         accessible-label: root.title;
         // The pill's text, which the webview's tab reads out unless idle.
-        // Read live: the copy above is only for the cached layer's pixels.
-        accessible-description: root.job.tone == StatusTone.idle ? "" : root.job.status;
+        accessible-description: root.controls.tone == StatusTone.idle ? "" : root.controls.status;
         accessible-item-selected: root.active;
         clicked => { root.clicked(); }
     }
@@ -105,9 +97,9 @@ component ModeTab inherits Rectangle {
             }
         }
         // None while idle, taking no room, as `.status-idle { display: none }`.
-        if root.tone != StatusTone.idle: StatusDot {
+        if root.controls.tone != StatusTone.idle: StatusDot {
             y: (parent.height - self.height) / 2;
-            tone: root.tone;
+            tone: root.controls.tone;
         }
     }
 }
@@ -181,10 +173,13 @@ export component App inherits Window {
     in-out property <bool> run-pending;
     // What a batch locks: the settings, the presets, the subtitle controls and Open folder.
     out property <bool> locked: busy || run-pending;
-    // Each mode's job controls: the bottom bar's and the tab's status pill. Before the first
-    // publication, the markup's own labels (index.html).
-    in property <JobBar> remux-job: { run-label: "Run remux", count-text: "Ready", clock: "Not started" };
-    in property <JobBar> extract-job: { run-label: "Run extract", count-text: "Ready", clock: "Not started" };
+    // Each mode's job controls (the bottom bar's button and the tab's status pill), then its queue
+    // count, clock and progress. Before the first publication, the markup's own labels
+    // (index.html).
+    in property <JobControls> remux-controls: { run-label: "Run remux" };
+    in property <JobControls> extract-controls: { run-label: "Run extract" };
+    in property <JobProgress> remux-progress: { count-text: "Ready", clock: "Not started" };
+    in property <JobProgress> extract-progress: { count-text: "Ready", clock: "Not started" };
     // System Telemetry: "–" before the first sample (index.html).
     in property <Telemetry> telemetry: { cpu: "–", ram: "–", disk: "–" };
     // Each mode's Run Log lines (the host keeps each model and its raw text for Copy), and its
@@ -709,7 +704,7 @@ export component App inherits Window {
                                         // A film strip.
                                         icon: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M7 4v16 M17 4v16 M3 9h4 M3 15h4 M17 9h4 M17 15h4";
                                         active: root.mode == Mode.remux;
-                                        job: root.remux-job;
+                                        controls: root.remux-controls;
                                         clicked => {
                                             root.leave-field();
                                             root.mode = Mode.remux;
@@ -722,7 +717,7 @@ export component App inherits Window {
                                         // A screen with subtitle lines.
                                         icon: "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M7 15h4 M13 15h4 M7 11h10";
                                         active: root.mode == Mode.extract;
-                                        job: root.extract-job;
+                                        controls: root.extract-controls;
                                         clicked => {
                                             root.leave-field();
                                             root.mode = Mode.extract;
@@ -914,7 +909,8 @@ export component App inherits Window {
                         x: 0;
                         y: root.height - self.height;
                         width: root.width;
-                        job: root.mode == Mode.remux ? root.remux-job : root.extract-job;
+                        controls: root.mode == Mode.remux ? root.remux-controls : root.extract-controls;
+                        progress: root.mode == Mode.remux ? root.remux-progress : root.extract-progress;
                         workers: root.chips.workers;
                         io-jobs: root.chips.io-jobs;
                         run-pending: root.run-pending;

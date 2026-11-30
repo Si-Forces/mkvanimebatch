@@ -7,7 +7,9 @@
 
 use crate::intents::{pipeline, Intents};
 use crate::settings::open_on_flagged;
-use mkv_anime_batch_slint_ui::{App, DialogTexts, JobBar, Mode, Sheet, StatusTone};
+use mkv_anime_batch_slint_ui::{
+    App, DialogTexts, JobControls, JobProgress, Mode, Sheet, StatusTone,
+};
 use mkv_desktop_core::actor::{Intent, ModeView, ViewState, RUN_BUSY, RUN_SCANNING};
 use mkv_desktop_core::presentation::{close_failed_text, CLOSE_FAILED_TITLE};
 use slint::ComponentHandle;
@@ -26,39 +28,50 @@ fn tone(class: &str) -> StatusTone {
     }
 }
 
-/// `view`'s controls, queue count, clock and progress as the bottom bar and the tab show them.
-pub(crate) fn map_controls(view: &ModeView) -> JobBar {
+/// `view`'s controls as the bottom bar and the tab show them, then its queue count, clock and
+/// progress.
+pub(crate) fn map_job(view: &ModeView) -> (JobControls, JobProgress) {
     let controls = &view.controls;
     // Percent, as the core computes it; f32 is the UI's float.
     let percent = |value: f64| value as f32;
-    JobBar {
-        run_label: controls.run_label.as_str().into(),
-        run_title: controls.run_title.as_str().into(),
-        run_disabled: controls.run_disabled,
-        owns: controls.owns,
-        stop_label: controls.stop_label.into(),
-        stop_disabled: controls.stop_disabled,
-        tone: tone(controls.status.class),
-        status: controls.status.label.into(),
-        count_text: view.count_text.as_str().into(),
-        clock: view.clock.as_str().into(),
-        done: percent(view.progress.done),
-        skipped: percent(view.progress.skipped),
-        failed: percent(view.progress.failed),
-        live: percent(view.progress.live),
-    }
+    (
+        JobControls {
+            run_label: controls.run_label.as_str().into(),
+            run_title: controls.run_title.as_str().into(),
+            run_disabled: controls.run_disabled,
+            owns: controls.owns,
+            stop_label: controls.stop_label.into(),
+            stop_disabled: controls.stop_disabled,
+            tone: tone(controls.status.class),
+            status: controls.status.label.into(),
+        },
+        JobProgress {
+            count_text: view.count_text.as_str().into(),
+            clock: view.clock.as_str().into(),
+            done: percent(view.progress.done),
+            skipped: percent(view.progress.skipped),
+            failed: percent(view.progress.failed),
+            live: percent(view.progress.live),
+        },
+    )
 }
 
-/// Shows `state`'s job controls, on the event loop; a mode's are written only when they changed,
-/// so a heartbeat redraws the clock alone.
+/// Shows `state`'s job controls, on the event loop; each is written only when it changed, so a
+/// heartbeat redraws the clock alone and leaves the tab's and the button's cached layers be.
 pub(crate) fn show(app: &App, state: &ViewState) {
-    let remux = map_controls(&state.remux);
-    if app.get_remux_job() != remux {
-        app.set_remux_job(remux);
+    let (controls, progress) = map_job(&state.remux);
+    if app.get_remux_controls() != controls {
+        app.set_remux_controls(controls);
     }
-    let extract = map_controls(&state.extract);
-    if app.get_extract_job() != extract {
-        app.set_extract_job(extract);
+    if app.get_remux_progress() != progress {
+        app.set_remux_progress(progress);
+    }
+    let (controls, progress) = map_job(&state.extract);
+    if app.get_extract_controls() != controls {
+        app.set_extract_controls(controls);
+    }
+    if app.get_extract_progress() != progress {
+        app.set_extract_progress(progress);
     }
 }
 
@@ -295,20 +308,30 @@ pub(crate) mod tests {
             busy: true,
         };
         view.controls = controls(PipelineMode::Remux, &view, &owner);
-        let bar = map_controls(&view);
-        assert_eq!(bar.count_text, "3 of 5 · 2 done · 1 failed");
-        assert_eq!(bar.clock, "1:23 elapsed");
+        let (job_controls, progress) = map_job(&view);
+        assert_eq!(progress.count_text, "3 of 5 · 2 done · 1 failed");
+        assert_eq!(progress.clock, "1:23 elapsed");
         assert_eq!(
-            (bar.done, bar.skipped, bar.failed, bar.live),
+            (
+                progress.done,
+                progress.skipped,
+                progress.failed,
+                progress.live
+            ),
             (40.0, 10.0, 20.0, 12.5)
         );
-        assert_eq!(bar.run_label, "Run remux · 5");
-        assert!(bar.run_disabled && bar.owns && !bar.stop_disabled);
-        assert_eq!(bar.stop_label, "Stop");
+        assert_eq!(job_controls.run_label, "Run remux · 5");
+        assert!(job_controls.run_disabled && job_controls.owns && !job_controls.stop_disabled);
+        assert_eq!(job_controls.stop_label, "Stop");
         assert_eq!(
-            (bar.tone, bar.status.as_str()),
+            (job_controls.tone, job_controls.status.as_str()),
             (StatusTone::Running, "Running")
         );
+        // A clock tick or a progress publication leaves the controls equal, so `show` does not
+        // write them and the tab's and the button's cached layers stay clean.
+        view.clock = "1:24 elapsed".into();
+        view.progress.done = 60.0;
+        assert_eq!(map_job(&view).0, job_controls);
 
         // Another mode's batch: Run disabled with its reason, the pill on this mode's outcome.
         let other = Hold {
@@ -323,10 +346,13 @@ pub(crate) mod tests {
         ] {
             view.outcome = outcome;
             view.controls = controls(PipelineMode::Remux, &view, &other);
-            let bar = map_controls(&view);
-            assert_eq!((bar.tone, bar.status.as_str()), (tone, label));
-            assert_eq!(bar.run_title, "Extract batch is running");
-            assert!(bar.run_disabled && !bar.owns);
+            let (job_controls, _) = map_job(&view);
+            assert_eq!(
+                (job_controls.tone, job_controls.status.as_str()),
+                (tone, label)
+            );
+            assert_eq!(job_controls.run_title, "Extract batch is running");
+            assert!(job_controls.run_disabled && !job_controls.owns);
         }
     }
 
@@ -604,7 +630,7 @@ pub(crate) mod tests {
         input_dir(&runtime, &core, PipelineMode::Extract);
         show_published(&app, &runtime, &core);
         ticks();
-        let label = app.get_extract_job().run_label;
+        let label = app.get_extract_controls().run_label;
         button(&app, &label).invoke_accessible_default_action();
         let state = runtime.block_on(core.state()).unwrap();
         assert_eq!(state.run.mode, Some(PipelineMode::Extract));
@@ -653,7 +679,7 @@ pub(crate) mod tests {
         assert!(app.get_run_pending());
         show_published(&app, &runtime, &core);
         ticks();
-        assert!(app.get_remux_job().owns);
+        assert!(app.get_remux_controls().owns);
         assert_eq!(focused(&app), "", "the window's keys have the focus");
         key(&app, Key::Return);
         repeat();
@@ -671,9 +697,9 @@ pub(crate) mod tests {
         let runtime = runtime();
         let (app, core) = wired(&runtime, NoJobs);
         tab_to(&app, "run");
-        app.set_remux_job(JobBar {
+        app.set_remux_controls(JobControls {
             run_disabled: true,
-            ..app.get_remux_job()
+            ..app.get_remux_controls()
         });
         ticks();
         assert_eq!(focused(&app), "run", "it keeps the focus");
@@ -883,9 +909,9 @@ pub(crate) mod tests {
         ticks();
         assert!(app.get_sheet_open());
         // A scan of the folder typed disables Run.
-        app.set_remux_job(JobBar {
+        app.set_remux_controls(JobControls {
             run_disabled: true,
-            ..app.get_remux_job()
+            ..app.get_remux_controls()
         });
         ticks();
         key(&app, slint::platform::Key::Escape);
