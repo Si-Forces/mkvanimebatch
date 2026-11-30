@@ -229,11 +229,11 @@ export component LogDrawer inherits GlassPane {
     // The Copy or Close button has the focus: closing hands it to the Log toggle.
     out property <bool> focus-inside: copy.focused || close.focused;
     clip-content: true;
-    accessible-role: groupbox;
-    accessible-label: "Log";
     // Takes the clicks meant for the panes behind.
     TouchArea { }
     VerticalLayout {
+        accessible-role: groupbox;
+        accessible-label: "Log";
         HorizontalLayout {
             padding-top: 8px;
             padding-bottom: 8px;

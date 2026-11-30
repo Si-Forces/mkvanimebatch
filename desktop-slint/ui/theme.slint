@@ -156,17 +156,18 @@ export global Theme {
 // own wrap mode, read outside the text cache) so layouts re-link after set_surface clears the
 // cache without dirtying dependents. One bump suffices because winit sets the surface once per
 // native window and this app never hides its main window (on Wayland a hide destroys the surface
-// and a re-show would need another bump) (#254, upstream: slint-ui/slint#15205).
+// and a re-show would need another bump) (#254, upstream: slint-ui/slint#15205). It also marks
+// the first frame drawn: app.slint draws the closed Log drawer's chrome only while it is 0, to warm
+// it (#250); the host sets it at once when the first-frame notifier is refused.
 export global Surface {
     in property <int> epoch;
-    // True on the Skia GPU renderer, where the cached wallpaper layer runs startup pre-warms once
-    // and keeps their textures in GPU caches. False on the software renderer, which does not cache
-    // layers and would otherwise re-blur hidden pre-warm shadows on every frame.
+    // True on the Skia GPU renderer, which caches layers and pre-warms the Log drawer's chrome.
+    // False on the software renderer, which caches no layer and would draw the hidden pre-warm's
+    // shadows and blur again on every frame.
     in property <bool> gpu;
 }
 
-// Shared two-layer drop-shadow caster for GlassPane and its startup pre-warm in app.slint, so
-// both construct identical BoxShadowOptions and hit Skia's window-wide BoxShadowCache.
+// The two drop shadows that make up a pane's chrome and the drawer's size/theme pre-warm.
 export component GlassPaneShadows inherits Rectangle {
     in property <bool> dimmed;
     border-radius: Theme.pane-radius;
@@ -214,6 +215,8 @@ export component GlassPane inherits Rectangle {
     in property <bool> dimmed;
     // Clips `@children` to `border-radius` without clipping the inner shadow below.
     in property <bool> clip-content;
+    // The Log drawer can pre-render its effects with its controls hidden.
+    in property <bool> content-visible: true;
     border-radius: Theme.pane-radius;
 
     // Sibling to the cached chrome below so Skia can cache the static chrome even under real
@@ -267,6 +270,7 @@ export component GlassPane inherits Rectangle {
     Rectangle {
         border-radius: root.border-radius;
         clip: root.clip-content;
+        visible: root.content-visible;
         @children
     }
 }

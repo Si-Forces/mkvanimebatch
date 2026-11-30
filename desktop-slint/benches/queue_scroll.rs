@@ -29,28 +29,29 @@
 //! core's for these rows, so each release's group header is its own. `interval_ms` is the time
 //! between presented frames (vsync-bound, so a hair over 16.67 ms is jitter, and over 25 ms a
 //! missed vsync); `render_ms` each frame's rendering on the UI thread.
-//! Halfway through the window a Run's forced scan publishes a new `manifest_rev` with the same
-//! rows, which resets the whole row model (`queue::diff_rows`): `run_reset_ms` is that hop's
-//! UI-thread time, and `run_reset_frame` the render and interval of the frame it lands in (the
-//! first presented after it). `filter_frame`'s and `run_reset_frame`'s renders run from winit's
-//! `RedrawRequested`, not `BeforeRendering`: Slint instantiates and lays out the ListView's rows
-//! before it calls the notifier (`WindowInner::draw_contents`, `ensure_tree_instantiated`).
+//! Halfway through the window a Run's forced scan publishes a new `manifest_rev` for the same
+//! directory and row ids, exercising the in-place patch (`queue::diff_rows`). The fields keep
+//! their old names so earlier logs compare: `run_reset_ms` is that hop's UI-thread time, and
+//! `run_reset_frame` the render and interval of the first frame after it. `filter_frame`'s and
+//! `run_reset_frame`'s renders run from winit's `RedrawRequested`, not `BeforeRendering`: Slint
+//! instantiates and lays out the ListView's rows before it calls the notifier
+//! (`WindowInner::draw_contents`, `ensure_tree_instantiated`).
 //! The churn's clock and progress stack redraw the bottom bar (P5).
 //! `put_ms` is `ModeList::put` before the window opens, which a publication runs under the
 //! coalescer's lock, so a hop's take waits on it: p50 and max of `PUT_RUNS` puts with rows mapped
 //! for the list's filter (`match`), and with rows mapped for a filter changed since, which `put`
 //! maps again under the lock (`remap`; `remap` minus `match` is that mapping's cost).
-//! Budget (#135): publication p99 < 4 ms, and no frame over 16.7 ms, read as no render over
-//! 16.7 ms and no missed vsync. A provisional read of ADR-0017 decision 8's glass numbers
-//! (`glass_provisional`): the glass third at 50 fps or more on average and 45 fps or more at its
-//! 1% low. Provisional, not the gate: decision 8 keeps the drawer open for the whole 30 s with the
-//! real core publishing at 15 Hz, where this opens it for a third, under synthetic churn and
-//! telemetry; P9 (#142) runs the gate itself. Decision 8 defines its numbers on the real blur,
-//! drawn with `MKV_BENCH_BLUR=1` (`glass_frame=blur:1` in the line); without, the faked glass the
-//! app ships is read by the same numbers. The line ends with PASS or FAIL for each, or
-//! INSUFFICIENT when the run has too few samples to judge it (under two publications, no frame,
-//! no glass frame). The floor only catches an empty or one-hop run: a handful of samples still
-//! reads PASS or FAIL, so read the counts beside a verdict.
+//! Run it with no other window animating (#250). Budget (#135): publication p99 < 4 ms, and no
+//! frame over 16.7 ms, read as no render over 16.7 ms and no missed vsync. A provisional read of
+//! ADR-0017 decision 8's glass numbers (`glass_provisional`): the glass third at 50 fps or more on
+//! average and 45 fps or more at its 1% low. Provisional, not the gate: decision 8 keeps the
+//! drawer open for the whole 30 s with the real core publishing at 15 Hz, where this opens it for a
+//! third, under synthetic churn and telemetry; P9 (#142) runs the gate itself. Decision 8 defines
+//! its numbers on the real blur, drawn with `MKV_BENCH_BLUR=1` (`glass_frame=blur:1` in the
+//! line); without, the faked glass the app ships is read by the same numbers. The line ends with
+//! PASS or FAIL for each, or INSUFFICIENT when the run has too few samples to judge it (under two
+//! publications, no frame, no glass frame). The floor only catches an empty or one-hop run: a
+//! handful of samples still reads PASS or FAIL, so read the counts beside a verdict.
 
 // Only the hop's path is driven here; the rest of these host modules is unused. `clippy
 // --all-targets` checks a bench with cfg(test) but without its #[test] items, which leaves their
@@ -194,11 +195,12 @@ fn refresh(row: &mut Row, elapsed: Duration, duration_sec: Option<f64>) {
 /// Starts a thread that advances `IN_FLIGHT` processing rows and publishes `state` with them every
 /// `PUBLISH_INTERVAL`, like a remux run seen through the core. Labels tick once a second; when a
 /// row finishes the next queued one starts, and a finished batch starts again.
-/// Once `reset` is set, the next publication made while no hop is in flight (`in_flight` is 0)
-/// bumps `manifest_rev`, so the hop it schedules is the one that applies the reset.
+/// Once `rescan` is set, the next publication made while no hop is in flight (`in_flight` is 0)
+/// bumps `manifest_rev`, as the core's forced scan does. Its new rows `Arc` is what makes the hop
+/// map and patch them (`ModeList::wants_rows`), so the hop it schedules applies the rescan.
 fn spawn_churn(
     mut state: ViewState,
-    reset: Arc<AtomicBool>,
+    rescan: Arc<AtomicBool>,
     in_flight: Arc<AtomicUsize>,
     mut publish: impl FnMut(&ViewState, bool) + Send + 'static,
 ) {
@@ -281,12 +283,13 @@ fn spawn_churn(
             state.remux.progress.live = started.len() as f64 * 100.0 / rows.len() as f64;
             state.remux.filters = filter_counts(&rows);
             state.remux.rows = Arc::new(rows.clone());
-            let resetting = reset.load(Ordering::Relaxed) && in_flight.load(Ordering::Acquire) == 0;
-            if resetting {
+            let rescanned =
+                rescan.load(Ordering::Relaxed) && in_flight.load(Ordering::Acquire) == 0;
+            if rescanned {
                 state.remux.manifest_rev += 1;
-                reset.store(false, Ordering::Relaxed);
+                rescan.store(false, Ordering::Relaxed);
             }
-            publish(&state, resetting);
+            publish(&state, rescanned);
             std::thread::sleep(PUBLISH_INTERVAL);
         }
     });
@@ -333,7 +336,7 @@ fn put_cost(view: &ModeView) -> String {
     let mut time = |mapped: QueueFilter| {
         let mut runs: Vec<f64> = (0..PUT_RUNS)
             .map(|_| {
-                let rows = queue::map_rows(&view.rows, &view.library, mapped);
+                let rows = queue::map_rows(&view.rows, &view.library, mapped, &[]);
                 let view = view.clone();
                 let start = Instant::now();
                 list.put(view, Some((mapped, rows)));
@@ -381,7 +384,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     state.remux.title = "Bench".into();
     state.remux.empty = None;
     state.remux.manifest_rev = 1;
-    state.remux.library = library(Some("/media/anime"), &rows);
+    state.remux.directory = Some("/media/anime".into());
+    state.remux.library = library(state.remux.directory.as_deref(), &rows);
     state.remux.filters = filter_counts(&rows);
     state.remux.rows = Arc::new(rows);
     let put = put_cost(&state.remux);
@@ -394,23 +398,23 @@ fn main() -> Result<(), Box<dyn Error>> {
     let maps: Arc<Mutex<Vec<f64>>> = Arc::default();
     let (window, timed, mapped) = (app.as_weak(), Arc::clone(&hops), Arc::clone(&maps));
     let (filtered, filter_window) = (Arc::clone(&pending), app.as_weak());
-    let want_reset = Arc::new(AtomicBool::new(false));
-    // The Run reset's hop: its UI-thread time and when it ended.
-    let run_reset: Arc<Mutex<Option<(f64, Instant)>>> = Arc::default();
-    let reset_hop = Arc::clone(&run_reset);
+    let want_rescan = Arc::new(AtomicBool::new(false));
+    // The Run rescan's hop: its UI-thread time and when it ended.
+    let run_rescan: Arc<Mutex<Option<(f64, Instant)>>> = Arc::default();
+    let rescan_hop = Arc::clone(&run_rescan);
     // Hops scheduled and not yet finished: at 0 a publication schedules the hop that takes it. A
     // count, not a flag, as a hop that ends may have a later one queued behind it.
     let in_flight = Arc::new(AtomicUsize::new(0));
     spawn_churn(
         state,
-        Arc::clone(&want_reset),
+        Arc::clone(&want_rescan),
         Arc::clone(&in_flight),
-        move |state, resetting| {
+        move |state, rescanned| {
             let start = Instant::now();
             let scheduled = pending.push_state(state).schedule;
             mapped.lock().unwrap().push(ms(start.elapsed()));
-            // Published only with no hop in flight, so the reset always schedules its own hop.
-            debug_assert!(scheduled || !resetting);
+            // Published only with no hop in flight, so the rescan always schedules its own hop.
+            debug_assert!(scheduled || !rescanned);
             if scheduled {
                 in_flight.fetch_add(1, Ordering::AcqRel);
                 let (pending, window, hops, edits, done) = (
@@ -420,14 +424,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Arc::clone(&edits),
                     Arc::clone(&in_flight),
                 );
-                let reset_hop = resetting.then(|| Arc::clone(&reset_hop));
+                let rescan_hop = rescanned.then(|| Arc::clone(&rescan_hop));
                 let queued = slint::invoke_from_event_loop(move || {
                     let start = Instant::now();
                     publisher::hop(&pending, &edits, &window);
                     let took = ms(start.elapsed());
                     hops.lock().unwrap().push(took);
-                    if let Some(reset_hop) = reset_hop {
-                        *reset_hop.lock().unwrap() = Some((took, Instant::now()));
+                    if let Some(rescan_hop) = rescan_hop {
+                        *rescan_hop.lock().unwrap() = Some((took, Instant::now()));
                     }
                     done.fetch_sub(1, Ordering::AcqRel);
                 });
@@ -461,10 +465,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (mut glass_intervals, mut glass_renders) = (Vec::new(), Vec::new());
     let mut dir = 1.0;
     let (mut reported, mut reset) = (false, f64::NAN);
-    // The Run reset is asked for once: a frame between the bump and its hop must not ask again.
-    let mut reset_asked = false;
-    // The render and interval of the frame the Run reset lands in.
-    let mut reset_frame: Option<(f64, f64)> = None;
+    // The Run rescan is asked for once: a frame between the bump and its hop must not ask again.
+    let mut rescan_asked = false;
+    // The render and interval of the frame the Run rescan lands in.
+    let mut rescan_frame: Option<(f64, f64)> = None;
     // At the window's end: its publications' hops and pushes, and the filter change's hop, kept
     // for the report the next frame (the filter's) prints.
     let mut ended: Option<(Vec<f64>, Vec<f64>, f64)> = None;
@@ -492,8 +496,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let (glass_avg, glass_low) = fps(&glass_intervals);
                 // ADR-0017 decision 8's glass numbers, read provisionally (see the header).
                 let glass_gate = glass_avg >= 50.0 && glass_low >= 45.0;
-                let run_reset_ms = run_reset.lock().unwrap().map_or(f64::NAN, |(took, _)| took);
-                let (reset_render, reset_interval) = reset_frame.unwrap_or((f64::NAN, f64::NAN));
+                let rescan_ms = run_rescan.lock().unwrap().map_or(f64::NAN, |(took, _)| took);
+                let (rescan_render, rescan_interval) = rescan_frame.unwrap_or((f64::NAN, f64::NAN));
                 let (map, publ) = (summary("map", &mut maps), summary("pub", &mut hops));
                 let frames = intervals.len();
                 let (interval, render) = (
@@ -501,7 +505,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     summary("render", &mut renders),
                 );
                 println!(
-                    "BENCH session={} renderer=skia-opengl rows={ROWS} publications={} {map} {publ} reset_ms={reset:.2} filter_ms={filter:.2} filter_frame=render:{filter_render:.2},interval:{filter_interval:.2} run_reset_ms={run_reset_ms:.2} run_reset_frame=render:{reset_render:.2},interval:{reset_interval:.2} {put} frames={frames} {interval} over_16.7ms={over_frame} over_25ms={over_vsync} {render} glass_frame=blur:{},frames:{},render_max:{glass_render_max:.2},over_25ms:{glass_over_vsync},avg_fps:{glass_avg:.1},low1_fps:{glass_low:.1} budget_pub={} budget_frame={} glass_provisional={}",
+                    "BENCH session={} renderer=skia-opengl rows={ROWS} publications={} {map} {publ} reset_ms={reset:.2} filter_ms={filter:.2} filter_frame=render:{filter_render:.2},interval:{filter_interval:.2} run_reset_ms={rescan_ms:.2} run_reset_frame=render:{rescan_render:.2},interval:{rescan_interval:.2} {put} frames={frames} {interval} over_16.7ms={over_frame} over_25ms={over_vsync} {render} glass_frame=blur:{},frames:{},render_max:{glass_render_max:.2},over_25ms:{glass_over_vsync},avg_fps:{glass_avg:.1},low1_fps:{glass_low:.1} budget_pub={} budget_frame={} glass_provisional={}",
                     if std::env::var_os("WAYLAND_DISPLAY").is_some() { "wayland" } else { "x11" },
                     hops.len(),
                     u8::from(blur),
@@ -513,6 +517,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 );
                 let _ = slint::quit_event_loop();
                 return;
+            }
+            if first.is_none() {
+                // End the drawer chrome warm-up as watch_start does on the first GPU frame.
+                app.global::<Surface>().set_epoch(1);
             }
             let since = now.duration_since(*first.get_or_insert(now));
             if since >= WARMUP {
@@ -538,14 +546,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 if app.get_log_open() != third {
                     app.set_log_open(third);
                 }
-                if since >= WARMUP + WINDOW / 2 && !reset_asked {
-                    reset_asked = true;
-                    want_reset.store(true, Ordering::Relaxed);
+                if since >= WARMUP + WINDOW / 2 && !rescan_asked {
+                    rescan_asked = true;
+                    want_rescan.store(true, Ordering::Relaxed);
                 }
-                if let (None, Some((_, at))) = (reset_frame, *run_reset.lock().unwrap()) {
+                if let (None, Some((_, at))) = (rescan_frame, *run_rescan.lock().unwrap()) {
                     if now > at {
                         let interval = intervals.last().copied().unwrap_or(f64::NAN);
-                        reset_frame = Some((ms(now.duration_since(redraw.get())), interval));
+                        rescan_frame = Some((ms(now.duration_since(redraw.get())), interval));
                     }
                 }
                 // Bounce between the ends; the bottom is approximate (the list is shorter than the

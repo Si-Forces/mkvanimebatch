@@ -265,8 +265,10 @@ const WINDOW_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 /// (ADR-0017, 2026-11-20 amendment); at 45cb2b3 the later path kept the error and idled with no
 /// window, so the deadline below stays as a backstop. The first drawn frame marks `Drew` (and
 /// forgets a saved software choice when `forget` names its directory) and bumps `Surface.epoch`
-/// once (independent of `GpuStart`); no window by [`WINDOW_DEADLINE`] marks `NoWindow` and quits
-/// the loop, which then returns any error Slint kept.
+/// once (independent of `GpuStart`), which also ends the Log drawer's one-frame warm-up; a
+/// refused notifier sets it at once, so a closed drawer skips the warm-up. No window by
+/// [`WINDOW_DEADLINE`] marks `NoWindow` and quits the loop, which then returns any error Slint
+/// kept.
 fn watch_start(app: &App, forget: Option<PathBuf>, start: Rc<Cell<GpuStart>>) {
     let drawn = Rc::clone(&start);
     let forgetting = forget.is_some();
@@ -298,6 +300,8 @@ fn watch_start(app: &App, forget: Option<PathBuf>, start: Rc<Cell<GpuStart>>) {
     });
     if let Err(error) = notified {
         // Unwatched, no error counts as the GPU's: no fallback rather than a false one.
+        // With no first-frame callback, skip the drawer's one-frame warm-up.
+        app.global::<Surface>().set_epoch(1);
         tracing::warn!("Cannot watch for the first frame, so no GPU fallback: {error:?}");
         if forgetting {
             tracing::warn!(
@@ -600,6 +604,16 @@ async fn centre(app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_drawer_skips_warm_up_when_the_notifier_is_refused() {
+        i_slint_backend_testing::init_no_event_loop();
+        let app = App::new().unwrap();
+        let start = Rc::new(Cell::new(GpuStart::Pending));
+        watch_start(&app, None, Rc::clone(&start));
+        assert_eq!(start.get(), GpuStart::Unwatched);
+        assert_eq!(app.global::<Surface>().get_epoch(), 1);
+    }
 
     #[test]
     fn window_tip_event_decisions_match_winit_rules() {

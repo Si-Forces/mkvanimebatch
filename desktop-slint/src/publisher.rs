@@ -6,7 +6,7 @@
 
 use crate::inspector::{map_inspector, write_form, LANGUAGES};
 use crate::jobs;
-use crate::queue::{map_rows, ModeList, RowPatch, Update};
+use crate::queue::{map_counts, map_rows, ModeList, RowPatch, Update};
 use crate::run_log::{self, Console, LogPatch};
 use crate::settings::{self, Edits, BITRATES};
 use crate::telemetry;
@@ -92,7 +92,7 @@ impl Coalescer {
     pub(crate) fn push_state(&self, state: &ViewState) -> Pushed {
         let stale = |pending: &Pending| pending.newest.is_some_and(|newest| newest >= state.seq);
         let views = [&state.remux, &state.extract];
-        let filters = {
+        let inputs = {
             let pending = self.lock();
             if stale(&pending) {
                 return Pushed {
@@ -100,12 +100,21 @@ impl Coalescer {
                     schedule: false,
                 };
             }
-            [0, 1].map(|i| pending.lists[i].wants_rows(views[i]))
+            [0, 1].map(|i| {
+                let list = &pending.lists[i];
+                list.wants_rows(views[i])
+                    .map(|filter| (views[i], filter, Arc::clone(list.mapped_rows())))
+            })
         };
         // Mapped off the lock, so a hop's take never waits on the mapping; the diff against the
         // model and a remap for a filter that changed meanwhile run under it.
-        let mut mapped = [0, 1].map(|i| {
-            filters[i].map(|filter| (filter, map_rows(&views[i].rows, &views[i].library, filter)))
+        let mapped = inputs.map(|input| {
+            input.map(|(view, filter, previous)| {
+                (
+                    filter,
+                    map_rows(&view.rows, &view.library, filter, &previous),
+                )
+            })
         });
         let mut pending = self.lock();
         if stale(&pending) {
@@ -115,8 +124,9 @@ impl Coalescer {
             };
         }
         pending.newest = Some(state.seq);
-        for i in [0, 1] {
-            pending.lists[i].put(views[i].clone(), mapped[i].take());
+        for ((list, view), mapped) in pending.lists.iter_mut().zip(views).zip(mapped) {
+            // The snapshot is only for string reuse; put still checks the current filter.
+            list.put(view.clone(), mapped);
         }
         pending.state = Some(state.clone());
         Pushed {
@@ -146,15 +156,15 @@ impl Coalescer {
     /// changed meanwhile were mapped by whoever changed them, so a late remap stages nothing.
     /// Returns whether to schedule a hop.
     pub(crate) fn remap(&self, mode: Mode) -> bool {
-        let (filter, view) = {
+        let (filter, view, previous) = {
             let pending = self.lock();
             let list = &pending.lists[index(mode)];
             match &list.view {
-                Some(view) => (list.filter(), view.clone()),
+                Some(view) => (list.filter(), view.clone(), Arc::clone(list.mapped_rows())),
                 None => return false,
             }
         };
-        let rows = map_rows(&view.rows, &view.library, filter);
+        let rows = map_rows(&view.rows, &view.library, filter, &previous);
         let mut pending = self.lock();
         if !pending.lists[index(mode)].put_filtered(&view, filter, rows) {
             return false;
@@ -369,6 +379,8 @@ pub(crate) fn hop(pending: &Coalescer, edits: &Edits, window: &slint::Weak<App>)
     };
     if let Some(state) = state {
         app.set_busy(state.busy);
+        app.set_remux_counts(map_counts(&state.remux));
+        app.set_extract_counts(map_counts(&state.extract));
         jobs::show(&app, &state);
         settings::show(&app, &state, edits);
         telemetry::show(&app, state.telemetry.as_ref());
@@ -546,8 +558,8 @@ fn apply(app: &App, mode: Mode, update: Update) {
         match update.rows {
             // A row whose controls go takes the focus with it, and Slint then delivers no key:
             // the window's key scope takes it, so Esc and Ctrl+T still reach it. A reset drops
-            // every row (every Run's rescan resets them); a patch hides a row the filter no longer
-            // shows (a status change under To do, mid-run).
+            // every row; a patch can hide a row the filter no longer shows (a status change under
+            // To do, mid-run).
             // A reorder resets them too: the moved episode's Move up / Move down takes the focus
             // back as its new row is made, unless it is disabled or not made (scrolled out).
             Some(RowPatch::Reset(rows)) => {

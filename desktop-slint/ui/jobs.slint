@@ -7,7 +7,9 @@ import { Pressable, Tip, TipArea } from "focus.slint";
 // The status pill's style (presentation.rs `StatusPill::class`).
 export enum StatusTone { idle, running, success, error, cancelled }
 
-// One mode's job controls as the bottom bar and its tab show them.
+// One mode's job controls as the bottom bar and its tab show them. ModeTab and BottomBar copy
+// fields of it in change handlers for their cached layers: a new field drawn there needs copying
+// too, or each publication draws the layer again.
 export struct JobBar {
     run-label: string,
     // Why Run is disabled: its tooltip.
@@ -49,6 +51,12 @@ export struct Telemetry {
 }
 
 export enum CapKind { accent, run, stop }
+
+struct JobButton {
+    kind: CapKind,
+    label: string,
+    disabled: bool,
+}
 
 // A pill button with a strong fill (.cap): Run (a play glyph), Stop (a square glyph) or an accent
 // one.
@@ -240,6 +248,20 @@ export component BottomBar inherits Rectangle {
     // Run turned into Stop, or back, under the focus: the window's keys take it, as the
     // webview's hidden button drops its focus, so a held or second Return reaches neither.
     callback focus-left();
+    // A new clock or count must not invalidate the cached Run / Stop button and its shadow.
+    property <JobButton> button-style;
+    property <string> count-text;
+    property <string> clock-text;
+    function update-job() {
+        let job = self.job;
+        self.button-style = job.owns
+            ? { kind: CapKind.stop, label: job.stop-label, disabled: job.stop-disabled }
+            : { kind: CapKind.run, label: job.run-label, disabled: job.run-disabled };
+        self.count-text = job.count-text;
+        self.clock-text = job.clock;
+    }
+    init => { self.update-job(); }
+    changed job => { self.update-job(); }
     property <bool> owns: root.job.owns;
     changed owns => {
         if button.focused {
@@ -254,7 +276,11 @@ export component BottomBar inherits Rectangle {
             Tip.leave(self.chips-tip);
         }
     }
-    height: bar.preferred-height;
+    // The 40px Run / Stop button sets the bar's height. The other controls must fit within it
+    // (ui_tests::the_bottom_bars_contents_fit_its_fixed_height).
+    // Keep clock ticks and telemetry samples from invalidating the queue's viewport layout.
+    property <length> control-height: 40px;
+    height: bar.padding-top + self.control-height + bar.padding-bottom;
     // Theme.side fill is baked into app.slint's cached wallpaper layer.
     Rectangle {
         y: 0;
@@ -270,16 +296,22 @@ export component BottomBar inherits Rectangle {
         spacing: root.wide ? 18px : 12px;
         button := CapButton {
             y: (parent.height - self.height) / 2;
-            height: 40px;
+            height: root.control-height;
             // Run or Stop, whichever shows: the one the sheet a refused Run opened gives it back to.
             focus-key: "run";
             repeats: false;
-            kind: root.job.owns ? CapKind.stop : CapKind.run;
-            text: root.job.owns ? root.job.stop-label : root.job.run-label;
-            enabled: root.job.owns ? !root.job.stop-disabled : !root.job.run-disabled && !root.run-pending;
-            tip: root.job.owns ? "" : root.job.run-title;
+            kind: root.button-style.kind;
+            text: root.button-style.label;
+            // Read live, as `enabled` is: an action before the change handler runs hears the button
+            // it activates.
+            accessible-label: root.owns ? root.job.stop-label : root.job.run-label;
+            opacity: !root.button-style.disabled && (root.button-style.kind == CapKind.stop || !root.run-pending)
+                ? 1 : Theme.disabled-opacity;
+            // A screen reader can activate the control before the visual change handler runs.
+            enabled: root.owns ? !root.job.stop-disabled : !root.job.run-disabled && !root.run-pending;
+            tip: root.owns ? "" : root.job.run-title;
             clicked => {
-                if root.job.owns {
+                if root.owns {
                     root.stop();
                 } else {
                     root.run();
@@ -295,7 +327,7 @@ export component BottomBar inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 Text {
-                    text: root.job.count-text;
+                    text: root.count-text;
                     color: Theme.fg;
                     font-size: 12px;
                     font-weight: 700;
@@ -304,7 +336,7 @@ export component BottomBar inherits Rectangle {
                     horizontal-stretch: 1;
                 }
                 Text {
-                    text: root.job.clock;
+                    text: root.clock-text;
                     color: Theme.mute;
                     font-size: 12px;
                     line-height-factor: Theme.lh-body;
