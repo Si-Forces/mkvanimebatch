@@ -11,7 +11,7 @@ use crate::watch_start;
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::items::{ComplexText, ItemRc, Orientation, SimpleText};
 use i_slint_core::window::WindowInner;
-use mkv_anime_batch_slint_ui::{App, QueueFilter, QueueHead, Theme};
+use mkv_anime_batch_slint_ui::{App, QueueCounts, QueueFilter, QueueHead, Surface, Theme};
 use slint::{ComponentHandle, LogicalSize, SharedString, Timer, TimerMode};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -49,10 +49,9 @@ fn window_matches_size(app: &App, want: LogicalSize) -> bool {
     (got.width - want.width).abs() <= TOLERANCE && (got.height - want.height).abs() <= TOLERANCE
 }
 
-/// Finds the single visible filter chip with `label`. The hidden extract pane has its own
-/// chips with the same labels; they are excluded because `visible: false` clips them
-/// (`ItemRc::is_visible`), and the "exactly one" check fails loudly if that ever changes.
-fn find_visible_chip(root: &ItemRc, label: &str) -> Result<ItemRc, String> {
+/// Finds the single visible item with `label`. The hidden extract pane is clipped even when
+/// it contains controls with the same labels.
+fn find_visible_item(root: &ItemRc, label: &str) -> Result<ItemRc, String> {
     let mut matches = Vec::new();
     fn walk(item: ItemRc, label: &str, matches: &mut Vec<ItemRc>) {
         if item
@@ -77,7 +76,7 @@ fn find_visible_chip(root: &ItemRc, label: &str) -> Result<ItemRc, String> {
     match matches.len() {
         1 => Ok(matches.pop().unwrap()),
         n => Err(format!(
-            "expected 1 visible chip labelled {label:?}, found {n}"
+            "expected 1 visible item labelled {label:?}, found {n}"
         )),
     }
 }
@@ -146,7 +145,7 @@ fn read_chips(app: &App) -> Result<Vec<ChipGeom>, String> {
     let mut out = Vec::with_capacity(specs.len());
     for (name, count) in specs {
         let label = format!("{name} {count}");
-        let chip = find_visible_chip(&root, &label)?;
+        let chip = find_visible_item(&root, &label)?;
         let geom = chip.geometry();
         let pos = chip.map_to_window(geom.origin);
         let expected_w = live_text_preferred_width(&chip, &label, name, &adapter)?
@@ -245,6 +244,67 @@ fn record_err(slot: &RefCell<Option<String>>, result: Result<(), String>) {
 }
 
 #[test]
+fn full_row_cache_is_used_only_for_static_unfocused_gpu_rows() {
+    use i_slint_core::item_tree::ParentItemTraversalMode;
+    use i_slint_core::items::Layer;
+    use mkv_anime_batch_slint_ui::{Focus, QueueRow, RowMark};
+    use slint::{ModelRc, VecModel};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let rows = [
+        ("Waiting", RowMark::None),
+        ("Finished", RowMark::Ok),
+        ("Progressing", RowMark::Ring),
+        ("Spinning", RowMark::Spin),
+    ]
+    .into_iter()
+    .map(|(name, mark)| QueueRow {
+        id: name.into(),
+        name: name.into(),
+        mark,
+        shown: true,
+        selected: true,
+        ..Default::default()
+    })
+    .collect::<Vec<_>>();
+    app.set_remux_rows(ModelRc::new(VecModel::from(rows)));
+    app.show().unwrap();
+    let window = WindowInner::from_pub(app.window());
+    let cached = |name| {
+        window.ensure_tree_instantiated();
+        let root = ItemRc::new_root(window.component());
+        let check = find_visible_item(&root, &format!("Include {name} in the batch")).unwrap();
+        std::iter::successors(Some(check), |item| {
+            item.parent_item(ParentItemTraversalMode::FindAllParents)
+        })
+        .any(|item| {
+            item.downcast::<Layer>()
+                .is_some_and(|layer| layer.as_pin_ref().cache_rendering_hint())
+        })
+    };
+
+    assert!(!cached("Waiting"));
+    app.global::<Surface>().set_gpu(true);
+    app.global::<Surface>().set_epoch(1);
+    assert!(cached("Waiting"));
+    assert!(!cached("Progressing"));
+    assert!(!cached("Spinning"));
+
+    let focus = app.global::<Focus>();
+    focus.set_keyboard(true);
+    focus.invoke_restore("check:remux:Waiting".into());
+    window.ensure_tree_instantiated();
+    assert_eq!(focus.get_current(), "check:remux:Waiting");
+    assert!(!cached("Waiting"));
+    assert!(cached("Finished"), "only the row with the keyboard focus");
+    // A pointer focus draws no ring: the row keeps its cache.
+    focus.set_keyboard(false);
+    assert!(cached("Waiting"));
+    app.hide().unwrap();
+}
+
+#[test]
 #[ignore = "requires a display, Skia OpenGL and a 1200x660 logical work area; run alone with `cargo test -p mkv-anime-batch-slint surface_skia -- --ignored --test-threads=1`"]
 fn filter_chips_resize_and_do_not_overlap_on_skia() {
     slint::BackendSelector::new()
@@ -254,6 +314,7 @@ fn filter_chips_resize_and_do_not_overlap_on_skia() {
         .expect("select winit + skia-opengl");
 
     let app = App::new().expect("App::new");
+    app.global::<Surface>().set_gpu(true);
     // Pin light explicitly so boot-light / wide-light do not inherit a dark desktop scheme.
     app.global::<Theme>().invoke_set_dark(false);
     let start = Rc::new(Cell::new(GpuStart::Setup));
@@ -261,6 +322,7 @@ fn filter_chips_resize_and_do_not_overlap_on_skia() {
 
     let head = QueueHead {
         title: SharedString::from("Initial"),
+        filter: QueueFilter::Failed,
         ..Default::default()
     };
     app.set_remux_head(head);
@@ -302,13 +364,12 @@ fn filter_chips_resize_and_do_not_overlap_on_skia() {
             }
             // One tick after the first frame: mutate counts at boot size (no resize, no request_redraw).
             1 => {
-                let mut head = app.get_remux_head();
-                head.all = 1000;
-                head.todo = 875;
-                head.done = 125;
-                head.failed = 0;
-                head.filter = QueueFilter::Failed;
-                app.set_remux_head(head);
+                app.set_remux_counts(QueueCounts {
+                    all: 1000,
+                    todo: 875,
+                    done: 125,
+                    failed: 0,
+                });
                 step_cb.set(2);
             }
             2 => {

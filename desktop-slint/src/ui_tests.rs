@@ -4,7 +4,7 @@
 use crate::inspector::sample_view;
 use crate::publisher::{install_models, SlintPublisher};
 use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
-use mkv_anime_batch_slint_ui::{App, Focus, FontProbe, Mode, QueueFilter, Sheet, Theme};
+use mkv_anime_batch_slint_ui::{App, Focus, FontProbe, Mode, QueueFilter, Sheet, Surface, Theme};
 use mkv_desktop_core::actor::{Publisher, ScanView, ViewState};
 use mkv_desktop_core::presentation::{self, Bucket, Tone};
 use mkv_desktop_core::queue::Row;
@@ -56,6 +56,16 @@ fn the_window_shows_published_values_and_its_title_bar_buttons_answer() {
         );
     }
     assert!(app.get_busy());
+
+    let mut job = app.get_remux_job();
+    job.tone = mkv_anime_batch_slint_ui::StatusTone::Running;
+    job.status = "Running".into();
+    app.set_remux_job(job);
+    frame(&app);
+    assert_eq!(
+        only(&app, "Remux").accessible_description().as_deref(),
+        Some("Running")
+    );
 
     let closes = Rc::new(Cell::new(0));
     let minimizes = Rc::new(Cell::new(0));
@@ -387,11 +397,54 @@ fn rows_render_with_their_accessible_labels_and_their_controls_answer() {
     // A locked selection refuses the checkbox and the bulk buttons.
     state.seq = 1;
     state.remux.controls.selection_locked = true;
+    state.remux.filters.done = 1;
     publisher.show(&state);
+    only(&app, "Done 1");
     calls.borrow_mut().clear();
     only(&app, "Include Frieren - 01.mkv in the batch").invoke_accessible_default_action();
     only(&app, "Select all").invoke_accessible_default_action();
     assert!(calls.borrow().is_empty());
+    app.hide().unwrap();
+}
+
+/// An accessibility action uses the current mode even before its button has been repainted.
+#[test]
+fn a_job_button_action_reads_the_current_mode_before_paint() {
+    use mkv_anime_batch_slint_ui::JobBar;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let app = new_app();
+    app.set_extract_job(JobBar {
+        owns: true,
+        stop_label: "Stop".into(),
+        ..Default::default()
+    });
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let runs = Rc::clone(&actions);
+    app.on_run(move || runs.borrow_mut().push("run"));
+    let stops = Rc::clone(&actions);
+    app.on_stop(move || stops.borrow_mut().push("stop"));
+    app.show().unwrap();
+    frame(&app);
+    let button = only(&app, "Run remux");
+
+    app.set_mode(Mode::Extract);
+    assert_eq!(
+        button.accessible_label().as_deref(),
+        Some("Stop"),
+        "the label is read live too"
+    );
+    button.invoke_accessible_default_action();
+    assert_eq!(*actions.borrow(), ["stop"]);
+
+    app.set_extract_job(JobBar {
+        stop_disabled: true,
+        ..app.get_extract_job()
+    });
+    button.invoke_accessible_default_action();
+    assert_eq!(*actions.borrow(), ["stop"]);
+    frame(&app);
+    assert_eq!(only(&app, "Stop").accessible_enabled(), Some(false));
     app.hide().unwrap();
 }
 
@@ -568,8 +621,8 @@ fn each_mode_marks_its_own_pick() {
     app.hide().unwrap();
 }
 
-/// One kept publisher across publications: a changed row and a reorder are written into the same
-/// model the window binds.
+/// A same-directory rescan updates the visible row in place. A reorder still uses the model
+/// the window binds.
 #[test]
 fn a_kept_model_takes_each_publication_in_place() {
     i_slint_backend_testing::init_no_event_loop();
@@ -577,9 +630,12 @@ fn a_kept_model_takes_each_publication_in_place() {
     let publisher = SlintPublisher::new(&app);
     let mut state = ViewState::new(None);
     state.remux.rows = Arc::new(vec![row("a"), row("b"), row("c")]);
+    state.remux.directory = Some("/media/Show".into());
     state.remux.manifest_rev = 1;
     state.remux.empty = None;
     publisher.show(&state);
+    app.show().unwrap();
+    let visible_row = only(&app, "b");
     let model = app.get_remux_rows();
     let labels = || {
         (0..model.row_count())
@@ -592,9 +648,12 @@ fn a_kept_model_takes_each_publication_in_place() {
     let mut rows = (*state.remux.rows).clone();
     rows[1].label = "40% · 3s".into();
     state.seq = 1;
+    state.remux.manifest_rev = 2;
     state.remux.rows = Arc::new(rows.clone());
     publisher.show(&state);
     assert_eq!(labels(), ["a Queued", "b 40% · 3s", "c Queued"]);
+    only(&app, "40% · 3s");
+    assert!(visible_row.is_valid(), "the rescan kept the visible row");
     // The window still binds the model the rows were written into (which rows a patch writes is
     // `queue::diff_rows`'s test).
     assert!(app.get_remux_rows() == model);
@@ -605,6 +664,83 @@ fn a_kept_model_takes_each_publication_in_place() {
     publisher.show(&state);
     assert_eq!(labels(), ["c Queued", "b 40% · 3s", "a Queued"]);
     assert!(app.get_remux_rows() == model);
+
+    let episode_text = || {
+        only(&app, "b")
+            .query_descendants()
+            .match_type_name("Text")
+            .find_first()
+            .expect("episode number")
+    };
+    assert_eq!(episode_text().computed_opacity(), 1.0);
+    state.seq = 3;
+    Arc::make_mut(&mut state.remux.rows)[1].selected = false;
+    publisher.show(&state);
+    frame(&app);
+    assert_eq!(episode_text().computed_opacity(), 0.45);
+    app.hide().unwrap();
+}
+
+#[test]
+fn episode_name_follows_resizes_and_status_width_changes() {
+    i_slint_backend_testing::init_no_event_loop();
+    let app = new_app();
+    app.global::<Surface>().set_gpu(true);
+    app.global::<Surface>().set_epoch(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1220.0, 640.0));
+    let publisher = SlintPublisher::new(&app);
+    let name = "A long episode name with enough text to elide at the minimum window width.mkv";
+    let mut state = ViewState::new(None);
+    state.remux.rows = Arc::new(vec![row(name)]);
+    state.remux.empty = None;
+    publisher.show(&state);
+    app.show().unwrap();
+
+    let name_width = || {
+        frame(&app);
+        let pick = only(&app, name);
+        let text = pick
+            .query_descendants()
+            .match_type_name("Text")
+            .find_all()
+            .into_iter()
+            .nth(1)
+            .expect("episode name");
+        assert!(text.size().width > 0.0);
+        let name_right = text.absolute_position().x + text.size().width;
+        let pick_right = pick.absolute_position().x + pick.size().width;
+        assert!((name_right - pick_right).abs() < 1.0, "name fills the pick");
+        text.size().width
+    };
+    let wide = name_width();
+    app.window().set_size(slint::LogicalSize::new(760.0, 640.0));
+    let narrow = name_width();
+    assert!(narrow < wide);
+
+    state.seq += 1;
+    let row = &mut Arc::make_mut(&mut state.remux.rows)[0];
+    row.status = ItemStatus::Processing;
+    row.progress = Some(20.0);
+    row.label = "20% · 12s elapsed".into();
+    publisher.show(&state);
+    assert!(name_width() < narrow);
+    only(&app, "20% · 12s elapsed");
+
+    // Read before the next pass, the name's layer still has its old width: its copy follows a
+    // pass later (queue.slint's `text-width`). This pins Slint 1.19's order (change handlers before
+    // layout); if a later Slint lays out first, delete the "one pass behind" assertion.
+    app.window()
+        .set_size(slint::LogicalSize::new(1220.0, 640.0));
+    name_width();
+    let pick = only(&app, name);
+    let texts = pick.query_descendants().match_type_name("Text").find_all();
+    let wide_name = texts[1].size().width;
+    app.window().set_size(slint::LogicalSize::new(760.0, 640.0));
+    assert!(pick.size().width < wide_name, "the pick narrowed");
+    assert_eq!(texts[1].size().width, wide_name, "one pass behind");
+    assert!(name_width() < wide_name, "and caught up after it");
+    app.hide().unwrap();
 }
 
 /// Each mode keeps its own scroll offset, as the webview's two lists do, to the pixel with rows
@@ -1799,7 +1935,7 @@ fn the_window_keys_work_after_reset_removes_itself() {
     app.hide().unwrap();
 }
 
-/// A rescan that resets a mode's rows (every Run forces one) drops the row that had the focus;
+/// A rescan that replaces a mode's rows drops the row that had the focus;
 /// the window's key scope takes it, so Esc still closes the drawer. A row of the other mode
 /// keeps the focus.
 #[test]
@@ -2049,12 +2185,46 @@ fn the_window_keys_work_after_the_card_drops_its_focused_button() {
 /// drawer.
 #[test]
 fn the_log_toggle_expand_action_takes_the_focus_first() {
-    i_slint_backend_testing::init_no_event_loop();
+    init_software_renderer();
     let app = new_app();
+    let surface = app.global::<Surface>();
     app.window().set_size(slint::LogicalSize::new(920.0, 640.0));
     apply(&app, &ViewState::new(None));
     app.show().unwrap();
     frame(&app);
+    let drawer = || ElementHandle::find_by_element_type_name(&app, "LogDrawer").next();
+    assert!(drawer().is_none());
+    let closed = app.window().take_snapshot().unwrap();
+    // Simulate the host's GPU warm-up while the software test renderer checks the stacking.
+    surface.set_gpu(true);
+    frame(&app);
+    let warm_drawer = drawer().expect("drawer chrome pre-renders on the GPU");
+    let at = warm_drawer.absolute_position();
+    let size = warm_drawer.size();
+    let x = (at.x + size.width / 2.0) as u32;
+    let y = (at.y + size.height / 2.0) as u32;
+    let center = (y * closed.width() + x) as usize;
+    let warmed = app.window().take_snapshot().unwrap();
+    assert_eq!(
+        closed.as_slice()[center],
+        warmed.as_slice()[center],
+        "the wallpaper hides the warm-up"
+    );
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Copy").count(),
+        0
+    );
+    let log_groups = || {
+        ElementHandle::find_by_accessible_label(&app, "Log")
+            .filter(|e| {
+                e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Groupbox)
+            })
+            .count()
+    };
+    assert_eq!(log_groups(), 0, "the warm-up reads as nothing");
+    surface.set_epoch(1);
+    frame(&app);
+    assert!(drawer().is_none());
     app.global::<Focus>().invoke_restore("preset:fast".into());
     frame(&app);
     assert_eq!(focused(&app), "preset:fast");
@@ -2062,6 +2232,15 @@ fn the_log_toggle_expand_action_takes_the_focus_first() {
     only(&app, "Log").invoke_accessible_expand_action();
     assert_eq!(focused(&app), "Log");
     assert!(app.get_log_open());
+    only(&app, "Copy");
+    assert_eq!(log_groups(), 1, "the open drawer reads as the Log group");
+    frame(&app);
+    let open = app.window().take_snapshot().unwrap();
+    assert_ne!(
+        closed.as_slice()[center],
+        open.as_slice()[center],
+        "the open drawer draws in front of the wallpaper"
+    );
     app.hide().unwrap();
 }
 
@@ -3639,6 +3818,13 @@ fn tab_walks_the_custom_controls_in_order_and_enter_or_space_activates_them() {
     app.show().unwrap();
     frame(&app);
 
+    let visible_chevrons = || {
+        ElementHandle::find_by_accessible_label(&app, "Move up")
+            .filter_map(|up| up.query_descendants().match_type_name("Path").find_first())
+            .collect::<Vec<_>>()
+    };
+    assert!(visible_chevrons().is_empty(), "idle rows skip the chevron");
+
     let mut walked = Vec::new();
     while walked.last().is_none_or(|last: &String| last != "Log") {
         // Settled: the focused row's Move up fades in over 150 ms before its opacity is read.
@@ -3646,17 +3832,9 @@ fn tab_walks_the_custom_controls_in_order_and_enter_or_space_activates_them() {
         walked.push(focused(&app));
         assert!(walked.len() < 400, "Tab reaches the Log toggle: {walked:?}");
         if focused(&app) == "check:remux:a00" {
-            let shown = ElementHandle::find_by_accessible_label(&app, "Move up")
-                .filter(|up| {
-                    up.query_descendants()
-                        .match_type_name("Path")
-                        .find_first()
-                        .expect("Move up chevron")
-                        .computed_opacity()
-                        > 0.99
-                })
-                .count();
-            assert_eq!(shown, 1, "the focused row's Move up shows, no other's");
+            let shown = visible_chevrons();
+            assert_eq!(shown.len(), 1, "the focused row's Move up shows");
+            assert!(shown[0].computed_opacity() > 0.99);
         }
     }
     let order = [
@@ -4748,8 +4926,7 @@ fn the_current_release_header_stays_pinned_at_the_top_of_the_list() {
     frame(&app);
     assert_eq!(pinned(&app).as_deref(), Some("MEDIA › SHOW 20"));
 
-    // The same number of rows under other release heads (the folder renamed): the row instances
-    // stay, and the header pinned is the new one, never the old.
+    // Another folder with the same row ids: the new release header pins when scrolled.
     let mut renamed = three_releases();
     renamed.remux.library = presentation::library(Some("/media/Other"), &renamed.remux.rows);
     renamed.remux.manifest_rev = 2;
@@ -4763,6 +4940,30 @@ fn the_current_release_header_stays_pinned_at_the_top_of_the_list() {
     assert_eq!(pinned(&app).as_deref(), Some("MEDIA › OTHER 20"));
     publisher.show(&ViewState {
         seq: 2,
+        ..three_releases()
+    });
+    frame(&app);
+
+    // A rescan of the same folder with the same ids that moves the first release's rows into
+    // another release (a Run's new manifest): the rows are patched, and the header follows.
+    app.set_remux_scroll(0.0);
+    frame(&app);
+    let kept = only(&app, "Include a01 in the batch");
+    let mut moved = three_releases();
+    for row in Arc::make_mut(&mut moved.remux.rows).iter_mut().take(20) {
+        row.release = "S1".into();
+    }
+    moved.remux.library = presentation::library(Some("/media/Show"), &moved.remux.rows);
+    moved.remux.manifest_rev = 3;
+    moved.seq = 3;
+    publisher.show(&moved);
+    frame(&app);
+    assert!(kept.is_valid(), "patched in place, not reset");
+    app.set_remux_scroll(-500.0);
+    frame(&app);
+    assert_eq!(pinned(&app).as_deref(), Some("S1 20"));
+    publisher.show(&ViewState {
+        seq: 4,
         ..three_releases()
     });
     frame(&app);
@@ -7885,4 +8086,79 @@ fn a_long_tooltip_card_limits_to_the_room_beside_the_pointer() {
     );
 
     app.hide().unwrap();
+}
+
+/// The bottom bar is as tall as the 40px Run / Stop button and its padding, not its layout's
+/// preferred height, so a clock tick or a telemetry sample never lays the queue out again
+/// (`BottomBar.control-height`). Everything else in the bar must fit in that band: checked at the
+/// widths where the bar changes (the chips from 900px, the sparklines from 1100px).
+#[test]
+fn the_bottom_bars_contents_fit_its_fixed_height() {
+    init_software_renderer();
+    let app = new_app();
+    let mut state = ViewState::new(None);
+    state.seq = 1;
+    state.remux.count_text = "1000 episodes".into();
+    state.remux.clock = "12:34 elapsed".into();
+    apply(&app, &state);
+    app.set_telemetry(mkv_anime_batch_slint_ui::Telemetry {
+        cpu: "37%".into(),
+        ram: "412 MB".into(),
+        disk: "48.2 MB/s".into(),
+        cpu_line: "M0 10 L64 10".into(),
+        ram_line: "M0 10 L64 10".into(),
+        disk_line: "M0 10 L64 10".into(),
+    });
+    app.set_remux_log_badge(mkv_anime_batch_slint_ui::LogBadge {
+        count: "3".into(),
+        description: "3 errors".into(),
+    });
+    app.show().unwrap();
+    // Only texts are checked: they are the tallest contents (two lines in a telemetry item); the
+    // sparklines (20px), the chips block and the Log toggle are shorter.
+    for width in [760.0, 920.0, 1200.0] {
+        app.window().set_size(slint::LogicalSize::new(width, 640.0));
+        frame(&app);
+        let bar = ElementHandle::find_by_element_type_name(&app, "BottomBar")
+            .next()
+            .expect("the bottom bar");
+        let top = bar.absolute_position().y;
+        assert_eq!(
+            bar.size().height,
+            9.0 + 40.0 + 8.0,
+            "the bar's height at {width}px"
+        );
+        let texts = bar.query_descendants().match_type_name("Text").find_all();
+        assert!(texts.len() >= 8, "the bar's texts at {width}px");
+        for text in texts {
+            let y = text.absolute_position().y - top;
+            let bottom = y + text.size().height;
+            assert!(
+                y >= 9.0 - 0.5 && bottom <= 49.0 + 0.5,
+                "{:?} spans {y}..{bottom} at {width}px, outside the bar's 9..49 band",
+                text.accessible_label()
+            );
+        }
+    }
+    app.hide().unwrap();
+}
+
+/// Each mode's filter chip counts come from its own published counts (`queue::map_counts`).
+#[test]
+fn each_mode_publishes_its_own_chip_counts() {
+    i_slint_backend_testing::init_no_event_loop();
+    let app = new_app();
+    let mut state = ViewState::new(None);
+    state.remux.filters.all = 3;
+    state.extract.filters.all = 9;
+    state.extract.filters.todo = 5;
+    state.extract.filters.done = 2;
+    state.extract.filters.failed = 2;
+    apply(&app, &state);
+    let (remux, extract) = (app.get_remux_counts(), app.get_extract_counts());
+    assert_eq!((remux.all, remux.failed), (3, 0));
+    assert_eq!(
+        (extract.all, extract.todo, extract.done, extract.failed),
+        (9, 5, 2, 2)
+    );
 }

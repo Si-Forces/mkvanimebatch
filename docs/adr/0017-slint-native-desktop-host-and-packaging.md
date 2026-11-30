@@ -1,6 +1,6 @@
 # 0017. Slint Native Desktop Host and Packaging
 
-> **Status**: Accepted (port in progress from P0, #133; the Tauri host ships until the switch; amended 2026-10-23 three times, 2026-10-27, 2026-11-20, 2026-11-27 and 2026-11-29)
+> **Status**: Accepted (port in progress from P0, #133; the Tauri host ships until the switch; amended 2026-10-23 three times, 2026-10-27, 2026-11-20, 2026-11-27, 2026-11-29 and 2026-11-30 twice)
 > **Date**: 2026-10-22
 > **Context**: Desktop Application Context
 > **Supersedes**: ADR-0007 and ADR-0015, at the switch; ADR-0007's engine-bridge rules carry over in decision 9
@@ -166,3 +166,11 @@ Settled for P8 (#141), refining decisions 6 and 7:
 The bar, set before measuring: adopt it only if GPU busy drops by at least 30%. Measured on the HD 4000 laptop (KWin 6.8.3 on Wayland, Mesa 26.2.7), with this machine otherwise idle, a batch running, the list still and the Log drawer closed: today's full repaint against an experiment build with no notifier and `SLINT_SKIA_PARTIAL_RENDERING=1`, GPU busy read from the RC6 idle counters over 30 s. Full repaint read 48.8% and 43.5%, partial 68.5% and 64.2%: worse in both pairs. Two runs of each were kept, of the three planned; the drawer-open samples are not used, as the app had exited or stopped drawing before some of them ended.
 
 **Decision.** Neither the host nor the packages set `SLINT_SKIA_PARTIAL_RENDERING`, and the first-frame notifier stays as the renderer fallback amendment's Detection describes it. Measure again, the same way, only on a Slint release that turns partial rendering on for OpenGL by default or lets an application remove its notifier.
+
+## Amendment — 2026-11-30 (rescans patch rows in place)
+
+**A same-directory rescan patches a mode's rows in place (#250), refining decision 1's Threads paragraph.** Decision 1 resets a mode's rows when its `manifest_rev`, length or row ids change. Every Run forces a scan, which publishes a new `manifest_rev` for the same rows, so each Run rebuilt the whole row model. A mode's rows now reset only when its Directory Identity, row count or ordered episode ids change; a rescan of the same directory with the same ordered ids patches the changed rows in place, as the webview does (`desktop-tauri/ui/queue-view.js:250-257`; `queue::diff_rows`), except that two missing directories compare equal where the webview's `sameDirectory` never matches one; rows always come with a directory, so no queue reaches that case. Measured with the queue bench on the HD 4000 (KWin on Wayland, `skia-opengl`, 1000 rows, three runs of each build with this machine otherwise idle): before the change the Run's hop took 1.3-1.6 ms on the UI thread and its frame rendered in 10.1-10.4 ms, with a 21.8-22.6 ms interval; after it, 0.12-0.13 ms, 1.75-1.9 ms and 16.8-16.9 ms.
+
+## Amendment — 2026-11-30 (benches run with no other window animating)
+
+**The queue bench and P9's gate (decision 8) run with no other window animating (#250).** Settled on #250 on 2026-11-28. On the HD 4000 under KWin on Wayland, a window that keeps redrawing makes the compositor present this app's frames a vsync or more late, while the app's renders stay well under budget. A Claude Code session shown in herdr-app (about 14% CPU) dropped a Mesa demo, `es2gears_wayland`, from 60 to about 49 fps. On 2026-11-30 it gave both builds of the queue bench about three intervals over 25 ms in every run, with renders under 5.1 ms, where runs with the session in a plain terminal had none. Ending the agent's turn does not stop those redraws. A run made with another window animating does not count for decision 8.

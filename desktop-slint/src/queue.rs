@@ -6,12 +6,14 @@
 
 use crate::inspector::{InspectorList, InspectorUpdate};
 use mkv_anime_batch_slint_ui::{
-    LibraryItem, Mode, QueueFilter, QueueHead, QueueRow, RowMark, RowTone,
+    LibraryItem, Mode, QueueCounts, QueueFilter, QueueHead, QueueRow, RowMark, RowTone,
 };
 use mkv_desktop_core::actor::{ModeView, ScanView};
 use mkv_desktop_core::presentation::{Bucket, LibraryEntry, Tone, NOT_IN_BATCH};
 use mkv_desktop_core::queue::Row;
 use mkv_desktop_core::snapshot::ItemStatus;
+use slint::SharedString;
+use std::sync::Arc;
 
 /// The group header of a release the Library does not name.
 const DEFAULT_GROUP: &str = "Episodes";
@@ -86,15 +88,24 @@ pub(crate) fn tone(tone: Tone) -> RowTone {
     }
 }
 
+fn reuse_text(text: &str, previous: Option<&SharedString>) -> SharedString {
+    previous
+        .filter(|old| old.as_str() == text)
+        .cloned()
+        .unwrap_or_else(|| text.into())
+}
+
 /// The rows `filter` shows, each run of one release under a header naming it in upper case
 /// (style.css) and counting the rows of the run the filter shows, when the queue spans more than
 /// one release. Every row of a run carries its header, which the list pins at its top while the
 /// run scrolls under it; the run's first row `opens` it. A row the filter hides stays in the
 /// list, not shown, so each index is the core's and a filter change rewrites rows in place.
+/// Reuse unchanged strings from the last mapping to keep progress updates cheap.
 pub(crate) fn map_rows(
     rows: &[Row],
     library: &[LibraryEntry],
     filter: QueueFilter,
+    previous: &[QueueRow],
 ) -> Vec<QueueRow> {
     let grouped = rows
         .first()
@@ -108,7 +119,7 @@ pub(crate) fn map_rows(
     if grouped {
         for run in shown.chunk_by(|&a, &b| rows[a].release == rows[b].release) {
             let release = rows[run[0]].release.as_str();
-            let label: slint::SharedString = group_label(library, release).to_uppercase().into();
+            let label: SharedString = group_label(library, release).to_uppercase().into();
             for (n, &i) in run.iter().enumerate() {
                 heads[i] = Some((label.clone(), run.len(), n == 0));
             }
@@ -124,38 +135,41 @@ pub(crate) fn map_rows(
         .zip(heads)
         .zip(neighbours)
         .enumerate()
-        .map(|(index, ((row, head), (prev, next)))| QueueRow {
-            id: row.id.as_str().into(),
-            num: format!("{:02}", index + 1).into(),
-            name: row.name.as_str().into(),
-            meta: row.meta.as_str().into(),
-            meta_error: row.meta_error,
-            label: if row.selected {
+        .map(|(index, ((row, head), (prev, next)))| {
+            let old = previous.get(index);
+            let label = if row.selected {
                 row.label.as_str()
             } else {
                 NOT_IN_BATCH
+            };
+            QueueRow {
+                id: reuse_text(&row.id, old.map(|row| &row.id)),
+                // The number belongs to the position, even after a reorder.
+                num: old.map_or_else(|| format!("{:02}", index + 1).into(), |row| row.num.clone()),
+                name: reuse_text(&row.name, old.map(|row| &row.name)),
+                meta: reuse_text(&row.meta, old.map(|row| &row.meta)),
+                meta_error: row.meta_error,
+                label: reuse_text(label, old.map(|row| &row.label)),
+                tone: if row.selected {
+                    tone(row.tone)
+                } else {
+                    RowTone::Mute
+                },
+                mark: mark(row),
+                // Percent; a display value, so f32 is plenty.
+                progress: row.progress.unwrap_or_default() as f32,
+                title: reuse_text(&row.title, old.map(|row| &row.title)),
+                selected: row.selected,
+                shown: shows(row, filter),
+                head: head
+                    .as_ref()
+                    .map(|(label, ..)| label.clone())
+                    .unwrap_or_default(),
+                head_count: head.as_ref().map_or(0, |&(_, n, _)| to_slint_count(n)),
+                opens: head.is_some_and(|(.., opens)| opens),
+                prev,
+                next,
             }
-            .into(),
-            tone: if row.selected {
-                tone(row.tone)
-            } else {
-                RowTone::Mute
-            },
-            mark: mark(row),
-            // Percent; a display value, so f32 is plenty.
-            progress: row.progress.unwrap_or_default() as f32,
-            title: row.title.as_str().into(),
-            selected: row.selected,
-            check_label: format!("Include {} in the batch", row.name).into(),
-            shown: shows(row, filter),
-            head: head
-                .as_ref()
-                .map(|(label, ..)| label.clone())
-                .unwrap_or_default(),
-            head_count: head.as_ref().map_or(0, |&(_, n, _)| to_slint_count(n)),
-            opens: head.is_some_and(|(.., opens)| opens),
-            prev,
-            next,
         })
         .collect()
 }
@@ -230,10 +244,6 @@ pub(crate) fn map_head(view: &ModeView, filter: QueueFilter, rows_shown: bool) -
         title: view.title.as_str().into(),
         crumbs_lead: crumbs_lead.into(),
         crumbs_end: crumbs_end.into(),
-        all: to_slint_count(view.filters.all),
-        todo: to_slint_count(view.filters.todo),
-        done: to_slint_count(view.filters.done),
-        failed: to_slint_count(view.filters.failed),
         filter,
         // Only beside rows: a card replaces them (queue-view.js hides it with no row mounted).
         filter_empty: !card_shown && none_match && !view.rows.is_empty(),
@@ -253,35 +263,51 @@ pub(crate) fn map_head(view: &ModeView, filter: QueueFilter, rows_shown: bool) -
     }
 }
 
-/// A mode's mapped rows, and the manifest they came from.
+/// The filter chip counts change independently of the header data the row controls read.
+pub(crate) fn map_counts(view: &ModeView) -> QueueCounts {
+    QueueCounts {
+        all: to_slint_count(view.filters.all),
+        todo: to_slint_count(view.filters.todo),
+        done: to_slint_count(view.filters.done),
+        failed: to_slint_count(view.filters.failed),
+    }
+}
+
+/// A mode's mapped rows and their Directory Identity.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Rows {
-    pub(crate) manifest_rev: u64,
-    pub(crate) rows: Vec<QueueRow>,
+    pub(crate) directory: Option<String>,
+    pub(crate) rows: Arc<Vec<QueueRow>>,
 }
 
 /// What a mode's `VecModel` must do to go from one [`Rows`] to the next.
 #[derive(Debug, PartialEq)]
 pub(crate) enum RowPatch {
-    /// Another manifest, row count or row at an index: replace every row.
+    /// Another directory, row count or row at an index: replace every row.
     Reset(Vec<QueueRow>),
     /// The rows that changed, by index; none for a publication that changed no row.
     Rows(Vec<(usize, QueueRow)>),
 }
 
-/// The patch from `old` to `new` (`view_patch.rs`'s row diff): a reset when the manifest, the row
-/// count or any row's id changed, else only the rows that differ.
+/// Keep the laid-out rows through a rescan of the same directory with the same ids in order.
+/// Recreating them would reshape every visible filename in one frame. Unlike the webview's
+/// `sameDirectory`, two missing directories compare equal: rows always come with a directory, and
+/// an empty queue has no rows to keep.
 pub(crate) fn diff_rows(old: &Rows, new: &Rows) -> RowPatch {
-    let replaced = old.manifest_rev != new.manifest_rev
+    let replaced = old.directory != new.directory
         || old.rows.len() != new.rows.len()
-        || old.rows.iter().zip(&new.rows).any(|(a, b)| a.id != b.id);
+        || old
+            .rows
+            .iter()
+            .zip(new.rows.iter())
+            .any(|(a, b)| a.id != b.id);
     if replaced {
-        return RowPatch::Reset(new.rows.clone());
+        return RowPatch::Reset(new.rows.as_ref().clone());
     }
     RowPatch::Rows(
         old.rows
             .iter()
-            .zip(&new.rows)
+            .zip(new.rows.iter())
             .enumerate()
             .filter(|(_, (a, b))| a != b)
             .map(|(index, (_, row))| (index, row.clone()))
@@ -350,6 +376,11 @@ impl ModeList {
         self.filter
     }
 
+    /// The newest mapping's strings can be reused without keeping the coalescer locked.
+    pub(crate) fn mapped_rows(&self) -> &Arc<Vec<QueueRow>> {
+        &self.pending.as_ref().unwrap_or(&self.applied).rows
+    }
+
     /// Shows the rows `filter` matches once they are mapped again; a later click than a reveal
     /// not shown yet, so it cancels it.
     pub(crate) fn set_filter(&mut self, filter: QueueFilter) {
@@ -367,8 +398,8 @@ impl ModeList {
     /// actor shares the rows of a mode it did not rebuild, so that is most publications.
     pub(crate) fn wants_rows(&self, view: &ModeView) -> Option<QueueFilter> {
         let same = self.view.as_ref().is_some_and(|last| {
-            std::sync::Arc::ptr_eq(&last.rows, &view.rows)
-                && last.manifest_rev == view.manifest_rev
+            Arc::ptr_eq(&last.rows, &view.rows)
+                && last.directory == view.directory
                 && last.library == view.library
         });
         (!same).then_some(self.filter)
@@ -389,13 +420,18 @@ impl ModeList {
         }
         let rows = match mapped {
             Some((filter, rows)) if filter == self.filter => Some(rows),
-            Some(_) => Some(map_rows(&view.rows, &view.library, self.filter)),
+            Some(_) => Some(map_rows(
+                &view.rows,
+                &view.library,
+                self.filter,
+                self.mapped_rows(),
+            )),
             None => None,
         };
         if let Some(rows) = rows {
             self.stage(Rows {
-                manifest_rev: view.manifest_rev,
-                rows,
+                directory: view.directory.clone(),
+                rows: Arc::new(rows),
             });
             self.resolve_reveal(&view);
         }
@@ -432,12 +468,13 @@ impl ModeList {
         let Some(newest) = &self.view else {
             return false;
         };
-        let (head, manifest_rev) = (
-            map_head(newest, filter, self.rows_shown),
-            newest.manifest_rev,
-        );
+        let head = map_head(newest, filter, self.rows_shown);
+        let directory = newest.directory.clone();
         self.set_head(head);
-        self.stage(Rows { manifest_rev, rows });
+        self.stage(Rows {
+            directory,
+            rows: Arc::new(rows),
+        });
         self.resolve_reveal(view);
         true
     }
@@ -479,7 +516,6 @@ impl ModeList {
 mod tests {
     use super::*;
     use mkv_desktop_core::actor::ViewState;
-    use std::sync::Arc;
 
     fn row(id: &str, release: &str, bucket: Option<Bucket>) -> Row {
         Row {
@@ -500,38 +536,56 @@ mod tests {
         }
     }
 
-    fn rows(manifest_rev: u64, ids: &[&str]) -> Rows {
+    fn rows(directory: &str, ids: &[&str]) -> Rows {
         Rows {
-            manifest_rev,
-            rows: map_rows(
+            directory: Some(directory.into()),
+            rows: Arc::new(map_rows(
                 &ids.iter()
                     .map(|id| row(id, ".", Some(Bucket::Todo)))
                     .collect::<Vec<_>>(),
                 &[],
                 QueueFilter::All,
-            ),
+                &[],
+            )),
         }
     }
 
     #[test]
-    fn a_new_manifest_count_or_id_resets_the_rows() {
-        let old = rows(1, &["a", "b"]);
+    fn counts_map_each_filter_and_saturate() {
+        let mut view = ViewState::new(None).remux;
+        view.filters.all = 7;
+        view.filters.todo = 4;
+        view.filters.done = 2;
+        view.filters.failed = usize::MAX;
+        let counts = map_counts(&view);
+        assert_eq!(
+            (counts.all, counts.todo, counts.done, counts.failed),
+            (7, 4, 2, i32::MAX)
+        );
+    }
+
+    #[test]
+    fn a_new_directory_count_or_id_resets_the_rows() {
+        let old = rows("/one", &["a", "b"]);
         for new in [
-            rows(2, &["a", "b"]),
-            rows(1, &["a"]),
-            rows(1, &["a", "c"]),
-            rows(1, &["b", "a"]),
+            rows("/two", &["a", "b"]),
+            rows("/one", &["a"]),
+            rows("/one", &["a", "c"]),
+            rows("/one", &["b", "a"]),
         ] {
-            assert_eq!(diff_rows(&old, &new), RowPatch::Reset(new.rows.clone()));
+            assert_eq!(
+                diff_rows(&old, &new),
+                RowPatch::Reset(new.rows.as_ref().clone())
+            );
         }
     }
 
     #[test]
     fn a_changed_row_alone_is_patched_and_an_unchanged_publication_writes_nothing() {
-        let old = rows(1, &["a", "b", "c"]);
+        let old = rows("/one", &["a", "b", "c"]);
         assert_eq!(diff_rows(&old, &old.clone()), RowPatch::Rows(vec![]));
         let mut new = old.clone();
-        new.rows[1].label = "40% · 3s".into();
+        Arc::make_mut(&mut new.rows)[1].label = "40% · 3s".into();
         assert_eq!(
             diff_rows(&old, &new),
             RowPatch::Rows(vec![(1, new.rows[1].clone())])
@@ -539,7 +593,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_map_their_status_selection_number_and_label() {
+    fn rows_map_their_status_selection_and_number() {
         let mut processing = row("Show - 01.mkv", ".", Some(Bucket::Todo));
         processing.status = ItemStatus::Processing;
         processing.progress = Some(40.0);
@@ -557,6 +611,7 @@ mod tests {
             &[processing, spinning, failed, dropped],
             &[],
             QueueFilter::All,
+            &[],
         );
         let marks: Vec<_> = mapped
             .iter()
@@ -572,8 +627,41 @@ mod tests {
             ]
         );
         assert_eq!(mapped[0].progress, 40.0);
-        assert_eq!(mapped[0].check_label, "Include Show - 01.mkv in the batch");
         assert_eq!(mapped[3].label, NOT_IN_BATCH);
+    }
+
+    #[test]
+    fn reusing_mapped_strings_keeps_equal_text_and_updates_changed_text() {
+        let mut rows = vec![
+            row("Show - 01.mkv", ".", Some(Bucket::Todo)),
+            row("Show - 02.mkv", ".", Some(Bucket::Todo)),
+        ];
+        let previous = map_rows(&rows, &[], QueueFilter::All, &[]);
+        rows[0].name = "New title.mkv".into();
+        rows[0].meta = "Opus 128k".into();
+        rows[0].status = ItemStatus::Completed;
+        rows[0].label = "Done".into();
+        rows[0].bucket = Some(Bucket::Done);
+        rows[0].title = "Completed".into();
+        rows.swap(0, 1);
+        rows.push(row("Show - 03.mkv", ".", Some(Bucket::Todo)));
+        let mapped = map_rows(&rows, &[], QueueFilter::Done, &previous);
+        assert_eq!(mapped, map_rows(&rows, &[], QueueFilter::Done, &[]));
+        assert_eq!(
+            mapped[0].num.as_str().as_ptr(),
+            previous[0].num.as_str().as_ptr()
+        );
+
+        let changed = &mut rows[0];
+        changed.status = ItemStatus::Processing;
+        changed.progress = Some(40.0);
+        changed.label = "40%".into();
+        let next = map_rows(&rows, &[], QueueFilter::Done, &mapped);
+        assert_eq!(
+            next[0].name.as_str().as_ptr(),
+            mapped[0].name.as_str().as_ptr()
+        );
+        assert_eq!(next[0].label, "40%");
     }
 
     /// Tab's way through the list: each shown row names the shown rows beside it, past the
@@ -589,7 +677,7 @@ mod tests {
             row("f", ".", Some(Bucket::Done)),
         ];
         let links = |filter| {
-            map_rows(&queue, &[], filter)
+            map_rows(&queue, &[], filter, &[])
                 .iter()
                 .map(|row| (row.prev, row.next))
                 .collect::<Vec<_>>()
@@ -631,7 +719,7 @@ mod tests {
             row("e", "S3", Some(Bucket::Todo)),
         ];
         let heads = |filter| {
-            map_rows(&queue, &library, filter)
+            map_rows(&queue, &library, filter, &[])
                 .iter()
                 .map(|row| (row.shown, row.head.to_string(), row.head_count, row.opens))
                 .collect::<Vec<_>>()
@@ -661,7 +749,7 @@ mod tests {
             ]
         );
         // One release: no headers.
-        assert!(map_rows(&queue[2..4], &library, QueueFilter::All)
+        assert!(map_rows(&queue[2..4], &library, QueueFilter::All, &[])
             .iter()
             .all(|row| row.head.is_empty()));
     }
@@ -741,6 +829,7 @@ mod tests {
     #[test]
     fn a_mode_list_patches_against_what_the_model_holds() {
         let mut view = ViewState::new(None).remux;
+        view.directory = Some("/media/Show".into());
         view.rows = Arc::new(vec![
             row("a", ".", Some(Bucket::Todo)),
             row("b", ".", Some(Bucket::Done)),
@@ -748,28 +837,41 @@ mod tests {
         view.manifest_rev = 1;
         let mut list = ModeList::new(Mode::Remux);
         let map = |list: &ModeList, view: &ModeView| {
-            list.wants_rows(view)
-                .map(|filter| (filter, map_rows(&view.rows, &view.library, filter)))
+            list.wants_rows(view).map(|filter| {
+                (
+                    filter,
+                    map_rows(&view.rows, &view.library, filter, list.mapped_rows()),
+                )
+            })
         };
         let mapped = map(&list, &view);
         list.put(view.clone(), mapped);
         assert!(matches!(list.take().rows, Some(RowPatch::Reset(rows)) if rows.len() == 2));
 
-        // The same rows again map nothing, and update only the head.
+        // The same rows again map nothing, and update only the head; so does a new revision that
+        // shares the rows (the actor rebuilds the rows' `Arc` for each scan).
         assert_eq!(list.wants_rows(&view), None);
+        let revised = ModeView {
+            manifest_rev: view.manifest_rev + 1,
+            ..view.clone()
+        };
+        assert_eq!(list.wants_rows(&revised), None);
         list.put(view.clone(), None);
         let update = list.take();
         assert!(update.head.is_some() && update.rows.is_none());
 
         // Two publications before a take: the second patches against the model, not the first.
+        // A rescan with a new revision keeps the rows with the same ids in this directory.
         let mut first = (*view.rows).clone();
         first[0].label = "Done".into();
         view.rows = Arc::new(first);
         let mapped = map(&list, &view);
         list.put(view.clone(), mapped);
+        assert_eq!(list.mapped_rows()[0].label, "Done");
         let mut second = (*view.rows).clone();
         second[0].label = "Queued".into();
         second[1].label = "Failed".into();
+        view.manifest_rev += 1;
         view.rows = Arc::new(second);
         let mapped = map(&list, &view);
         list.put(view.clone(), mapped);
@@ -780,7 +882,12 @@ mod tests {
         // A filter change patches the rows it hides, and the shown neighbours' links (Tab's way),
         // and the filter a mapping raced with is redone.
         list.filter = QueueFilter::Done;
-        let remapped = map_rows(&view.rows, &view.library, QueueFilter::Done);
+        let remapped = map_rows(
+            &view.rows,
+            &view.library,
+            QueueFilter::Done,
+            list.mapped_rows(),
+        );
         // Mapped with a filter that changed since: dropped, the newer remap stages its own.
         assert!(!list.put_filtered(&view, QueueFilter::All, remapped.clone()));
         assert!(list.put_filtered(&view, QueueFilter::Done, remapped));
@@ -794,7 +901,12 @@ mod tests {
             view.clone(),
             Some((
                 QueueFilter::All,
-                map_rows(&view.rows, &view.library, QueueFilter::All),
+                map_rows(
+                    &view.rows,
+                    &view.library,
+                    QueueFilter::All,
+                    list.mapped_rows(),
+                ),
             )),
         );
         assert!(matches!(list.take().rows, Some(RowPatch::Rows(rows)) if rows.is_empty()));
@@ -807,9 +919,21 @@ mod tests {
         list.put(view.clone(), mapped);
         list.take();
         let filter = list.filter();
-        let stale = map_rows(&old.rows, &old.library, filter);
+        let stale = map_rows(&old.rows, &old.library, filter, list.mapped_rows());
         assert!(!list.put_filtered(&old, filter, stale));
         assert!(list.take().rows.is_none());
+
+        // The same row ids in another directory still replace the model.
+        let old = view.clone();
+        view.directory = Some("/media/Other".into());
+        let mapped = map(&list, &view);
+        assert!(mapped.is_some());
+        list.put(view, mapped);
+        let stale = map_rows(&old.rows, &old.library, filter, list.mapped_rows());
+        assert!(!list.put_filtered(&old, filter, stale));
+        let update = list.take();
+        assert!(update.to_top);
+        assert!(matches!(update.rows, Some(RowPatch::Reset(_))));
     }
 
     /// A card that replaces the rows puts the list at the top once, not again on every
@@ -851,7 +975,8 @@ mod tests {
             list.reveal("S2".into());
             cancel(&mut list, &view);
             let filter = list.filter();
-            list.put_filtered(&view, filter, map_rows(&view.rows, &[], filter));
+            let rows = map_rows(&view.rows, &[], filter, list.mapped_rows());
+            list.put_filtered(&view, filter, rows);
             list.take().reveal
         };
         assert_eq!(revealed(&|_, _| {}), Some(1));
@@ -872,7 +997,7 @@ mod tests {
         let other_folder = |list: &mut ModeList, view: &ModeView| {
             let mut other = view.clone();
             other.directory = Some("/b".into());
-            let rows = map_rows(&other.rows, &[], QueueFilter::All);
+            let rows = map_rows(&other.rows, &[], QueueFilter::All, list.mapped_rows());
             list.put(other, Some((QueueFilter::All, rows)));
         };
         assert_eq!(revealed(&other_folder), None);
