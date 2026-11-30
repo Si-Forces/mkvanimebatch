@@ -57,6 +57,22 @@ fn the_window_shows_published_values_and_its_title_bar_buttons_answer() {
     }
     assert!(app.get_busy());
 
+    // The bar shows the mode shown's count and clock, and takes a later publication of them.
+    state.extract.count_text = "3 episodes".into();
+    state.extract.clock = "0:07 elapsed".into();
+    apply(&app, &state);
+    app.set_mode(Mode::Extract);
+    frame(&app);
+    only(&app, "3 episodes");
+    only(&app, "0:07 elapsed");
+    state.extract.clock = "0:08 elapsed".into();
+    apply(&app, &state);
+    frame(&app);
+    only(&app, "0:08 elapsed");
+    app.set_mode(Mode::Remux);
+    frame(&app);
+    only(&app, "12 episodes");
+
     let mut controls = app.get_remux_controls();
     controls.tone = mkv_anime_batch_slint_ui::StatusTone::Running;
     controls.status = "Running".into();
@@ -404,6 +420,19 @@ fn rows_render_with_their_accessible_labels_and_their_controls_answer() {
     only(&app, "Include Frieren - 01.mkv in the batch").invoke_accessible_default_action();
     only(&app, "Select all").invoke_accessible_default_action();
     assert!(calls.borrow().is_empty());
+    app.hide().unwrap();
+}
+
+/// Before the first publication the bar shows the markup's own labels (index.html).
+#[test]
+fn the_bar_shows_its_own_labels_before_the_first_publication() {
+    i_slint_backend_testing::init_no_event_loop();
+    let app = new_app();
+    app.show().unwrap();
+    frame(&app);
+    for label in ["Run remux", "Ready", "Not started"] {
+        only(&app, label);
+    }
     app.hide().unwrap();
 }
 

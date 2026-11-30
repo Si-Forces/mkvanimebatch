@@ -9,8 +9,9 @@ export enum StatusTone { idle, running, success, error, cancelled }
 
 // One mode's Run / Stop button and status pill, as the bottom bar and its tab show them. They
 // change with the selection, a scan, or a batch's start and end, not on each publication or clock
-// tick, so the tab and the button read them in their cached layers. A field that changes on each publication goes in
-// JobProgress, or every publication draws those layers again.
+// tick, so the tab's and the button's cached layers read them, and any change to one of them
+// draws both again. A field that changes on each publication goes in JobProgress, or every
+// publication draws those layers again.
 export struct JobControls {
     run-label: string,
     // Why Run is disabled: its tooltip.
@@ -249,6 +250,17 @@ export component BottomBar inherits Rectangle {
     // Run turned into Stop, or back, under the focus: the window's keys take it, as the
     // webview's hidden button drops its focus, so a held or second Return reaches neither.
     callback focus-left();
+    // Copied, as `set` skips an equal value: a publication that moves only the progress stack
+    // leaves the count, the clock and the bar's layout alone. A new text from JobProgress drawn
+    // in the bar needs copying too, or each publication lays the bar out again.
+    property <string> count-text;
+    property <string> clock-text;
+    function update-texts() {
+        self.count-text = self.progress.count-text;
+        self.clock-text = self.progress.clock;
+    }
+    init => { self.update-texts(); }
+    changed progress => { self.update-texts(); }
     property <bool> owns: root.controls.owns;
     changed owns => {
         if button.focused {
@@ -308,7 +320,7 @@ export component BottomBar inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 Text {
-                    text: root.progress.count-text;
+                    text: root.count-text;
                     color: Theme.fg;
                     font-size: 12px;
                     font-weight: 700;
@@ -317,7 +329,7 @@ export component BottomBar inherits Rectangle {
                     horizontal-stretch: 1;
                 }
                 Text {
-                    text: root.progress.clock;
+                    text: root.clock-text;
                     color: Theme.mute;
                     font-size: 12px;
                     line-height-factor: Theme.lh-body;

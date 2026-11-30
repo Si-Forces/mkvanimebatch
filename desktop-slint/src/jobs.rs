@@ -56,8 +56,9 @@ pub(crate) fn map_job(view: &ModeView) -> (JobControls, JobProgress) {
     )
 }
 
-/// Shows `state`'s job controls, on the event loop; each is written only when it changed, so a
-/// heartbeat redraws the clock alone and leaves the tab's and the button's cached layers be.
+/// Shows `state`'s job controls and progress, on the event loop; each is written only when it
+/// changed, so a heartbeat redraws the clock alone and leaves the tab's and the button's cached
+/// layers be.
 pub(crate) fn show(app: &App, state: &ViewState) {
     let (controls, progress) = map_job(&state.remux);
     if app.get_remux_controls() != controls {
@@ -327,8 +328,8 @@ pub(crate) mod tests {
             (job_controls.tone, job_controls.status.as_str()),
             (StatusTone::Running, "Running")
         );
-        // A clock tick or a progress publication leaves the controls equal, so `show` does not
-        // write them and the tab's and the button's cached layers stay clean.
+        // No field of the controls comes from the clock or the progress: a tick or a progress
+        // publication leaves them equal, so the tab's and the button's cached layers stay clean.
         view.clock = "1:24 elapsed".into();
         view.progress.done = 60.0;
         assert_eq!(map_job(&view).0, job_controls);
