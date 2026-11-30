@@ -7,10 +7,12 @@ import { Pressable, Tip, TipArea } from "focus.slint";
 // The status pill's style (presentation.rs `StatusPill::class`).
 export enum StatusTone { idle, running, success, error, cancelled }
 
-// One mode's job controls as the bottom bar and its tab show them. ModeTab and BottomBar copy
-// fields of it in change handlers for their cached layers: a new field drawn there needs copying
-// too, or each publication draws the layer again.
-export struct JobBar {
+// One mode's Run / Stop button and status pill, as the bottom bar and its tab show them. They
+// change with the selection, a scan, or a batch's start and end, not on each publication or clock
+// tick, so the tab's and the button's cached layers read them, and any change to one of them
+// draws both again. A field that changes on each publication goes in JobProgress, or every
+// publication draws those layers again.
+export struct JobControls {
     run-label: string,
     // Why Run is disabled: its tooltip.
     run-title: string,
@@ -21,6 +23,11 @@ export struct JobBar {
     stop-disabled: bool,
     tone: StatusTone,
     status: string,
+}
+
+// One mode's queue count, clock and progress stack in the bottom bar: new on each publication and
+// clock tick.
+export struct JobProgress {
     count-text: string,
     clock: string,
     // The stacked progress bar's widths, in percent.
@@ -51,12 +58,6 @@ export struct Telemetry {
 }
 
 export enum CapKind { accent, run, stop }
-
-struct JobButton {
-    kind: CapKind,
-    label: string,
-    disabled: bool,
-}
 
 // A pill button with a strong fill (.cap): Run (a play glyph), Stop (a square glyph) or an accent
 // one.
@@ -155,29 +156,29 @@ export component StatusDot inherits Rectangle {
 
 // The stacked progress bar (.stack): done, skipped, failed, then the live sliver.
 component ProgressStack inherits Rectangle {
-    in property <JobBar> job;
+    in property <JobProgress> progress;
     height: 6px;
     border-radius: 3px;
     clip: true;
     background: Theme.line;
     done := Rectangle {
         x: 0;
-        width: parent.width * root.job.done / 100;
+        width: parent.width * root.progress.done / 100;
         background: Theme.accent;
     }
     skipped := Rectangle {
         x: done.x + done.width;
-        width: parent.width * root.job.skipped / 100;
+        width: parent.width * root.progress.skipped / 100;
         background: Theme.mute;
     }
     failed := Rectangle {
         x: skipped.x + skipped.width;
-        width: parent.width * root.job.failed / 100;
+        width: parent.width * root.progress.failed / 100;
         background: Theme.err;
     }
     Rectangle {
         x: failed.x + failed.width;
-        width: parent.width * root.job.live / 100;
+        width: parent.width * root.progress.live / 100;
         background: Theme.info;
         opacity: 0.6;
     }
@@ -236,7 +237,8 @@ component TelItem inherits Rectangle {
 // The bottom bar (.bar) for the mode shown: its Run (or Stop, while it owns the batch), its
 // queue count, clock and progress, then the worker and I/O job chips from 900px.
 export component BottomBar inherits Rectangle {
-    in property <JobBar> job;
+    in property <JobControls> controls;
+    in property <JobProgress> progress;
     // The worker and I/O job chips.
     in property <string> workers;
     in property <string> io-jobs;
@@ -248,21 +250,18 @@ export component BottomBar inherits Rectangle {
     // Run turned into Stop, or back, under the focus: the window's keys take it, as the
     // webview's hidden button drops its focus, so a held or second Return reaches neither.
     callback focus-left();
-    // A new clock or count must not invalidate the cached Run / Stop button and its shadow.
-    property <JobButton> button-style;
+    // Copied, as `set` skips an equal value: a publication that moves only the progress stack
+    // leaves the count, the clock and the bar's layout alone. A new text from JobProgress drawn
+    // in the bar needs copying too, or each publication lays the bar out again.
     property <string> count-text;
     property <string> clock-text;
-    function update-job() {
-        let job = self.job;
-        self.button-style = job.owns
-            ? { kind: CapKind.stop, label: job.stop-label, disabled: job.stop-disabled }
-            : { kind: CapKind.run, label: job.run-label, disabled: job.run-disabled };
-        self.count-text = job.count-text;
-        self.clock-text = job.clock;
+    function update-texts() {
+        self.count-text = self.progress.count-text;
+        self.clock-text = self.progress.clock;
     }
-    init => { self.update-job(); }
-    changed job => { self.update-job(); }
-    property <bool> owns: root.job.owns;
+    init => { self.update-texts(); }
+    changed progress => { self.update-texts(); }
+    property <bool> owns: root.controls.owns;
     changed owns => {
         if button.focused {
             root.focus-left();
@@ -300,16 +299,10 @@ export component BottomBar inherits Rectangle {
             // Run or Stop, whichever shows: the one the sheet a refused Run opened gives it back to.
             focus-key: "run";
             repeats: false;
-            kind: root.button-style.kind;
-            text: root.button-style.label;
-            // Read live, as `enabled` is: an action before the change handler runs hears the button
-            // it activates.
-            accessible-label: root.owns ? root.job.stop-label : root.job.run-label;
-            opacity: !root.button-style.disabled && (root.button-style.kind == CapKind.stop || !root.run-pending)
-                ? 1 : Theme.disabled-opacity;
-            // A screen reader can activate the control before the visual change handler runs.
-            enabled: root.owns ? !root.job.stop-disabled : !root.job.run-disabled && !root.run-pending;
-            tip: root.owns ? "" : root.job.run-title;
+            kind: root.owns ? CapKind.stop : CapKind.run;
+            text: root.owns ? root.controls.stop-label : root.controls.run-label;
+            enabled: root.owns ? !root.controls.stop-disabled : !root.controls.run-disabled && !root.run-pending;
+            tip: root.owns ? "" : root.controls.run-title;
             clicked => {
                 if root.owns {
                     root.stop();
@@ -343,7 +336,7 @@ export component BottomBar inherits Rectangle {
                 }
             }
             ProgressStack {
-                job: root.job;
+                progress: root.progress;
             }
         }
         // .bar-chips: hidden under 900px.
