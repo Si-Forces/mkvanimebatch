@@ -142,11 +142,16 @@ component OpenFolderNav inherits Pressable {
 
 export component App inherits Window {
     // tauri.conf.json's window: 920x640, at least 760x520, frameless.
+    // The host lowers `min-window-width`/`min-window-height` when the monitor's logical size,
+    // less a margin for panels, is smaller (`fit_to_monitor`), so the window manager can still
+    // maximize the window.
+    in property <length> min-window-width: 760px;
+    in property <length> min-window-height: 520px;
     title: "MKV Anime Batch";
     preferred-width: 920px;
     preferred-height: 640px;
-    min-width: 760px;
-    min-height: 520px;
+    min-width: root.min-window-width;
+    min-height: root.min-window-height;
     no-frame: true;
     // The window icon on every OS (the exe's on Windows comes from build.rs).
     icon: @image-url("../icons/128x128.png");
@@ -311,6 +316,10 @@ export component App inherits Window {
     callback notice(title: string, text: string);
     // Through winit, not `minimized`: see the host's `minimize`.
     callback minimize-window();
+    // Through winit, not `maximized`: flipping `maximized` optimistically squares the corners and
+    // drops `resize-border-width` even when the window manager refuses maximize. See
+    // `toggle_maximize`.
+    callback toggle-maximize-window();
 
     // Shows `mode` and opens its settings sheet with the cursor in the field of draft `key` (the
     // flagged field after a refused Run, so Run takes the focus back when it closes), or on Done
@@ -666,7 +675,7 @@ export component App inherits Window {
                         }
                         close => { root.close-window(); }
                         minimize => { root.minimize-window(); }
-                        toggle-maximize => { root.maximized = !root.maximized; }
+                        toggle-maximize => { root.toggle-maximize-window(); }
                     }
 
                     // Each pane's geometry follows the window and bar sizes. Changes to text

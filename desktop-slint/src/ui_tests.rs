@@ -85,10 +85,13 @@ fn the_window_shows_published_values_and_its_title_bar_buttons_answer() {
 
     let closes = Rc::new(Cell::new(0));
     let minimizes = Rc::new(Cell::new(0));
+    let maximizes = Rc::new(Cell::new(0));
     let counter = Rc::clone(&closes);
     app.on_close_window(move || counter.set(counter.get() + 1));
     let counter = Rc::clone(&minimizes);
     app.on_minimize_window(move || counter.set(counter.get() + 1));
+    let counter = Rc::clone(&maximizes);
+    app.on_toggle_maximize_window(move || counter.set(counter.get() + 1));
     let press = |label: &str| {
         let mut buttons: Vec<_> = ElementHandle::find_by_accessible_label(&app, label).collect();
         assert_eq!(buttons.len(), 1, "one {label:?} button");
@@ -98,11 +101,13 @@ fn the_window_shows_published_values_and_its_title_bar_buttons_answer() {
     press("Close window");
     press("Minimize window");
     press("Minimize window");
-    assert_eq!((closes.get(), minimizes.get()), (1, 2));
     press("Maximize window");
-    assert!(app.window().is_maximized());
+    assert!(
+        !app.window().is_maximized(),
+        "Maximize leaves App.maximized to the window manager's answer"
+    );
     press("Maximize window");
-    assert!(!app.window().is_maximized());
+    assert_eq!((closes.get(), minimizes.get(), maximizes.get()), (1, 2, 2));
     app.hide().unwrap();
 }
 
@@ -196,19 +201,30 @@ fn the_traffic_lights_glyphs_stay_lit_across_the_gaps() {
 fn a_double_click_between_the_traffic_lights_maximizes() {
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
+    let maximizes = Rc::new(Cell::new(0));
+    let counter = Rc::clone(&maximizes);
+    app.on_toggle_maximize_window(move || counter.set(counter.get() + 1));
     app.show().unwrap();
     let gap = traffic_light_gap(&app);
 
     click_at(&app, gap.x, gap.y);
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1000));
-    assert!(!app.window().is_maximized(), "a single click does nothing");
+    assert_eq!(maximizes.get(), 0, "a single click does nothing");
     click_at(&app, gap.x, gap.y);
     click_at(&app, gap.x, gap.y);
-    assert!(app.window().is_maximized(), "a double-click maximizes");
+    assert_eq!(maximizes.get(), 1, "a double-click requests maximize");
+    assert!(
+        !app.window().is_maximized(),
+        "App.maximized waits for the window manager's answer"
+    );
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1000));
     click_at(&app, gap.x, gap.y);
     click_at(&app, gap.x, gap.y);
-    assert!(!app.window().is_maximized(), "and restores");
+    assert_eq!(
+        maximizes.get(),
+        2,
+        "and a second double-click requests toggle again"
+    );
     app.hide().unwrap();
 }
 

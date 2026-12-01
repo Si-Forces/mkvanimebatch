@@ -243,7 +243,7 @@ pub(crate) fn wire_with_os(
         pending_motion: None,
     }));
     if let Some(dark) = saved.dark {
-        // Once winit made the window (as main's `centre` waits for it).
+        // Once winit made the window (as main's `fit_and_centre` waits for it).
         let window = app.as_weak();
         let pinned = slint::spawn_local(async move {
             let Some(app) = window.upgrade() else {

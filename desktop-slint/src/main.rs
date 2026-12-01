@@ -182,8 +182,10 @@ fn run(
         runtime.handle().clone(),
         publisher.clone(),
     );
-    // Kept until the end: it polls whether the window is minimized.
-    let _visibility = watch_window(&app, save, send);
+    let fit = Rc::new(FitState::default());
+    // Kept until the end: it polls whether the window is minimized or maximized and which monitor
+    // it is on.
+    let _visibility = watch_window(&app, save, send, Rc::clone(&fit));
     // A packaged Windows build has no console, so the log file is its only output: say once, in
     // the window, that there is none (ADR-0017 decision 9). Elsewhere stderr has it.
     if let Some(text) = log_failed.filter(|_| cfg!(target_os = "windows")) {
@@ -222,10 +224,16 @@ fn run(
             minimize(&app);
         }
     });
+    let (window, refit) = (app.as_weak(), Rc::clone(&fit));
+    app.on_toggle_maximize_window(move || {
+        if let Some(app) = window.upgrade() {
+            toggle_maximize(&app, &refit);
+        }
+    });
     let window = app.as_weak();
     slint::spawn_local(async move {
         if let Some(app) = window.upgrade() {
-            centre(&app).await;
+            fit_and_centre(&app, &fit).await;
         }
     })?;
 
@@ -326,11 +334,13 @@ fn watch_start(app: &App, forget: Option<PathBuf>, start: Rc<Cell<GpuStart>>) {
     });
 }
 
-/// How often the window asks winit whether it is minimized (X11 and Windows), which no event says.
-/// On X11 each ask is one synchronous `_NET_WM_STATE` round-trip to the X server on the UI
-/// thread, once a second; on Wayland winit answers `None` at once, so the poll costs
-/// nothing there and is not skipped. A minimize is seen up to this late.
-const MINIMIZED_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+/// How often the window asks winit whether it is minimized (X11 and Windows) or maximized and which
+/// monitor it is on, which no event says. On X11 each state ask is one synchronous `_NET_WM_STATE`
+/// round-trip to the X server on the UI thread, two a second; on Wayland winit answers from its
+/// last configure, so the poll costs next to nothing there and is not skipped. The monitor ask
+/// reads winit's cached monitor. A minimize, a same-size maximize or a monitor change is seen up to
+/// this late.
+const WINDOW_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The winit window events that affect the hover tooltip or the keyboard-focus ring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -474,7 +484,16 @@ fn handle_window_tip_event(window: &slint::Weak<App>, event: &WindowEvent) {
 ///   `RedrawRequested` and saves on a later loop pass, after Slint has drawn: a failed draw ends
 ///   the loop first, and nothing is saved. A first redraw that drew nothing (the window occluded
 ///   at start) still saves; the software renderer it saves is the one that does not fail to start.
-fn watch_window(app: &App, save: Option<PathBuf>, send: intents::Intents) -> Timer {
+/// - Resyncs `App.maximized` from winit in the returned timer's poll: Slint does so mainly on
+///   `Resized`, which a maximize that keeps the window's size never sends.
+/// - Refits the minimum size to the monitor ([`fit_to_monitor`]) when the returned timer's poll
+///   sees another monitor or scale factor than its last pass.
+fn watch_window(
+    app: &App,
+    save: Option<PathBuf>,
+    send: intents::Intents,
+    fit: Rc<FitState>,
+) -> Timer {
     let visibility = Rc::new(std::cell::RefCell::new(telemetry::Visibility::default()));
     let tell = move |visible: Option<bool>| {
         if let Some(visible) = visible {
@@ -516,9 +535,12 @@ fn watch_window(app: &App, save: Option<PathBuf>, send: intents::Intents) -> Tim
     });
     let poll = Timer::default();
     let window = app.as_weak();
-    poll.start(slint::TimerMode::Repeated, MINIMIZED_POLL, move || {
-        let minimized = window
-            .upgrade()
+    // The monitor size and scale factor the last refit ran for: all the fit reads of the monitor.
+    let mut fitted_for = None;
+    poll.start(slint::TimerMode::Repeated, WINDOW_POLL, move || {
+        let app = window.upgrade();
+        let minimized = app
+            .as_ref()
             .and_then(|app| {
                 app.window()
                     .with_winit_window(|window| window.is_minimized())
@@ -526,6 +548,35 @@ fn watch_window(app: &App, save: Option<PathBuf>, send: intents::Intents) -> Tim
             .flatten();
         let change = visibility.borrow_mut().minimized(minimized);
         tell(change);
+        if let Some(app) = app {
+            // Slint resyncs `maximized` mainly on `Resized`, and a maximize that keeps the window's
+            // size sends none: the corners would stay rounded. Not while minimized, where winit's
+            // `is_maximized` is false even for a maximized window. Setting it also sends winit the
+            // state the window already has, as Slint's cached copy is the stale one.
+            if minimized != Some(true) && !app.window().is_minimized() {
+                let native = app
+                    .window()
+                    .with_winit_window(|window| window.is_maximized());
+                if let Some(native) = native.filter(|&native| native != app.window().is_maximized())
+                {
+                    app.window().set_maximized(native);
+                }
+            }
+            // No event says the window reached another monitor: winit's X11 backend sends
+            // `Moved` before it updates the window's monitor, and Wayland sends nothing for
+            // another output of the same scale, or for the first output the window enters. The
+            // size, not the monitor's handle, so another resolution on the same output refits too.
+            let now = (
+                app.window()
+                    .with_winit_window(|window| monitor_of(window).map(|monitor| monitor.size()))
+                    .flatten(),
+                app.window().scale_factor(),
+            );
+            if fitted_for != Some(now) {
+                fit_to_monitor(&app, &fit);
+                fitted_for = Some(now);
+            }
+        }
     });
     poll
 }
@@ -583,20 +634,178 @@ fn minimize(app: &App) {
         .with_winit_window(|window| window.set_minimized(true));
 }
 
-/// Centres the window on its monitor once winit has created it (`center` in tauri.conf.json).
-/// Wayland lets no client place its window, so there the compositor decides.
-async fn centre(app: &App) {
+/// Maximizes or restores through winit. Setting Slint's `Window.maximized` squares the corners and
+/// drops `resize-border-width` at once, even when the window manager then refuses; through winit,
+/// Slint's `window_state_event` sets `App.maximized` from the window's state on the next `Resized`.
+/// The direction is winit's `is_maximized` (one X11 round trip per click), not Slint's state: a
+/// maximize that keeps the size sends no `Resized`, so Slint's state says restored until
+/// `watch_window`'s poll resyncs it. It refits first, so a maximize within a poll of a move to a
+/// smaller monitor does not meet the old minimum.
+fn toggle_maximize(app: &App, fit: &FitState) {
+    fit_to_monitor(app, fit);
+    app.window()
+        .with_winit_window(|window| window.set_maximized(!window.is_maximized()));
+}
+
+/// Default minimum logical window size from `app.slint` (matching `tauri.conf.json`).
+const DEFAULT_MIN_WIDTH: f32 = 760.0;
+const DEFAULT_MIN_HEIGHT: f32 = 520.0;
+
+/// The smallest logical minimum size the clamp goes down to. A monitor smaller than this gets no
+/// fit: winit's X11 backend reports a 1x1 dummy monitor when no output is on.
+const FLOOR_MIN_WIDTH: f32 = 320.0;
+const FLOOR_MIN_HEIGHT: f32 = 240.0;
+
+/// Logical desktop chrome reserve (panels, taskbars, docks) subtracted from the full monitor
+/// resolution, since winit 0.30 does not expose workarea (`_NET_WORKAREA` / `SPI_GETWORKAREA`).
+/// A guess, not a measurement: it leaves 1366x768 at 1x and 1.25x and 1920x1080 at 1.25x on the
+/// 760x520 minimum, and lowers it only where the monitor itself is barely larger than that.
+const WORKAREA_MARGIN_X: f64 = 64.0;
+const WORKAREA_MARGIN_Y: f64 = 64.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MonitorFit {
+    min_logical: (f32, f32),
+    min_physical: (u32, u32),
+    shrink_physical: Option<(u32, u32)>,
+}
+
+/// Computes the clamped minimum size and, if `current_physical` exceeds the monitor's usable area,
+/// the physical size to shrink the window to; a zero-sized window (Windows while minimized) is not
+/// shrunk. Returns `None` for a monitor smaller than the floor, or a non-finite or non-positive
+/// scale.
+fn monitor_fit(
+    monitor_physical: (u32, u32),
+    scale_factor: f64,
+    current_physical: (u32, u32),
+) -> Option<MonitorFit> {
+    if !scale_factor.is_finite() || scale_factor <= 0.0 {
+        return None;
+    }
+    let (mon_w, mon_h) = (
+        f64::from(monitor_physical.0) / scale_factor,
+        f64::from(monitor_physical.1) / scale_factor,
+    );
+    if mon_w < f64::from(FLOOR_MIN_WIDTH) || mon_h < f64::from(FLOOR_MIN_HEIGHT) {
+        return None;
+    }
+    let usable =
+        |mon: f64, margin: f64, floor: f32| (mon - margin).max(f64::from(floor)).floor() as f32;
+    let usable_w = usable(mon_w, WORKAREA_MARGIN_X, FLOOR_MIN_WIDTH);
+    let usable_h = usable(mon_h, WORKAREA_MARGIN_Y, FLOOR_MIN_HEIGHT);
+
+    let min_w = DEFAULT_MIN_WIDTH.min(usable_w);
+    let min_h = DEFAULT_MIN_HEIGHT.min(usable_h);
+
+    let to_physical =
+        |logical: f32| -> u32 { (f64::from(logical) * scale_factor).round().max(1.0) as u32 };
+    let min_phys_w = to_physical(min_w).min(monitor_physical.0);
+    let min_phys_h = to_physical(min_h).min(monitor_physical.1);
+
+    let usable_phys_w = to_physical(usable_w).min(monitor_physical.0);
+    let usable_phys_h = to_physical(usable_h).min(monitor_physical.1);
+    let has_size = current_physical.0 > 0 && current_physical.1 > 0;
+    let shrink_physical =
+        if has_size && (current_physical.0 > usable_phys_w || current_physical.1 > usable_phys_h) {
+            Some((
+                current_physical.0.min(usable_phys_w).max(min_phys_w),
+                current_physical.1.min(usable_phys_h).max(min_phys_h),
+            ))
+        } else {
+            None
+        };
+
+    Some(MonitorFit {
+        min_logical: (min_w, min_h),
+        min_physical: (min_phys_w, min_phys_h),
+        shrink_physical,
+    })
+}
+
+/// What the monitor fit keeps between refits.
+#[derive(Default)]
+struct FitState {
+    /// A fit has run on the unmaximized window, so its size is the user's: later fits never shrink
+    /// it, and a window moved to a smaller monitor keeps its size. A window that starts maximized
+    /// keeps the shrink for a later fit while unmaximized (the next maximize toggle or monitor
+    /// change).
+    fitted: Cell<bool>,
+    /// The physical minimum last given to winit. Slint sends winit its minimum, in physical pixels,
+    /// only when the logical one changes, so after a scale change that keeps the logical minimum
+    /// the host must.
+    min_physical: Cell<Option<(u32, u32)>>,
+}
+
+/// Applies [`monitor_fit`] for the window's monitor ([`monitor_of`]). Updates Slint's
+/// `min-window-width`/`min-window-height`, and winit's `min_inner_size` at once, so a shrink right
+/// afterwards is not clamped to the old hints. The first fit of the unmaximized window (winit's
+/// state, as in [`toggle_maximize`]) also shrinks it when it is larger than the monitor's usable
+/// area. Every fit recomputes the minimum, so a logically bigger monitor (or a lower scale) raises
+/// it back towards the 760x520 the layout is made for, and Slint grows a smaller window to the
+/// raised minimum, as Tauri's fixed minimum keeps it. Returns the window's physical size, the
+/// requested one after a shrink (the frameless window's inner and outer sizes are the same), or
+/// `None` when there is no monitor to fit.
+fn fit_to_monitor(app: &App, state: &FitState) -> Option<(u32, u32)> {
+    let (monitor_physical, current, maximized) = app.window().with_winit_window(|window| {
+        let monitor = monitor_of(window)?.size();
+        let inner = window.inner_size();
+        Some((
+            (monitor.width, monitor.height),
+            (inner.width, inner.height),
+            window.is_maximized(),
+        ))
+    })??;
+    let scale = f64::from(app.window().scale_factor());
+    let fit = monitor_fit(monitor_physical, scale, current)?;
+    app.set_min_window_width(fit.min_logical.0);
+    app.set_min_window_height(fit.min_logical.1);
+    if state.min_physical.replace(Some(fit.min_physical)) != Some(fit.min_physical) {
+        app.window().with_winit_window(|window| {
+            window.set_min_inner_size(Some(slint::winit_030::winit::dpi::PhysicalSize::new(
+                fit.min_physical.0,
+                fit.min_physical.1,
+            )));
+        });
+    }
+    if !maximized && !state.fitted.replace(true) {
+        if let Some((w, h)) = fit.shrink_physical {
+            app.window().set_size(slint::PhysicalSize::new(w, h));
+            return Some((w, h));
+        }
+    }
+    Some(current)
+}
+
+/// The window's monitor, or the primary one before winit knows which it is on. Wayland has no
+/// primary and tells the window's output, and its scale, only after the first frame; until then
+/// there is nothing to fit, since a fit at the starting scale of 1 would spend the first shrink.
+fn monitor_of(
+    window: &slint::winit_030::winit::window::Window,
+) -> Option<slint::winit_030::winit::monitor::MonitorHandle> {
+    window
+        .current_monitor()
+        .or_else(|| window.primary_monitor())
+}
+
+/// Fits the window's minimum and initial size to its monitor, then centres it once winit has
+/// created it (`center` in tauri.conf.json). Wayland lets no client place its window, and knows
+/// its output only after the first frame: `watch_window`'s poll fits it then.
+async fn fit_and_centre(app: &App, fit: &FitState) {
     let Ok(window) = app.window().winit_window().await else {
         return;
     };
-    if let Some(monitor) = window.current_monitor() {
-        let (area, size) = (monitor.size(), window.outer_size());
+    let size = fit_to_monitor(app, fit).unwrap_or_else(|| {
+        let size = window.outer_size();
+        (size.width, size.height)
+    });
+    if let Some(monitor) = monitor_of(&window) {
+        let area = monitor.size();
         let origin = monitor.position();
         let offset =
             |area: u32, size: u32| i32::try_from(area.saturating_sub(size) / 2).unwrap_or(0);
         window.set_outer_position(slint::winit_030::winit::dpi::PhysicalPosition::new(
-            origin.x + offset(area.width, size.width),
-            origin.y + offset(area.height, size.height),
+            origin.x + offset(area.width, size.0),
+            origin.y + offset(area.height, size.1),
         ));
     }
 }
@@ -733,5 +942,83 @@ mod tests {
         assert_eq!(field("Exec"), APP_ID);
         assert_eq!(field("Icon"), APP_ID);
         assert_eq!(field("StartupWMClass"), APP_ID);
+    }
+
+    #[test]
+    fn app_default_min_window_size_matches_host_constants() {
+        i_slint_backend_testing::init_no_event_loop();
+        let app = App::new().unwrap();
+        assert_eq!(app.get_min_window_width(), DEFAULT_MIN_WIDTH);
+        assert_eq!(app.get_min_window_height(), DEFAULT_MIN_HEIGHT);
+    }
+
+    #[test]
+    fn monitor_fit_clamps_scaled_and_small_screens_without_affecting_normal_displays() {
+        // An 11.6-inch 1366x768 laptop on Linux Mint 22.3 X11 runs at winit's 17/12 scale: xprop
+        // showed the 760x520 minimum as 1077x737, and maximize failed until the scale was 1.
+        let mint_laptop = monitor_fit((1366, 768), 17.0 / 12.0, (1303, 907)).unwrap();
+        assert_eq!(mint_laptop.min_logical, (760.0, 478.0));
+        assert_eq!(mint_laptop.min_physical, (1077, 677));
+        assert_eq!(mint_laptop.shrink_physical, Some((1275, 677)));
+
+        // 1366x768 at 1x and 1.25x, 1920x1080 at 1.25x keep the minimum. Only the 920x640 window
+        // at 1.25x, 800 px tall on a 768 px screen, shrinks.
+        for (monitor, scale, window, shrink) in [
+            ((1366, 768), 1.0, (920, 640), None),
+            ((1366, 768), 1.25, (1150, 800), Some((1150, 688))),
+            ((1920, 1080), 1.25, (1150, 800), None),
+        ] {
+            let fit = monitor_fit(monitor, scale, window).unwrap();
+            assert_eq!(fit.min_logical, (DEFAULT_MIN_WIDTH, DEFAULT_MIN_HEIGHT));
+            assert_eq!(fit.shrink_physical, shrink, "{monitor:?} at {scale}");
+        }
+
+        // 1920x1080 at 2x (960x540 logical): the height clamps.
+        let fhd_2x = monitor_fit((1920, 1080), 2.0, (1840, 1280)).unwrap();
+        assert_eq!(fhd_2x.min_logical, (760.0, 476.0));
+        assert_eq!(fhd_2x.min_physical, (1520, 952));
+        assert_eq!(fhd_2x.shrink_physical, Some((1792, 952)));
+
+        // 1024x768 at 17/12: the width clamps too.
+        let xga_scaled = monitor_fit((1024, 768), 17.0 / 12.0, (1303, 907)).unwrap();
+        assert_eq!(xga_scaled.min_logical, (658.0, 478.0));
+        assert_eq!(xga_scaled.min_physical, (932, 677));
+        assert_eq!(xga_scaled.shrink_physical, Some((932, 677)));
+
+        // Only the width too wide: the width shrinks.
+        let wide = monitor_fit((1024, 900), 1.0, (1000, 640)).unwrap();
+        assert_eq!(wide.shrink_physical, Some((960, 640)));
+
+        // A narrow window too tall shrinks in height and grows to the minimum width.
+        let narrow = monitor_fit((1366, 768), 17.0 / 12.0, (500, 907)).unwrap();
+        assert_eq!(narrow.shrink_physical, Some((1077, 677)));
+
+        // A monitor within the margin of the floor: the minimum stops at the floor.
+        let floor = monitor_fit((350, 260), 1.0, (920, 640)).unwrap();
+        assert_eq!(floor.min_logical, (FLOOR_MIN_WIDTH, FLOOR_MIN_HEIGHT));
+        assert_eq!(floor.shrink_physical, Some((320, 240)));
+
+        // A zero-sized window (Windows while minimized) is not shrunk.
+        let minimized = monitor_fit((1366, 768), 17.0 / 12.0, (0, 0)).unwrap();
+        assert_eq!(minimized.shrink_physical, None);
+
+        // A monitor smaller than the floor (X11's 1x1 dummy, a zero size) or an unusable scale
+        // gives no fit.
+        for (monitor, scale) in [
+            ((1, 1), 1.0),
+            ((319, 768), 1.0),
+            ((1366, 239), 1.0),
+            ((0, 768), 1.0),
+            ((1366, 768), 0.0),
+            ((1366, 768), -1.0),
+            ((1366, 768), f64::NAN),
+            ((1366, 768), f64::INFINITY),
+        ] {
+            assert_eq!(
+                monitor_fit(monitor, scale, (920, 640)),
+                None,
+                "{monitor:?} at {scale}"
+            );
+        }
     }
 }
