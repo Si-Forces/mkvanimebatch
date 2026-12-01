@@ -174,3 +174,12 @@ The bar, set before measuring: adopt it only if GPU busy drops by at least 30%. 
 ## Amendment — 2026-11-30 (benches run with no other window animating)
 
 **The queue bench and P9's gate (decision 8) run with no other window animating (#250).** Settled on #250 on 2026-11-28. On the HD 4000 under KWin on Wayland, a window that keeps redrawing makes the compositor present this app's frames a vsync or more late, while the app's renders stay well under budget. A Claude Code session shown in herdr-app (about 14% CPU) dropped a Mesa demo, `es2gears_wayland`, from 60 to about 49 fps. On 2026-11-30 it gave both builds of the queue bench about three intervals over 25 ms in every run, with renders under 5.1 ms, where runs with the session in a plain terminal had none. Ending the agent's turn does not stop those redraws. A run made with another window animating does not count for decision 8.
+
+## Amendment — 2026-12-01 (maximize and the minimum size go through winit too)
+
+**Two more winit-accessor workarounds join decision 4's minimize in decision 2's joint pin check (#276).** Both are checked against `unstable-winit-030` at each Slint upgrade, as the minimize workaround is:
+
+- **Maximize.** Setting Slint's `Window.maximized` squares the corners and drops the resize border at once, and stays set when the window manager refuses the maximize. The title bar asks winit's `set_maximized` instead, in the direction winit's `is_maximized` gives, and Slint sets `maximized` from the window's state on the next `Resized` (`i-slint-backend-winit-1.19.0/winitwindowadapter.rs:1319-1359`); a maximize that keeps the size sends no `Resized`, so the host's 1 s window poll resyncs it.
+- **The minimum size.** The host lowers the 760x520 minimum on a small or heavily scaled monitor, so the window manager can still maximize (winit's X11 backend gives an 11.6-inch 1366x768 panel a 17/12 scale). Slint sends winit its minimum, in physical pixels, only when the logical one changes (`winitwindowadapter.rs:2262-2276`), so after a scale change that keeps it the host re-sends it with `set_min_inner_size`.
+
+Remove either workaround once Slint does the same itself; until then a Slint upgrade re-checks both lines cited above.
