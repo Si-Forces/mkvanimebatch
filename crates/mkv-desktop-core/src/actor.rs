@@ -1449,10 +1449,14 @@ fn scan_failure_line(result: &Result<Arc<InspectionManifest>, String>, preempted
             "Scan cancelled."
         }),
         Err(error) => error_line(format_args!("Scan failed: {error}")),
-        Ok(manifest) => error_line(format_args!(
-            "Scan failed: unsupported inspection manifest version {} (expected {MANIFEST_VERSION}).",
-            manifest.version
-        )),
+        Ok(manifest) => {
+            // `Queue::accept` refuses a manifest for its version only.
+            debug_assert_ne!(manifest.version, MANIFEST_VERSION);
+            error_line(format_args!(
+                "Scan failed: unsupported inspection manifest version {} (expected {MANIFEST_VERSION}).",
+                manifest.version
+            ))
+        }
     }
 }
 

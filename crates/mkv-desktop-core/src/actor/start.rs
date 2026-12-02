@@ -1379,6 +1379,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn test_a_cancelled_scan_names_a_runs_forced_scan_as_the_other_scan() {
+        let launcher = FakeLauncher::default();
+        let (core, _publisher, _inspector) = run_core(&launcher).await;
+        let scanning = pending(&core, scan(EXTRACT, "/cancelled", false));
+        // The fake cancels `/cancelled` itself; the Run's forced scan starts while it still
+        // inspects, so it is the newer scan the line names.
+        tokio::time::sleep(INSPECTION / 4).await;
+        assert_eq!(core.dispatch(run(REMUX)).await, Ok(true));
+        assert_eq!(scanning.await.unwrap(), Ok(false));
+        assert_eq!(
+            log_of(&core, EXTRACT).await,
+            (
+                0,
+                vec!["ERROR: Scan cancelled because another scan started.".to_string()]
+            )
+        );
+        // Remux's log is empty because its Run cleared it.
+        assert_eq!(log_of(&core, REMUX).await, (1, Vec::<String>::new()));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn test_a_stop_of_a_launched_job_writes_the_note_and_one_while_launching_does_not() {
         let launcher = FakeLauncher::default();
         let (core, _publisher, _inspector) = run_core(&launcher).await;

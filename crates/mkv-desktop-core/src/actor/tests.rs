@@ -1567,7 +1567,10 @@ async fn test_a_failed_scan_logs_before_publishing_failed_state_and_for_shared_w
     let published = publisher.all();
     let first_failed_state = published
         .iter()
-        .position(|item| matches!(item, Published::State(s) if s.remux.scan == ScanView::Failed))
+        .position(|item| {
+            matches!(item, Published::State(s)
+                if s.remux.scan == ScanView::Failed || s.extract.scan == ScanView::Failed)
+        })
         .expect("published ScanView::Failed");
     let log_positions: Vec<usize> = published
         .iter()
@@ -1581,10 +1584,14 @@ async fn test_a_failed_scan_logs_before_publishing_failed_state_and_for_shared_w
     );
 }
 
+#[test]
+#[should_panic]
+fn test_a_failure_line_refuses_a_manifest_of_the_current_version() {
+    scan_failure_line(&Ok(Arc::new(manifest_of(&["ep1"]))), false);
+}
+
 #[tokio::test(start_paused = true)]
-async fn test_cancelled_scan_distinguishes_preemption_and_keeps_same_mode_overtake_and_refusals_silent(
-) {
-    // 1. Standalone cancellation (no newer scan started).
+async fn test_a_cancelled_scan_with_no_newer_scan_logs_scan_cancelled() {
     let (core, _publisher, _inspector) = scanning_core();
     assert_eq!(
         core.dispatch(scan(REMUX, "/cancelled", false)).await,
@@ -1593,8 +1600,10 @@ async fn test_cancelled_scan_distinguishes_preemption_and_keeps_same_mode_overta
     let log = core.log(REMUX).await.unwrap();
     assert_eq!(log.errors, 1);
     assert_eq!(log.lines[0].text, "ERROR: Scan cancelled.");
+}
 
-    // 2. Cross-mode preemption: a newer scan in Extract starts while Remux's scan is in flight.
+#[tokio::test(start_paused = true)]
+async fn test_a_scan_cancelled_by_the_other_modes_newer_scan_names_the_cause() {
     let (core, _publisher, _inspector) = scanning_core();
     let (remux, extract) = tokio::join!(core.dispatch(scan(REMUX, "/cancelled", false)), async {
         tokio::time::sleep(INSPECTION / 2).await;
@@ -1608,8 +1617,10 @@ async fn test_cancelled_scan_distinguishes_preemption_and_keeps_same_mode_overta
         "ERROR: Scan cancelled because another scan started."
     );
     assert!(core.log(EXTRACT).await.unwrap().lines.is_empty());
+}
 
-    // 3. Same-mode overtake stays silent.
+#[tokio::test(start_paused = true)]
+async fn test_a_scan_overtaken_by_its_own_modes_newer_scan_logs_nothing() {
     let (core, _publisher, _inspector) = scanning_core();
     let (first, second) = tokio::join!(core.dispatch(scan(REMUX, "/cancelled", false)), async {
         tokio::time::sleep(INSPECTION / 2).await;
@@ -1617,8 +1628,12 @@ async fn test_cancelled_scan_distinguishes_preemption_and_keeps_same_mode_overta
     },);
     assert_eq!((first, second), (Ok(false), Ok(true)));
     assert!(core.log(REMUX).await.unwrap().lines.is_empty());
+}
 
-    // 4. Refused scans stay silent, both at settle time (job started mid-scan) and at dispatch.
+#[tokio::test(start_paused = true)]
+async fn test_a_refused_scan_logs_nothing() {
+    // Refused at settle time (a job started mid-scan) and at dispatch.
+    let (core, _publisher, _inspector) = scanning_core();
     let sink = core.job_sink();
     let (in_flight, ()) = tokio::join!(core.dispatch(scan(REMUX, "/missing", false)), async {
         tokio::time::sleep(INSPECTION / 2).await;

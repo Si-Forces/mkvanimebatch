@@ -225,7 +225,8 @@ impl Queue {
 
     /// Accepts `manifest` as the inspection of `directory`. A rescan of the directory the queue
     /// shows keeps the surviving selection, order and Track Assignments; another directory starts
-    /// over. Returns false, changing nothing, for a manifest of another version.
+    /// over. Returns false, changing nothing, for a manifest of another version (the actor's
+    /// `scan_failure_line` logs that as the only reason).
     pub fn accept(
         &mut self,
         manifest: impl Into<Arc<InspectionManifest>>,

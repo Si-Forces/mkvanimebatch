@@ -38,7 +38,7 @@ A Run answers once its start settles (resolve, forced scan, preflight, launch) a
 
 ### Run Log
 
-Each mode's Run Log keeps its newest 2000 lines: a job's batches go to the job's mode, and the core writes the Run refusal, failed Directory Inspection, Stop, teardown and cache lines itself; a Run clears its mode's log once its request resolves. Each append or clear goes out at once as a `job-log` `LogBatch` (`{mode, generation, first, keep_from, errors, lines}`), and `get_log` reads a mode's whole log back.
+Each mode's Run Log keeps its newest 2000 lines: a job's batches go to the job's mode, and the core writes the Run refusal, failed scan, Stop, teardown and cache lines itself; a Run clears its mode's log once its request resolves. Each append or clear goes out at once as a `job-log` `LogBatch` (`{mode, generation, first, keep_from, errors, lines}`), and `get_log` reads a mode's whole log back.
 
 ### Telemetry and the Presentation Heartbeat
 

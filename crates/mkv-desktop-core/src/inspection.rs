@@ -147,8 +147,10 @@ impl<W> InFlight<W> {
         Some(id)
     }
 
-    /// Whether a newer inspection was started after `id`.
-    pub fn has_newer(&self, id: u64) -> bool {
+    /// Whether an inspection numbered after `id` was scheduled, even one already settled or one
+    /// that failed before it began, so this only picks the Run Log wording for a cancelled scan;
+    /// `ScanState` decides what cancels.
+    pub(crate) fn has_newer(&self, id: u64) -> bool {
         id < self.next_id.saturating_sub(1)
     }
 
