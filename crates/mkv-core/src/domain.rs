@@ -437,16 +437,51 @@ static SXXPXX_PATTERN: LazyLock<FancyRegex> = LazyLock::new(|| {
 
 const YEAR_GUARD: &str = r"(?!(?:19|20)\d{2}(?!\d))";
 
+// Audio-channel layouts (1.0, 2.0, 2.1, 4.0, 4.1, 5.0, 5.1, 6.0, 6.1, 7.0, 7.1) that appear in
+// standalone brackets ("[5.1]") or codec tags ("[AAC 2.0]", "[FLAC 5.1]").
+const AUDIO_CHANNEL_GUARD: &str = r"(?!(?:1\.0|[24567]\.[01])(?![0-9]))";
+
+// The 第 marker rejects a counter (期 季 部 巻 卷) right after its number, or after a space unless
+// a kanji or kana other than 第 or の follows ("第07 季節のはじまり" and "第07 巻き戻し" are
+// titles). TECH_NUM_RE repeats the counters without that title exception, which is harmless
+// because this marker is searched first; change the counters together.
 static EP_NUM_MARKER_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
     let pattern = format!(
-        r"(?i)(?:[-\u2013]\s*){YEAR_GUARD}(\d{{1,4}}(?:\.\d{{1,2}}(?![0-9pib]))?)(?:-\d{{1,4}})?(?![0-9pib])(?:\s*(?:end|fin|final))?(?:[vV]\d)?|[\[(](\d{{1,3}}(?:\.\d{{1,2}}(?![0-9pib]))?)[\])](?:[vV]\d)?|\b[Ee][Pp](?:isode)?\.?\s*(\d{{1,4}}(?:\.\d{{1,2}}(?![0-9pib]))?)(?:[vV]\d)?\b|第\s*(\d{{1,4}}(?:\.\d{{1,2}})?)\s*話?"
+        r"(?i)(?<!\w)[-\u2013]\s*{YEAR_GUARD}(\d{{1,4}}(?:\.\d{{1,2}})?)(?:-\d{{1,4}})?(?:\s*(?:end|fin|final))?(?:[vV]\d)?(?![0-9a-zA-Z])|[\[(]{AUDIO_CHANNEL_GUARD}(\d{{1,3}}(?:\.\d{{1,2}})?)[\])](?:[vV]\d)?|\b[Ee][Pp](?:isode)?\.?\s*(\d{{1,4}}(?:\.\d{{1,2}}(?![0-9pib]))?)(?:[vV]\d)?\b|第\s*((?>\d{{1,4}}(?:\.\d{{1,2}}(?!\d))?))(?![0-9]|[期季部巻卷]|\s+[期季部巻卷](?:[第の]|(?![\p{{Han}}\p{{Hiragana}}\p{{Katakana}}])))"
     );
     FancyRegex::new(&pattern).unwrap()
 });
 
 static EP_NUM_FALLBACK_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
-    FancyRegex::new(
-        r"(?i)(?:^|\s)(\d{1,3}(?:\.\d{1,2}(?![0-9pib]))?)(?![0-9pib])(?:\s*(?:end|fin|final))?(?:[vV]\d)?\b",
+    let pattern = format!(
+        r"(?i)(?:^|[\s\])]){AUDIO_CHANNEL_GUARD}(\d{{1,3}}(?:\.\d{{1,2}})?)(?:\s*(?:end|fin|final))?(?:[vV]\d)?(?!\w)"
+    );
+    FancyRegex::new(&pattern).unwrap()
+});
+
+// A dash glued to the word before it ("Show-01", "One Piece-1089"). It ranks below every
+// EP_NUM_MARKER_RE marker, so a title hyphen ("X-2") loses to a spaced dash ("X-2 - 05").
+static COMPACT_DASH_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
+    let pattern = format!(
+        r"(?i)(?<=\w)[-\u2013]\s*{YEAR_GUARD}{AUDIO_CHANNEL_GUARD}(\d{{1,4}}(?:\.\d{{1,2}})?)(?:\s*(?:end|fin|final))?(?:[vV]\d)?(?![0-9a-zA-Z])"
+    );
+    FancyRegex::new(&pattern).unwrap()
+});
+
+// Numbers that are never the episode: codec numbers after a space or hyphen ("H.264" normalizes
+// to "H 264", "MPEG-4", "E-AC-3"), bit depths ("10-bit"), frame rates ("24fps", "23.976fps"),
+// sample rates ("48 kHz", "44.1kHz", "48.0 kHz"), bitrates ("192 kbps", "1.5 Mbps", "12.5 Mbps",
+// "[HEVC 12.5Mbps]"), resolutions ("720 x 480") and a season or volume counter ("第 2 期"). The
+// bare-number fallback searches text with these blanked out; the compact dash and a qualifier's
+// glued number reject a candidate that starts inside one and drop a fractional tail when a token
+// starts right after "." ("Show-01.23.976fps" -> "01"). A fraction counts only as a standard
+// rate, a one-nonzero-digit bitrate, a bitrate with a spaced unit, or a bracketed/parenthesized
+// bitrate (`is_tech_token_in_context` detects the bitrate branch by its `bps` suffix), so in
+// "01.24fps", "01.48kHz" or "Show.12.5Mbps" the episode stays. Keep its single-digit codec words (AC, EAC, MPEG, MP) in sync with the lone-digit season
+// lookbehinds in SEASON_PATTERNS, and its counters in sync with the 第 marker in EP_NUM_MARKER_RE.
+static TECH_NUM_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:h[\s-]+26[45]|mpeg[\s-]+[24]|e?ac[\s-]+3|mp[\s-]+[34]|(?:8|10|12|16|24|32)[\s-]?bits?|(?:23\.976|29\.970?|47\.952|59\.940?|119\.88|\d{1,3})\s*fps|(?:22\.05|44\.1|88\.2|176\.4|\d{1,3}(?:\.0)?)\s*k?hz|\d{1,5}(?:\.\d{1,2})?\s*[km]bps|\d{3,4}\s*[x×]\s*\d{3,4})\b|第\s*\d{1,4}\s*[期季部巻卷]",
     )
     .unwrap()
 });
@@ -456,24 +491,24 @@ static SEASON_PATTERNS: LazyLock<Vec<FancyRegex>> = LazyLock::new(|| {
         FancyRegex::new(r"(?i)[Ss]eason\s*(\d{1,2})").unwrap(),
         FancyRegex::new(r"\bS(\d{1,2})\b(?![EePp])").unwrap(),
         // A lone digit between two words, unless the word before it is one of the parser's own
-        // marker words ("Ep 5", "OVA 3", "Special 2"), whose number it is.
-        // Keep these words in sync with OVA_PATTERN, SPECIAL_PATTERN and EP_NUM_MARKER_RE.
+        // marker words ("Ep 5", "OVA 3", "Special 2") or a dot-split codec ("AC.3", "EAC.3",
+        // "MPEG.2", "MP.4"). Keep marker words in sync with OVA_PATTERN, SPECIAL_PATTERN and
+        // EP_NUM_MARKER_RE, and codec words in sync with TECH_NUM_RE.
         FancyRegex::new(concat!(
             r"(?i)(?<=[a-z])(?<!\bep)(?<!\bepisode)(?<!\bova)(?<!\boad)(?<!\bona)",
-            r"(?<!\bspecial)(?<!\bspecials)(?<!\bsp)\s+(\d{1})\s+(?=[a-z])",
+            r"(?<!\bspecial)(?<!\bspecials)(?<!\bsp)(?<!\bac)(?<!\beac)(?<!\bmpeg)(?<!\bmp)",
+            r"\s+(\d{1})\s+(?=[a-z])",
         ))
         .unwrap(),
     ]
 });
 
-/// Innermost bracketed or parenthesized text, which the bare-number fallback searches last
-/// ("[AAC 2.0]"). It holds no bracket of the same kind, so masking it repeatedly peels nested
-/// pairs ("[Audio [AAC] 5.1]") one level at a time.
-static BRACKETED_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\[[^\[\]]*\]|\([^()]*\)").unwrap());
-
-static TYPED_EP_GLUED: LazyLock<FancyRegex> =
-    LazyLock::new(|| FancyRegex::new(r"^\s*(\d{1,4}(?:\.\d{1,2}(?![0-9pib]))?)").unwrap());
+static TYPED_EP_GLUED: LazyLock<FancyRegex> = LazyLock::new(|| {
+    let pattern = format!(
+        r"(?i)^\s*{YEAR_GUARD}{AUDIO_CHANNEL_GUARD}(\d{{1,4}}(?:\.\d{{1,2}})?)(?:[vV]\d)?(?![0-9a-zA-Z])"
+    );
+    FancyRegex::new(&pattern).unwrap()
+});
 
 fn format_ep(val: &str) -> String {
     if let Some((int_part, frac_part)) = val.split_once('.') {
@@ -494,48 +529,161 @@ fn first_captured_group<'a>(caps: &'a fancy_regex::Captures<'a, str>) -> Option<
     None
 }
 
-/// The last bare number outside brackets and parentheses, else the last one anywhere, formatted
-/// as an episode number: `Show 01 [AAC 2.0]` is 01, `[Group] Show [BD 05]` still 05.
-fn last_fallback_ep(text: &str) -> Option<String> {
-    let last = |text: &str| {
-        EP_NUM_FALLBACK_RE
-            .captures_iter(text)
-            .flatten()
-            .filter_map(|m| m.get(1).map(|v| v.as_str()))
-            .last()
-            .map(format_ep)
-    };
-    let mut outside = text.to_string();
-    while BRACKETED_RE.is_match(&outside) {
-        outside = BRACKETED_RE.replace_all(&outside, " ").into_owned();
-    }
-    last(&outside).or_else(|| last(text))
+/// Whether byte span `start..end` lies inside a matched `[...]` or `(...)` pair in `text`.
+fn in_brackets(text: &str, start: usize, end: usize) -> bool {
+    let bytes = text.as_bytes();
+    [(b'[', b']'), (b'(', b')')]
+        .into_iter()
+        .any(|(open, close)| {
+            let mut depth = 0usize;
+            for &b in &bytes[..start] {
+                if b == open {
+                    depth += 1;
+                } else if b == close {
+                    depth = depth.saturating_sub(1);
+                }
+            }
+            if depth == 0 {
+                return false;
+            }
+            let mut nested = 0usize;
+            for &b in &bytes[end..] {
+                if b == open {
+                    nested += 1;
+                } else if b == close {
+                    if nested == 0 {
+                        return true;
+                    }
+                    nested -= 1;
+                }
+            }
+            false
+        })
 }
 
-fn parse_typed_ep(name: &str, pattern: &FancyRegex) -> String {
-    let Ok(Some(m)) = pattern.find(name) else {
-        return "00".to_string();
-    };
+/// Whether a `TECH_NUM_RE` match `m` (at `offset + m.start()..offset + m.end()` in `full`)
+/// counts as a technical token. Outside `[...]`/`(...)`, an unspaced decimal bitrate whose whole
+/// part is not a single nonzero digit (`Show.12.5Mbps`, `Show.01.5Mbps`) is not consumed whole so
+/// the leading number stays the episode; inside brackets/parens (`Show 07 [HEVC 12.5Mbps]`) or
+/// with a spaced unit (`Show 12.5 Mbps`), the whole bitrate counts.
+fn is_tech_token_in_context(full: &str, offset: usize, m: regex::Match<'_>) -> bool {
+    let s = m.as_str();
+    let bytes = s.as_bytes();
+    if bytes.len() >= 3 && bytes[bytes.len() - 3..].eq_ignore_ascii_case(b"bps") {
+        if let Some((int_part, rest)) = s.split_once('.') {
+            let has_space = rest.chars().any(char::is_whitespace);
+            let single_nonzero =
+                int_part.len() == 1 && matches!(int_part.as_bytes()[0], b'1'..=b'9');
+            if !has_space && !single_nonzero {
+                return in_brackets(full, offset + m.start(), offset + m.end());
+            }
+        }
+    }
+    true
+}
 
-    let remainder = &name[m.end()..];
+/// Checks `num` (captured in `&full[offset..]`) against technical tokens there without blanking,
+/// so the character before a dash keeps its meaning (`Show H.264-05`) and removing a token never
+/// moves a number next to a qualifier (`Special H.264 02`). Returns `None` when `num` starts
+/// inside a token (`SP10-bit`, `Show-10-bit`, `AC-3`), strips the fractional tail when a token
+/// starts right after `.` (`Show-01.23.976fps`, `Show OVA01.23.976fps` -> `"01"`), and otherwise
+/// returns `num` as captured (`Show-12.5` -> `"12.5"`).
+fn strip_tech_overlap<'a>(
+    full: &'a str,
+    offset: usize,
+    num: fancy_regex::Match<'a>,
+) -> Option<&'a str> {
+    let slice = &full[offset..];
+    let start = num.start();
+    let end = num.end();
+    for t in TECH_NUM_RE.find_iter(slice) {
+        if t.end() <= start {
+            continue;
+        }
+        if t.start() >= end {
+            break;
+        }
+        if !is_tech_token_in_context(full, offset, t) {
+            continue;
+        }
+        if t.start() <= start {
+            return None;
+        }
+        return slice[start..t.start()].strip_suffix('.');
+    }
+    Some(num.as_str())
+}
 
-    if let Ok(Some(caps)) = TYPED_EP_GLUED.captures(remainder) {
-        if let Some(val) = caps.get(1) {
-            return format_ep(val.as_str());
+/// The first episode marker in `text` at or after byte `from`, else the first compact dash number
+/// there outside a technical token, formatted as an episode number. The text before `from` still
+/// counts as left context, so the `-` in "OVA-5.1" is a compact dash, not a spaced one.
+fn marker_ep(text: &str, from: usize) -> Option<String> {
+    if let Ok(Some(caps)) = EP_NUM_MARKER_RE.captures_from_pos(text, from) {
+        return first_captured_group(&caps).map(format_ep);
+    }
+    let mut pos = from;
+    while let Ok(Some(caps)) = COMPACT_DASH_RE.captures_from_pos(text, pos) {
+        let num = caps.get(1)?;
+        if let Some(ep) = strip_tech_overlap(text, 0, num) {
+            return Some(format_ep(ep));
+        }
+        pos = caps.get(0)?.end();
+    }
+    None
+}
+
+/// The last bare number in `&full[from..]` outside a technical token, formatted as an episode
+/// number. Bare numbers are whole words, so the tokens are blanked out first: "01.44.1kHz" reads
+/// as "01", while `full` preserves bracket context for unspaced decimal bitrates.
+fn last_fallback_ep(full: &str, from: usize) -> Option<String> {
+    let slice = &full[from..];
+    let blanked = TECH_NUM_RE.replace_all(slice, |caps: &regex::Captures<'_>| {
+        let m = caps.get(0).unwrap();
+        if is_tech_token_in_context(full, from, m) {
+            " "
+        } else {
+            &slice[m.start()..m.end()]
+        }
+    });
+    EP_NUM_FALLBACK_RE
+        .captures_iter(blanked.as_ref())
+        .flatten()
+        .filter_map(|m| m.get(1).map(|v| v.as_str()))
+        .last()
+        .map(format_ep)
+}
+
+/// Matches `pattern` in `name` and extracts its episode number. When `has_marker` is true, the
+/// qualifier only counts if a glued episode number (`OVA 01`) or another marker (`OVA - 01`,
+/// `OVA[03]`) follows one of its matches; otherwise it is episode-title text (`Show - 07 - Special
+/// Service`). A glued number on any match wins over a marker after an earlier one, and a number
+/// inside a technical token is never a glued number (`Special 10-bit`, `SP10-bit`).
+fn parse_typed_ep(name: &str, pattern: &FancyRegex, has_marker: bool) -> Option<String> {
+    let ends: Vec<usize> = pattern.find_iter(name).flatten().map(|m| m.end()).collect();
+    let first_end = *ends.first()?;
+
+    for &end in &ends {
+        // Tokens are searched from the qualifier's end, so "SP10-bit" still sees "10-bit".
+        let remainder = &name[end..];
+        if let Ok(Some(caps)) = TYPED_EP_GLUED.captures(remainder) {
+            if let Some(val) = caps.get(1) {
+                if let Some(ep) = strip_tech_overlap(name, end, val) {
+                    return Some(format_ep(ep));
+                }
+            }
         }
     }
 
-    if let Ok(Some(caps)) = EP_NUM_MARKER_RE.captures(remainder) {
-        if let Some(val) = first_captured_group(&caps) {
-            return format_ep(val);
-        }
+    // The first match's markers include every later match's.
+    if let Some(ep) = marker_ep(name, first_end) {
+        return Some(ep);
     }
 
-    if let Some(ep) = last_fallback_ep(remainder) {
-        return ep;
+    if has_marker {
+        return None;
     }
 
-    "00".to_string()
+    Some(last_fallback_ep(name, first_end).unwrap_or_else(|| "00".to_string()))
 }
 
 pub fn parse_episode(name: &str) -> Option<EpisodeInfo> {
@@ -592,44 +740,25 @@ pub fn parse_episode(name: &str) -> Option<EpisodeInfo> {
         return Some(EpisodeInfo::new(s_num.to_string(), EpisodeType::Part, ep));
     }
 
-    // A type qualifier counts when there is no episode marker or one follows it: a qualifier
-    // before the first marker always has one after it, and so does "Show - 2nd Season OVA - 01".
-    // When every marker comes before it, it is a word in the episode title
-    // ("Show - 07 - Special Service"). The bare-number fallback is not a marker.
-    let marker = EP_NUM_MARKER_RE
-        .captures(normalized.as_str())
-        .ok()
-        .flatten();
-    let qualifier_counts = |pattern: &FancyRegex| {
-        pattern.find(&normalized).ok().flatten().is_some_and(|q| {
-            marker.is_none()
-                || EP_NUM_MARKER_RE
-                    .find_from_pos(&normalized, q.end())
-                    .ok()
-                    .flatten()
-                    .is_some()
-        })
-    };
+    // A type qualifier counts when there is no episode marker, or when a glued episode number
+    // ("OVA 01") or another marker ("OVA - 01", "OVA[03]", "OVA-01") follows it; a bare fallback
+    // number later in the remainder is not a marker.
+    let marker = marker_ep(&normalized, 0);
+    let has_marker = marker.is_some();
 
-    if qualifier_counts(&OVA_PATTERN) {
-        let ep = parse_typed_ep(&normalized, &OVA_PATTERN);
+    if let Some(ep) = parse_typed_ep(&normalized, &OVA_PATTERN, has_marker) {
         return Some(EpisodeInfo::new(season, EpisodeType::Ova, ep));
     }
 
-    if qualifier_counts(&SPECIAL_PATTERN) {
-        let ep = parse_typed_ep(&normalized, &SPECIAL_PATTERN);
+    if let Some(ep) = parse_typed_ep(&normalized, &SPECIAL_PATTERN, has_marker) {
         return Some(EpisodeInfo::new(season, EpisodeType::Special, ep));
     }
 
-    if let Some(val) = marker.as_ref().and_then(first_captured_group) {
-        return Some(EpisodeInfo::new(
-            season,
-            EpisodeType::Episode,
-            format_ep(val),
-        ));
+    if let Some(ep) = marker {
+        return Some(EpisodeInfo::new(season, EpisodeType::Episode, ep));
     }
 
-    if let Some(ep) = last_fallback_ep(&normalized) {
+    if let Some(ep) = last_fallback_ep(&normalized, 0) {
         return Some(EpisodeInfo::new(season, EpisodeType::Episode, ep));
     }
 
