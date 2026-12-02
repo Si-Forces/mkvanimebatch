@@ -147,6 +147,11 @@ impl<W> InFlight<W> {
         Some(id)
     }
 
+    /// Whether a newer inspection was started after `id`.
+    pub fn has_newer(&self, id: u64) -> bool {
+        id < self.next_id.saturating_sub(1)
+    }
+
     /// Ends inspection `id` and returns its waiters. Its key stays with a newer inspection.
     pub fn settle(&mut self, id: u64) -> Vec<W> {
         let Some((key, waiters)) = self.waiting.remove(&id) else {
@@ -217,6 +222,20 @@ mod tests {
             None
         );
         assert_eq!(in_flight.settle(bypass), ["bypass", "bypass2"]);
+    }
+
+    #[test]
+    fn test_has_newer_reports_whether_a_later_inspection_started() {
+        let mut in_flight = InFlight::default();
+        let first = in_flight.join(key("/a"), false, "a").unwrap();
+        assert!(!in_flight.has_newer(first));
+        let second = in_flight.join(key("/b"), false, "b").unwrap();
+        assert!(in_flight.has_newer(first));
+        assert!(!in_flight.has_newer(second));
+        // Settling does not clear the ordering.
+        in_flight.settle(second);
+        assert!(in_flight.has_newer(first));
+        assert!(!in_flight.has_newer(second));
     }
 
     #[test]

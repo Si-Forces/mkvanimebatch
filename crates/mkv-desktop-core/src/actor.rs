@@ -9,7 +9,9 @@
 //! Episode Inspector in `crate::inspector`. Each mode's Run Log is published batch by batch,
 //! outside the View State.
 
-use crate::control::{mode_name, EngineLauncher, InspectCacheState, Launcher, ScanState};
+use crate::control::{
+    mode_name, EngineLauncher, InspectCacheState, Launcher, ScanState, INSPECTION_CANCELLED,
+};
 use crate::coordinator::{JobCoordinator, Phase};
 use crate::draft::{DraftChanges, SettingsDraft, StepField};
 use crate::inspection::{EngineInspector, InFlight, Inspector};
@@ -27,7 +29,7 @@ use crate::queue::{Direction, Queue, Row};
 use crate::snapshot::{BatchStatus, JobSnapshot};
 use crate::telemetry::{EngineSampler, Sampler, TelemetryData, TelemetryView};
 use mkv_core::log_line::{LogKind, LogLine};
-use mkv_core::manifest::InspectionManifest;
+use mkv_core::manifest::{InspectionManifest, MANIFEST_VERSION};
 use mkv_core::pipeline::{JobEvent, PipelineMode};
 use mkv_core::preset::{get_preset_profiles, PresetProfile};
 use mkv_core::request::{EffectiveSettings, TrackAssignment};
@@ -1211,12 +1213,14 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
     }
 
     /// Settles every scan waiting on inspection `id`: a scan still current accepts the manifest
-    /// (under its `canonical_dir`, else the identity it asked for) or fails. One overtaken by a
-    /// newer scan only answers; a start's scan whose start ended or is stopping goes back to Idle,
-    /// keeps the queue and answers `Ok(false)`.
+    /// (under its `canonical_dir`, else the identity it asked for) or fails and writes its error
+    /// into its mode's Run Log. One overtaken by a newer scan only answers; a start's scan whose
+    /// start ended or is stopping goes back to Idle, keeps the queue and answers `Ok(false)`.
     fn inspected(&mut self, id: u64, result: Result<InspectionManifest, String>) {
         // One manifest, shared by every queue that accepts it.
         let result = result.map(Arc::new);
+        let preempted = self.in_flight.has_newer(id);
+        let mut failure_line = None;
         let mut answers = Vec::new();
         for waiter in self.in_flight.settle(id) {
             // A start's own scan is never refused.
@@ -1262,6 +1266,9 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             } else {
                 state.queue.fail();
                 state.scan = ScanView::Failed;
+                let line =
+                    failure_line.get_or_insert_with(|| scan_failure_line(&result, preempted));
+                self.log(waiter.mode, std::slice::from_ref(line));
             }
             self.touch(waiter.mode);
             answers.push((waiter.reply, Ok(accepted)));
@@ -1430,6 +1437,22 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             state.outcome = outcome;
             self.touch(mode);
         }
+    }
+}
+
+/// The Run Log error line for a failed Directory Inspection.
+fn scan_failure_line(result: &Result<Arc<InspectionManifest>, String>, preempted: bool) -> LogLine {
+    match result {
+        Err(error) if error == INSPECTION_CANCELLED => error_line(if preempted {
+            "Scan cancelled because another scan started."
+        } else {
+            "Scan cancelled."
+        }),
+        Err(error) => error_line(format_args!("Scan failed: {error}")),
+        Ok(manifest) => error_line(format_args!(
+            "Scan failed: unsupported inspection manifest version {} (expected {MANIFEST_VERSION}).",
+            manifest.version
+        )),
     }
 }
 

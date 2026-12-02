@@ -904,6 +904,7 @@ mod tests {
             "a Stop is not a failed scan"
         );
         assert_eq!(state.remux.rows, rows);
+        assert!(log_of(&core, REMUX).await.1.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1229,6 +1230,8 @@ mod tests {
                 .len(),
             2
         );
+        assert!(log_of(&core, REMUX).await.1.is_empty());
+        assert!(log_of(&core, EXTRACT).await.1.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1367,7 +1370,10 @@ mod tests {
             log_of(&core, REMUX).await,
             (
                 1,
-                vec!["ERROR: Input inspection failed; job was not started.".to_string()]
+                vec![
+                    "ERROR: Scan failed: cannot inspect /anime".to_string(),
+                    "ERROR: Input inspection failed; job was not started.".into(),
+                ]
             )
         );
     }
