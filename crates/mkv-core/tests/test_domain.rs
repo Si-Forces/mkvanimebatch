@@ -259,6 +259,10 @@ fn test_parse_episode_rejects_false_audio_ordinal_hyphen_and_cjk_markers() {
         // ...but a strict marker anywhere outranks it, even a duplicate-file suffix
         ("Show-07 (1)", ("", "E", "01")),
         ("Show-12ENDv2", ("", "E", "12")),
+        // A two-digit revision suffix keeps the marker
+        ("Show - 05v10", ("", "E", "05")),
+        ("Show-05v10", ("", "E", "05")),
+        ("Show 05v10", ("", "E", "05")),
         ("[Group] Show- 1089 [1080p]", ("", "E", "1089")),
         ("Show SP-03 - The OVA Club", ("", "SP", "03")),
         ("Show SP- 03 - The OVA Club", ("", "SP", "03")),
@@ -287,6 +291,8 @@ fn test_parse_episode_lone_digit_after_marker_word_is_not_a_season() {
         ("Nova 2 Part - 01", ("2", "E", "01")),
         // A two-digit number is never a lone-digit season
         ("Show OVA 03.eng", ("", "OVA", "03")),
+        // Nor is a spaced bit depth
+        ("Show 05 [FLAC 8 bit]", ("", "E", "05")),
         // A lone-digit season before a bare qualifier leaves it with no number
         ("Show 2 OVA", ("2", "OVA", "00")),
     ]);
@@ -447,6 +453,8 @@ fn test_parse_episode_without_number_returns_none() {
         "Show [MPEG.4]",
         "Show [MP.3]",
         "Show [MP.4]",
+        // A revision suffix must end the marker
+        "Show - 05v10extra",
     ] {
         assert_eq!(parse_episode(input), None, "Expected None for: {input}");
     }

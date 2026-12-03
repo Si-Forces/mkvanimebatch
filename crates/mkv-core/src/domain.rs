@@ -447,14 +447,14 @@ const AUDIO_CHANNEL_GUARD: &str = r"(?!(?:1\.0|[24567]\.[01])(?![0-9]))";
 // because this marker is searched first; change the counters together.
 static EP_NUM_MARKER_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
     let pattern = format!(
-        r"(?i)(?<!\w)[-\u2013]\s*{YEAR_GUARD}(\d{{1,4}}(?:\.\d{{1,2}})?)(?:-\d{{1,4}})?(?:\s*(?:end|fin|final))?(?:[vV]\d)?(?![0-9a-zA-Z])|[\[(]{AUDIO_CHANNEL_GUARD}(\d{{1,3}}(?:\.\d{{1,2}})?)[\])](?:[vV]\d)?|\b[Ee][Pp](?:isode)?\.?\s*(\d{{1,4}}(?:\.\d{{1,2}}(?![0-9pib]))?)(?:[vV]\d)?\b|第\s*((?>\d{{1,4}}(?:\.\d{{1,2}}(?!\d))?))(?![0-9]|[期季部巻卷]|\s+[期季部巻卷](?:[第の]|(?![\p{{Han}}\p{{Hiragana}}\p{{Katakana}}])))"
+        r"(?i)(?<!\w)[-\u2013]\s*{YEAR_GUARD}(\d{{1,4}}(?:\.\d{{1,2}})?)(?:-\d{{1,4}})?(?:\s*(?:end|fin|final))?(?:[vV]\d{{1,2}})?(?![0-9a-zA-Z])|[\[(]{AUDIO_CHANNEL_GUARD}(\d{{1,3}}(?:\.\d{{1,2}})?)[\])](?:[vV]\d{{1,2}})?|\b[Ee][Pp](?:isode)?\.?\s*(\d{{1,4}}(?:\.\d{{1,2}}(?![0-9pib]))?)(?:[vV]\d{{1,2}})?\b|第\s*((?>\d{{1,4}}(?:\.\d{{1,2}}(?!\d))?))(?![0-9]|[期季部巻卷]|\s+[期季部巻卷](?:[第の]|(?![\p{{Han}}\p{{Hiragana}}\p{{Katakana}}])))"
     );
     FancyRegex::new(&pattern).unwrap()
 });
 
 static EP_NUM_FALLBACK_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
     let pattern = format!(
-        r"(?i)(?:^|[\s\])]){AUDIO_CHANNEL_GUARD}(\d{{1,3}}(?:\.\d{{1,2}})?)(?:\s*(?:end|fin|final))?(?:[vV]\d)?(?!\w)"
+        r"(?i)(?:^|[\s\])]){AUDIO_CHANNEL_GUARD}(\d{{1,3}}(?:\.\d{{1,2}})?)(?:\s*(?:end|fin|final))?(?:[vV]\d{{1,2}})?(?!\w)"
     );
     FancyRegex::new(&pattern).unwrap()
 });
@@ -463,7 +463,7 @@ static EP_NUM_FALLBACK_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
 // EP_NUM_MARKER_RE marker, so a title hyphen ("X-2") loses to a spaced dash ("X-2 - 05").
 static COMPACT_DASH_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
     let pattern = format!(
-        r"(?i)(?<=\w)[-\u2013]\s*{YEAR_GUARD}{AUDIO_CHANNEL_GUARD}(\d{{1,4}}(?:\.\d{{1,2}})?)(?:\s*(?:end|fin|final))?(?:[vV]\d)?(?![0-9a-zA-Z])"
+        r"(?i)(?<=\w)[-\u2013]\s*{YEAR_GUARD}{AUDIO_CHANNEL_GUARD}(\d{{1,4}}(?:\.\d{{1,2}})?)(?:\s*(?:end|fin|final))?(?:[vV]\d{{1,2}})?(?![0-9a-zA-Z])"
     );
     FancyRegex::new(&pattern).unwrap()
 });
@@ -479,8 +479,8 @@ static COMPACT_DASH_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
 // one-nonzero-digit bitrate, a bitrate with a spaced unit, a bracketed/parenthesized bitrate
 // (`is_tech_token_in_context` detects the bitrate branch by its `bps` suffix) or an aspect ratio,
 // so in "01.24fps", "01.48kHz" or "Show.12.5Mbps" the episode stays. Keep its single-digit codec
-// words (AC, EAC, MPEG, MP) in sync with the lone-digit season
-// lookbehinds in SEASON_PATTERNS, and its counters in sync with the 第 marker in EP_NUM_MARKER_RE.
+// words (AC, EAC, MPEG, MP) and "bit" in sync with the lone-digit season guards in
+// SEASON_PATTERNS, and its counters in sync with the 第 marker in EP_NUM_MARKER_RE.
 static TECH_NUM_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(?:h[\s-]+26[45]|mpeg[\s-]+[24]|e?ac[\s-]+3|mp[\s-]+[34]|(?:8|10|12|16|24|32)[\s-]?bits?|(?:23\.976|29\.970?|47\.952|59\.940?|119\.88|\d{1,3})\s*fps|(?:22\.05|44\.1|88\.2|176\.4|\d{1,3}(?:\.0)?)\s*k?hz|\d{1,5}(?:\.\d{1,2})?\s*[km]bps|\d{3,4}\s*[x×]\s*\d{3,4}|\d{1,2}(?:\.\d{1,2})?:\d{1,2})\b|第\s*\d{1,4}\s*[期季部巻卷]",
@@ -494,12 +494,13 @@ static SEASON_PATTERNS: LazyLock<Vec<FancyRegex>> = LazyLock::new(|| {
         FancyRegex::new(r"\bS(\d{1,2})\b(?![EePp])").unwrap(),
         // A lone digit between two words, unless the word before it is one of the parser's own
         // marker words ("Ep 5", "OVA 3", "Special 2") or a dot-split codec ("AC.3", "EAC.3",
-        // "MPEG.2", "MP.4"). Keep marker words in sync with OVA_PATTERN, SPECIAL_PATTERN and
-        // EP_NUM_MARKER_RE, and codec words in sync with TECH_NUM_RE.
+        // "MPEG.2", "MP.4"), or the digit is a bit depth ("FLAC 8 bit"). Keep marker words in
+        // sync with OVA_PATTERN, SPECIAL_PATTERN and EP_NUM_MARKER_RE, and codec words and the
+        // bit-depth guard with TECH_NUM_RE.
         FancyRegex::new(concat!(
             r"(?i)(?<=[a-z])(?<!\bep)(?<!\bepisode)(?<!\bova)(?<!\boad)(?<!\bona)",
             r"(?<!\bspecial)(?<!\bspecials)(?<!\bsp)(?<!\bac)(?<!\beac)(?<!\bmpeg)(?<!\bmp)",
-            r"\s+(\d{1})\s+(?=[a-z])",
+            r"\s+(\d{1})\s+(?=[a-z])(?!bits?\b)",
         ))
         .unwrap(),
     ]
@@ -507,7 +508,7 @@ static SEASON_PATTERNS: LazyLock<Vec<FancyRegex>> = LazyLock::new(|| {
 
 static TYPED_EP_GLUED: LazyLock<FancyRegex> = LazyLock::new(|| {
     let pattern = format!(
-        r"(?i)^\s*{YEAR_GUARD}{AUDIO_CHANNEL_GUARD}(\d{{1,4}}(?:\.\d{{1,2}})?)(?:[vV]\d)?(?![0-9a-zA-Z])"
+        r"(?i)^\s*{YEAR_GUARD}{AUDIO_CHANNEL_GUARD}(\d{{1,4}}(?:\.\d{{1,2}})?)(?:[vV]\d{{1,2}})?(?![0-9a-zA-Z])"
     );
     FancyRegex::new(&pattern).unwrap()
 });
