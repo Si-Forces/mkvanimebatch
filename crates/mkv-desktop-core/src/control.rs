@@ -19,6 +19,8 @@ use tokio::sync::OnceCell;
 struct ActiveScan {
     id: u64,
     cancel_token: CancellationToken,
+    /// Its inspection's flag, which a newer one sets as it cancels this one.
+    superseded: Arc<AtomicBool>,
 }
 
 /// The Directory Inspection registry: at most one inspection runs at a time, across both modes.
@@ -47,9 +49,15 @@ impl Default for ScanState {
     }
 }
 
-/// What `begin` answers an inspection a Stop or a Close cancelled or a newer one overtook, and what
-/// a stopped start's forced scan settles with: what a cancelled inspection answers too.
-pub(crate) const INSPECTION_CANCELLED: &str = "Inspection cancelled";
+/// What `Inspection::begin` answers an inspection a Stop or a Close cancelled or a newer one
+/// overtook, and what a stopped start's forced scan settles with: what a cancelled inspection
+/// answers too.
+pub const INSPECTION_CANCELLED: &str = mkv_core::manifest::CANCELLED_ERROR;
+
+/// What a cancelled inspection answers instead of `INSPECTION_CANCELLED` when a newer inspection
+/// caused the cancel: that one cancelled it as it registered, or refused it because it registered
+/// late.
+pub const INSPECTION_SUPERSEDED: &str = "Inspection cancelled by a newer inspection";
 
 impl ScanState {
     pub fn is_active(&self) -> bool {
@@ -76,6 +84,7 @@ impl ScanState {
             state: Arc::clone(self),
             id,
             cancel_token,
+            superseded: Arc::default(),
         }
     }
 
@@ -111,6 +120,8 @@ pub struct Inspection {
     state: Arc<ScanState>,
     id: u64,
     cancel_token: CancellationToken,
+    /// Set when a newer inspection cancelled this one as it registered, or refused it.
+    superseded: Arc<AtomicBool>,
 }
 
 impl Inspection {
@@ -138,17 +149,34 @@ impl Inspection {
         let mut active = self.state.active.lock().map_err(|e| e.to_string())?;
         if let Some(scan) = active.as_ref() {
             if scan.id > self.id {
+                self.superseded.store(true, Ordering::SeqCst);
                 return Err(INSPECTION_CANCELLED.into());
+            }
+            // One a Stop or a Close already cancelled keeps that cause.
+            if !scan.cancel_token.is_cancelled() {
+                scan.superseded.store(true, Ordering::SeqCst);
             }
             scan.cancel_token.cancel();
         }
         *active = Some(ActiveScan {
             id: self.id,
             cancel_token: self.cancel_token.clone(),
+            superseded: Arc::clone(&self.superseded),
         });
         drop(active);
         drop(start_lock);
         Ok(self.cancel_token.clone())
+    }
+
+    /// Names the cause of a cancel that ended this inspection with `error`: a newer inspection
+    /// that cancelled or refused it as it registered, else a Stop or a Close. Any other error
+    /// passes unchanged.
+    pub(crate) fn explain(&self, error: String) -> String {
+        if error == INSPECTION_CANCELLED && self.superseded.load(Ordering::SeqCst) {
+            INSPECTION_SUPERSEDED.into()
+        } else {
+            error
+        }
     }
 }
 
@@ -471,6 +499,7 @@ mod tests {
         *scan_state.active.lock().unwrap() = Some(ActiveScan {
             id: 1,
             cancel_token: token.clone(),
+            superseded: Arc::default(),
         });
 
         let job = job_state();
@@ -684,6 +713,50 @@ mod tests {
     }
 
     #[test]
+    fn test_a_cancel_names_a_newer_inspection_only_when_that_one_cancelled_it() {
+        let (job, scan_state) = (job_state(), Arc::new(ScanState::default()));
+        let tmp = tempfile::tempdir().unwrap();
+        let (older, _token) = begun(&scan_state, 1, tmp.path());
+        // A newer scan of a missing directory never registers, so a Close cancels the older one.
+        let missing = scan_state.schedule(2);
+        assert!(missing.begin(&tmp.path().join("missing")).is_err());
+        drop(missing);
+        assert!(begin_shutdown(&job, &scan_state));
+        assert_eq!(
+            older.explain(INSPECTION_CANCELLED.into()),
+            INSPECTION_CANCELLED
+        );
+        assert_eq!(older.explain("boom".into()), "boom");
+        // The Close is called off with the older one still running: a newer one that registers
+        // then did not cancel it.
+        cancel_shutdown(&job, &scan_state);
+        let (newer, _token) = begun(&scan_state, 3, tmp.path());
+        assert_eq!(
+            older.explain(INSPECTION_CANCELLED.into()),
+            INSPECTION_CANCELLED
+        );
+        drop((older, newer));
+
+        // One a newer one cancels as it registers names it.
+        let (older, _token) = begun(&scan_state, 4, tmp.path());
+        let (newer, _token) = begun(&scan_state, 5, tmp.path());
+        assert_eq!(
+            older.explain(INSPECTION_CANCELLED.into()),
+            INSPECTION_SUPERSEDED
+        );
+        drop((older, newer));
+
+        // An older one that registers late, once the newer one ended, was not superseded.
+        let late = scan_state.schedule(6);
+        drop(begun(&scan_state, 7, tmp.path()));
+        assert!(late.begin(tmp.path()).is_ok());
+        assert_eq!(
+            late.explain(INSPECTION_CANCELLED.into()),
+            INSPECTION_CANCELLED
+        );
+    }
+
+    #[test]
     fn test_cleanup_attempts_scan_and_job_teardown() {
         let scan_state = ScanState::default();
         poison(&scan_state.start_lock);
@@ -741,6 +814,7 @@ mod tests {
         *state.active.lock().unwrap() = Some(ActiveScan {
             id: 1,
             cancel_token: token.clone(),
+            superseded: Arc::default(),
         });
 
         assert!(stop_registered_scan(&state).is_ok());
@@ -802,6 +876,7 @@ mod tests {
         *state.active.lock().unwrap() = Some(ActiveScan {
             id: 1,
             cancel_token: token.clone(),
+            superseded: Arc::default(),
         });
 
         drop(inspection);

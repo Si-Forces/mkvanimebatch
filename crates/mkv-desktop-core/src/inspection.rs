@@ -30,7 +30,10 @@ pub trait Inspector: Send + Sync + 'static {
     /// actor started them. The call itself runs on the actor and schedules the inspection, so a
     /// Stop can name it from then on; the future it returns borrows nothing and runs off the actor.
     /// The actor makes the call inline, so it must return at once and must not panic: everything
-    /// else belongs in the future.
+    /// else belongs in the future. An inspection cancelled once it started answers exactly
+    /// `INSPECTION_SUPERSEDED` when a newer inspection cancelled or refused it, else exactly
+    /// `INSPECTION_CANCELLED` (both in `mkv_desktop_core::control`): the Run Log names the cancel
+    /// from those two and logs any other error as a failed scan.
     fn inspect(
         &self,
         id: u64,
@@ -79,23 +82,30 @@ impl Inspector for EngineInspector {
         // a Stop cancels and waits on.
         let inspection = scan.schedule(id);
         async move {
-            // A closing app refuses before it touches the path. Canonicalizing runs before
-            // `begin` takes the start lock, whose guard cannot be held across this await.
-            scan.ensure_accepting_starts()?;
-            let (dir, identity) = canonicalize_directory(identity).await?;
-            let cancel_token = inspection.begin(&dir)?;
-            let cache = if no_cache {
-                None
-            } else {
-                Some(cache.shared().await?)
-            };
-            let mut manifest =
-                mkv_core::manifest::generate_inspection_manifest(&dir, cache, Some(&cancel_token))
-                    .await?;
-            manifest
-                .extra
-                .insert("canonical_dir".to_string(), identity.into());
-            Ok(manifest)
+            let result = async {
+                // A closing app refuses before it touches the path. Canonicalizing runs before
+                // `begin` takes the start lock, whose guard cannot be held across this await.
+                scan.ensure_accepting_starts()?;
+                let (dir, identity) = canonicalize_directory(identity).await?;
+                let cancel_token = inspection.begin(&dir)?;
+                let cache = if no_cache {
+                    None
+                } else {
+                    Some(cache.shared().await?)
+                };
+                let mut manifest = mkv_core::manifest::generate_inspection_manifest(
+                    &dir,
+                    cache,
+                    Some(&cancel_token),
+                )
+                .await?;
+                manifest
+                    .extra
+                    .insert("canonical_dir".to_string(), identity.into());
+                Ok(manifest)
+            }
+            .await;
+            result.map_err(|error| inspection.explain(error))
         }
     }
 
@@ -162,6 +172,7 @@ impl<W> InFlight<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::INSPECTION_SUPERSEDED;
 
     fn key(path: &str) -> InspectionKey {
         (path.to_string(), false)
@@ -284,6 +295,17 @@ mod tests {
         );
         // The registration ended with the inspection.
         assert!(!inspector.scan.is_active());
+    }
+
+    #[test]
+    fn test_an_inspection_a_newer_one_refuses_answers_that_it_was_superseded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inspector = engine();
+        let newer = inspector.scan.schedule(2);
+        newer.begin(tmp.path()).unwrap();
+
+        let older = block_on(inspector.inspect(1, tmp.path().to_string_lossy().into_owned(), true));
+        assert_eq!(older.unwrap_err(), INSPECTION_SUPERSEDED);
     }
 
     #[test]

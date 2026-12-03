@@ -904,6 +904,7 @@ mod tests {
             "a Stop is not a failed scan"
         );
         assert_eq!(state.remux.rows, rows);
+        assert!(log_of(&core, REMUX).await.1.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1229,6 +1230,8 @@ mod tests {
                 .len(),
             2
         );
+        assert!(log_of(&core, REMUX).await.1.is_empty());
+        assert!(log_of(&core, EXTRACT).await.1.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1367,9 +1370,33 @@ mod tests {
             log_of(&core, REMUX).await,
             (
                 1,
-                vec!["ERROR: Input inspection failed; job was not started.".to_string()]
+                vec![
+                    "ERROR: Scan failed: cannot inspect /anime".to_string(),
+                    "ERROR: Input inspection failed; job was not started.".into(),
+                ]
             )
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_a_cancelled_scan_names_a_runs_forced_scan_as_the_other_scan() {
+        let launcher = FakeLauncher::default();
+        let (core, _publisher, _inspector) = run_core(&launcher).await;
+        // The fake answers `/superseded` as a newer inspection's cancel: the Run's forced scan,
+        // which starts while it still inspects.
+        let scanning = pending(&core, scan(EXTRACT, "/superseded", false));
+        tokio::time::sleep(INSPECTION / 4).await;
+        assert_eq!(core.dispatch(run(REMUX)).await, Ok(true));
+        assert_eq!(scanning.await.unwrap(), Ok(false));
+        assert_eq!(
+            log_of(&core, EXTRACT).await,
+            (
+                0,
+                vec!["ERROR: Scan cancelled because another scan started.".to_string()]
+            )
+        );
+        // Remux's log is empty because its Run cleared it.
+        assert_eq!(log_of(&core, REMUX).await, (1, Vec::<String>::new()));
     }
 
     #[tokio::test(start_paused = true)]
