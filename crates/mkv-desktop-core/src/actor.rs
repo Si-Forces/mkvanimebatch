@@ -11,6 +11,7 @@
 
 use crate::control::{
     mode_name, EngineLauncher, InspectCacheState, Launcher, ScanState, INSPECTION_CANCELLED,
+    INSPECTION_SUPERSEDED,
 };
 use crate::coordinator::{JobCoordinator, Phase};
 use crate::draft::{DraftChanges, SettingsDraft, StepField};
@@ -25,11 +26,11 @@ use crate::presentation::{
     list_crumbs, list_title, progress_segments, Chips, Controls, EmptyList, Filters, Hold,
     LibraryEntry, Progress,
 };
-use crate::queue::{Direction, Queue, Row};
+use crate::queue::{Direction, Queue, Row, MANIFEST_VERSION};
 use crate::snapshot::{BatchStatus, JobSnapshot};
 use crate::telemetry::{EngineSampler, Sampler, TelemetryData, TelemetryView};
 use mkv_core::log_line::{LogKind, LogLine};
-use mkv_core::manifest::{InspectionManifest, MANIFEST_VERSION};
+use mkv_core::manifest::InspectionManifest;
 use mkv_core::pipeline::{JobEvent, PipelineMode};
 use mkv_core::preset::{get_preset_profiles, PresetProfile};
 use mkv_core::request::{EffectiveSettings, TrackAssignment};
@@ -1219,7 +1220,6 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
     fn inspected(&mut self, id: u64, result: Result<InspectionManifest, String>) {
         // One manifest, shared by every queue that accepts it.
         let result = result.map(Arc::new);
-        let preempted = self.in_flight.has_newer(id);
         let mut failure_line = None;
         let mut answers = Vec::new();
         for waiter in self.in_flight.settle(id) {
@@ -1266,8 +1266,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             } else {
                 state.queue.fail();
                 state.scan = ScanView::Failed;
-                let line =
-                    failure_line.get_or_insert_with(|| scan_failure_line(&result, preempted));
+                let line = failure_line.get_or_insert_with(|| scan_failure_line(&result));
                 self.log(waiter.mode, std::slice::from_ref(line));
             }
             self.touch(waiter.mode);
@@ -1441,13 +1440,12 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
 }
 
 /// The Run Log error line for a failed Directory Inspection.
-fn scan_failure_line(result: &Result<Arc<InspectionManifest>, String>, preempted: bool) -> LogLine {
+fn scan_failure_line(result: &Result<Arc<InspectionManifest>, String>) -> LogLine {
     match result {
-        Err(error) if error == INSPECTION_CANCELLED => error_line(if preempted {
-            "Scan cancelled because another scan started."
-        } else {
-            "Scan cancelled."
-        }),
+        Err(error) if error == INSPECTION_SUPERSEDED => {
+            error_line("Scan cancelled because another scan started.")
+        }
+        Err(error) if error == INSPECTION_CANCELLED => error_line("Scan cancelled."),
         Err(error) => error_line(format_args!("Scan failed: {error}")),
         Ok(manifest) => {
             // `Queue::accept` refuses a manifest for its version only.

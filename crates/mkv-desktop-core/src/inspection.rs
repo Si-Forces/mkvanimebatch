@@ -79,23 +79,30 @@ impl Inspector for EngineInspector {
         // a Stop cancels and waits on.
         let inspection = scan.schedule(id);
         async move {
-            // A closing app refuses before it touches the path. Canonicalizing runs before
-            // `begin` takes the start lock, whose guard cannot be held across this await.
-            scan.ensure_accepting_starts()?;
-            let (dir, identity) = canonicalize_directory(identity).await?;
-            let cancel_token = inspection.begin(&dir)?;
-            let cache = if no_cache {
-                None
-            } else {
-                Some(cache.shared().await?)
-            };
-            let mut manifest =
-                mkv_core::manifest::generate_inspection_manifest(&dir, cache, Some(&cancel_token))
-                    .await?;
-            manifest
-                .extra
-                .insert("canonical_dir".to_string(), identity.into());
-            Ok(manifest)
+            let result = async {
+                // A closing app refuses before it touches the path. Canonicalizing runs before
+                // `begin` takes the start lock, whose guard cannot be held across this await.
+                scan.ensure_accepting_starts()?;
+                let (dir, identity) = canonicalize_directory(identity).await?;
+                let cancel_token = inspection.begin(&dir)?;
+                let cache = if no_cache {
+                    None
+                } else {
+                    Some(cache.shared().await?)
+                };
+                let mut manifest = mkv_core::manifest::generate_inspection_manifest(
+                    &dir,
+                    cache,
+                    Some(&cancel_token),
+                )
+                .await?;
+                manifest
+                    .extra
+                    .insert("canonical_dir".to_string(), identity.into());
+                Ok(manifest)
+            }
+            .await;
+            result.map_err(|error| inspection.explain(error))
         }
     }
 
@@ -147,13 +154,6 @@ impl<W> InFlight<W> {
         Some(id)
     }
 
-    /// Whether an inspection numbered after `id` was scheduled, even one already settled or one
-    /// that failed before it began, so this only picks the Run Log wording for a cancelled scan;
-    /// `ScanState` decides what cancels.
-    pub(crate) fn has_newer(&self, id: u64) -> bool {
-        id < self.next_id.saturating_sub(1)
-    }
-
     /// Ends inspection `id` and returns its waiters. Its key stays with a newer inspection.
     pub fn settle(&mut self, id: u64) -> Vec<W> {
         let Some((key, waiters)) = self.waiting.remove(&id) else {
@@ -169,6 +169,7 @@ impl<W> InFlight<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::INSPECTION_SUPERSEDED;
 
     fn key(path: &str) -> InspectionKey {
         (path.to_string(), false)
@@ -224,20 +225,6 @@ mod tests {
             None
         );
         assert_eq!(in_flight.settle(bypass), ["bypass", "bypass2"]);
-    }
-
-    #[test]
-    fn test_has_newer_reports_whether_a_later_inspection_started() {
-        let mut in_flight = InFlight::default();
-        let first = in_flight.join(key("/a"), false, "a").unwrap();
-        assert!(!in_flight.has_newer(first));
-        let second = in_flight.join(key("/b"), false, "b").unwrap();
-        assert!(in_flight.has_newer(first));
-        assert!(!in_flight.has_newer(second));
-        // Settling does not clear the ordering.
-        in_flight.settle(second);
-        assert!(in_flight.has_newer(first));
-        assert!(!in_flight.has_newer(second));
     }
 
     #[test]
@@ -305,6 +292,17 @@ mod tests {
         );
         // The registration ended with the inspection.
         assert!(!inspector.scan.is_active());
+    }
+
+    #[test]
+    fn test_an_inspection_a_newer_one_refuses_answers_that_it_was_superseded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inspector = engine();
+        let newer = inspector.scan.schedule(2);
+        newer.begin(tmp.path()).unwrap();
+
+        let older = block_on(inspector.inspect(1, tmp.path().to_string_lossy().into_owned(), true));
+        assert_eq!(older.unwrap_err(), INSPECTION_SUPERSEDED);
     }
 
     #[test]

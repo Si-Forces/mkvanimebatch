@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// The only Inspection Manifest version the queue accepts.
-const MANIFEST_VERSION: u64 = 2;
+pub(crate) const MANIFEST_VERSION: u64 = 2;
 
 /// True when both Directory Identities name the same directory: byte-for-byte equal and not
 /// empty. A missing identity is never the same, even as another missing one.

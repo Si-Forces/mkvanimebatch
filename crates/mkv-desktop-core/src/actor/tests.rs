@@ -1092,6 +1092,9 @@ impl Inspector for FakeInspector {
             if identity == "/cancelled" {
                 return Err(INSPECTION_CANCELLED.into());
             }
+            if identity == "/superseded" {
+                return Err(INSPECTION_SUPERSEDED.into());
+            }
             let manifest = manifests.lock().unwrap().get(&identity).cloned();
             manifest.ok_or_else(|| format!("cannot inspect {identity}"))
         }
@@ -1584,10 +1587,11 @@ async fn test_a_failed_scan_logs_before_publishing_failed_state_and_for_shared_w
     );
 }
 
+#[cfg(debug_assertions)]
 #[test]
 #[should_panic]
 fn test_a_failure_line_refuses_a_manifest_of_the_current_version() {
-    scan_failure_line(&Ok(Arc::new(manifest_of(&["ep1"]))), false);
+    scan_failure_line(&Ok(Arc::new(manifest_of(&["ep1"]))));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1605,7 +1609,8 @@ async fn test_a_cancelled_scan_with_no_newer_scan_logs_scan_cancelled() {
 #[tokio::test(start_paused = true)]
 async fn test_a_scan_cancelled_by_the_other_modes_newer_scan_names_the_cause() {
     let (core, _publisher, _inspector) = scanning_core();
-    let (remux, extract) = tokio::join!(core.dispatch(scan(REMUX, "/cancelled", false)), async {
+    // The fake answers `/superseded` as a newer inspection's cancel.
+    let (remux, extract) = tokio::join!(core.dispatch(scan(REMUX, "/superseded", false)), async {
         tokio::time::sleep(INSPECTION / 2).await;
         core.dispatch(scan(EXTRACT, "/anime", false)).await
     },);

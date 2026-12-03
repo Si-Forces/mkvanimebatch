@@ -1382,9 +1382,9 @@ mod tests {
     async fn test_a_cancelled_scan_names_a_runs_forced_scan_as_the_other_scan() {
         let launcher = FakeLauncher::default();
         let (core, _publisher, _inspector) = run_core(&launcher).await;
-        let scanning = pending(&core, scan(EXTRACT, "/cancelled", false));
-        // The fake cancels `/cancelled` itself; the Run's forced scan starts while it still
-        // inspects, so it is the newer scan the line names.
+        // The fake answers `/superseded` as a newer inspection's cancel: the Run's forced scan,
+        // which starts while it still inspects.
+        let scanning = pending(&core, scan(EXTRACT, "/superseded", false));
         tokio::time::sleep(INSPECTION / 4).await;
         assert_eq!(core.dispatch(run(REMUX)).await, Ok(true));
         assert_eq!(scanning.await.unwrap(), Ok(false));
