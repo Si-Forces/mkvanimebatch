@@ -17,7 +17,8 @@ use crate::scan::{
 
 pub const MANIFEST_VERSION: u64 = 2;
 
-const CANCELLED_ERROR: &str = "Inspection cancelled";
+/// The error a cancelled Directory Inspection answers; callers may match it.
+pub const CANCELLED_ERROR: &str = "Inspection cancelled";
 
 /// Buckets a `pixel_dimensions` string (e.g. "1920x1080") into a resolution label.
 fn parse_resolution(pixel_dimensions: &str) -> Option<&'static str> {
