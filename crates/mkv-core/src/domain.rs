@@ -471,17 +471,19 @@ static COMPACT_DASH_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
 // Numbers that are never the episode: codec numbers after a space or hyphen ("H.264" normalizes
 // to "H 264", "MPEG-4", "E-AC-3"), bit depths ("10-bit"), frame rates ("24fps", "23.976fps"),
 // sample rates ("48 kHz", "44.1kHz", "48.0 kHz"), bitrates ("192 kbps", "1.5 Mbps", "12.5 Mbps",
-// "[HEVC 12.5Mbps]"), resolutions ("720 x 480") and a season or volume counter ("第 2 期"). The
-// bare-number fallback searches text with these blanked out; the compact dash and a qualifier's
-// glued number reject a candidate that starts inside one and drop a fractional tail when a token
-// starts right after "." ("Show-01.23.976fps" -> "01"). A fraction counts only as a standard
-// rate, a one-nonzero-digit bitrate, a bitrate with a spaced unit, or a bracketed/parenthesized
-// bitrate (`is_tech_token_in_context` detects the bitrate branch by its `bps` suffix), so in
-// "01.24fps", "01.48kHz" or "Show.12.5Mbps" the episode stays. Keep its single-digit codec words (AC, EAC, MPEG, MP) in sync with the lone-digit season
+// "[HEVC 12.5Mbps]"), resolutions ("720 x 480"), aspect ratios ("16:9", "2.39:1") and a season
+// or volume counter ("第 2 期"). The bare-number fallback searches text with these blanked out;
+// a spaced or compact dash ("- 01", "Show-01") and a qualifier's glued number reject a
+// candidate that starts inside one and drop a fractional tail when a token starts right after
+// "." ("Show-01.23.976fps" -> "01"). A fraction counts only as a standard rate, a
+// one-nonzero-digit bitrate, a bitrate with a spaced unit, a bracketed/parenthesized bitrate
+// (`is_tech_token_in_context` detects the bitrate branch by its `bps` suffix) or an aspect ratio,
+// so in "01.24fps", "01.48kHz" or "Show.12.5Mbps" the episode stays. Keep its single-digit codec
+// words (AC, EAC, MPEG, MP) in sync with the lone-digit season
 // lookbehinds in SEASON_PATTERNS, and its counters in sync with the 第 marker in EP_NUM_MARKER_RE.
 static TECH_NUM_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(?:h[\s-]+26[45]|mpeg[\s-]+[24]|e?ac[\s-]+3|mp[\s-]+[34]|(?:8|10|12|16|24|32)[\s-]?bits?|(?:23\.976|29\.970?|47\.952|59\.940?|119\.88|\d{1,3})\s*fps|(?:22\.05|44\.1|88\.2|176\.4|\d{1,3}(?:\.0)?)\s*k?hz|\d{1,5}(?:\.\d{1,2})?\s*[km]bps|\d{3,4}\s*[x×]\s*\d{3,4})\b|第\s*\d{1,4}\s*[期季部巻卷]",
+        r"(?i)\b(?:h[\s-]+26[45]|mpeg[\s-]+[24]|e?ac[\s-]+3|mp[\s-]+[34]|(?:8|10|12|16|24|32)[\s-]?bits?|(?:23\.976|29\.970?|47\.952|59\.940?|119\.88|\d{1,3})\s*fps|(?:22\.05|44\.1|88\.2|176\.4|\d{1,3}(?:\.0)?)\s*k?hz|\d{1,5}(?:\.\d{1,2})?\s*[km]bps|\d{3,4}\s*[x×]\s*\d{3,4}|\d{1,2}(?:\.\d{1,2})?:\d{1,2})\b|第\s*\d{1,4}\s*[期季部巻卷]",
     )
     .unwrap()
 });
@@ -518,15 +520,6 @@ fn format_ep(val: &str) -> String {
         let int_val: u32 = val.parse().unwrap_or(0);
         format!("{:02}", int_val)
     }
-}
-
-fn first_captured_group<'a>(caps: &'a fancy_regex::Captures<'a, str>) -> Option<&'a str> {
-    for i in 1..caps.len() {
-        if let Some(m) = caps.get(i) {
-            return Some(m.as_str());
-        }
-    }
-    None
 }
 
 /// Whether byte span `start..end` lies inside a matched `[...]` or `(...)` pair in `text`.
@@ -615,11 +608,22 @@ fn strip_tech_overlap<'a>(
 }
 
 /// The first episode marker in `text` at or after byte `from`, else the first compact dash number
-/// there outside a technical token, formatted as an episode number. The text before `from` still
-/// counts as left context, so the `-` in "OVA-5.1" is a compact dash, not a spaced one.
+/// there, formatted as an episode number; a spaced or compact dash number must lie outside a
+/// technical token. The text before `from` still counts as left context, so the `-` in "OVA-5.1" is a compact dash, not a spaced one.
 fn marker_ep(text: &str, from: usize) -> Option<String> {
-    if let Ok(Some(caps)) = EP_NUM_MARKER_RE.captures_from_pos(text, from) {
-        return first_captured_group(&caps).map(format_ep);
+    let mut pos = from;
+    while let Ok(Some(caps)) = EP_NUM_MARKER_RE.captures_from_pos(text, pos) {
+        let num = (1..caps.len()).find_map(|i| caps.get(i))?;
+        // Only the spaced dash (group 1) is checked against technical tokens ("Show-01 - 10-bit"):
+        // a bracket or `EP` marker names its number outright, and TECH_NUM_RE lacks the 第
+        // marker's title exception ("第07 季節のはじまり").
+        if caps.get(1).is_none() {
+            return Some(format_ep(num.as_str()));
+        }
+        if let Some(ep) = strip_tech_overlap(text, 0, num) {
+            return Some(format_ep(ep));
+        }
+        pos = caps.get(0)?.end();
     }
     let mut pos = from;
     while let Ok(Some(caps)) = COMPACT_DASH_RE.captures_from_pos(text, pos) {

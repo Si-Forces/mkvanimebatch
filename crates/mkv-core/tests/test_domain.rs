@@ -383,6 +383,17 @@ fn test_parse_episode_fallback_skips_audio_and_codec_tags() {
         ("Show 07 [HEVC-12.5Mbps]", ("", "E", "07")),
         ("Show [OVA Disc 2 12.5Mbps]", ("", "OVA", "02")),
         ("Show 07 [DVD 720 x 480]", ("", "E", "07")),
+        ("Show 01 [DVD 16:9]", ("", "E", "01")),
+        ("Show 01 [BD 2.39:1]", ("", "E", "01")),
+        // A spaced dash before a technical token is not a marker either
+        ("Show-01 - 10-bit", ("", "E", "01")),
+        ("Show - 01.10-bit", ("", "E", "01")),
+        ("Show - 07 - Special - 10-bit", ("", "E", "07")),
+        ("Show - 01.10", ("", "E", "01.10")),
+        ("Show - 23.976fps - 01", ("", "E", "01")),
+        ("Show - 10", ("", "E", "10")),
+        // An explicit EP marker keeps its number
+        ("Show EP 10-bit", ("", "E", "10")),
         // A technical token after "." does not become a fractional episode, while genuine
         // fractions stay intact
         ("Show-01.23.976fps", ("", "E", "01")),
