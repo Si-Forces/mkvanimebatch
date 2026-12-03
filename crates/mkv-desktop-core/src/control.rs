@@ -49,13 +49,15 @@ impl Default for ScanState {
     }
 }
 
-/// What `begin` answers an inspection a Stop or a Close cancelled or a newer one overtook, and what
-/// a stopped start's forced scan settles with: what a cancelled inspection answers too.
-pub(crate) const INSPECTION_CANCELLED: &str = mkv_core::manifest::CANCELLED_ERROR;
+/// What `Inspection::begin` answers an inspection a Stop or a Close cancelled or a newer one
+/// overtook, and what a stopped start's forced scan settles with: what a cancelled inspection
+/// answers too.
+pub const INSPECTION_CANCELLED: &str = mkv_core::manifest::CANCELLED_ERROR;
 
-/// What `Inspection::explain` makes of a cancel once a newer inspection has registered: that one
-/// cancelled it, or refused it if it registered late.
-pub(crate) const INSPECTION_SUPERSEDED: &str = "Inspection cancelled by a newer inspection";
+/// What a cancelled inspection answers instead of `INSPECTION_CANCELLED` when a newer inspection
+/// caused the cancel: that one cancelled it as it registered, or refused it because it registered
+/// late.
+pub const INSPECTION_SUPERSEDED: &str = "Inspection cancelled by a newer inspection";
 
 impl ScanState {
     pub fn is_active(&self) -> bool {

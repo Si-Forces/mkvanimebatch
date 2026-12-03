@@ -30,7 +30,10 @@ pub trait Inspector: Send + Sync + 'static {
     /// actor started them. The call itself runs on the actor and schedules the inspection, so a
     /// Stop can name it from then on; the future it returns borrows nothing and runs off the actor.
     /// The actor makes the call inline, so it must return at once and must not panic: everything
-    /// else belongs in the future.
+    /// else belongs in the future. An inspection cancelled once it started answers exactly
+    /// `INSPECTION_SUPERSEDED` when a newer inspection cancelled or refused it, else exactly
+    /// `INSPECTION_CANCELLED` (both in `mkv_desktop_core::control`): the Run Log names the cancel
+    /// from those two and logs any other error as a failed scan.
     fn inspect(
         &self,
         id: u64,
