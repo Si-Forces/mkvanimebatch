@@ -259,10 +259,13 @@ fn test_parse_episode_rejects_false_audio_ordinal_hyphen_and_cjk_markers() {
         // ...but a strict marker anywhere outranks it, even a duplicate-file suffix
         ("Show-07 (1)", ("", "E", "01")),
         ("Show-12ENDv2", ("", "E", "12")),
-        // A two-digit revision suffix keeps the marker
+        // A multi-digit revision suffix keeps the marker
         ("Show - 05v10", ("", "E", "05")),
+        ("Show - 05v100", ("", "E", "05")),
         ("Show-05v10", ("", "E", "05")),
         ("Show 05v10", ("", "E", "05")),
+        ("Show 05v100", ("", "E", "05")),
+        ("Show OVA 01v100", ("", "OVA", "01")),
         ("[Group] Show- 1089 [1080p]", ("", "E", "1089")),
         ("Show SP-03 - The OVA Club", ("", "SP", "03")),
         ("Show SP- 03 - The OVA Club", ("", "SP", "03")),
@@ -455,6 +458,7 @@ fn test_parse_episode_without_number_returns_none() {
         "Show [MP.4]",
         // A revision suffix must end the marker
         "Show - 05v10extra",
+        "Show - 05v100extra",
     ] {
         assert_eq!(parse_episode(input), None, "Expected None for: {input}");
     }

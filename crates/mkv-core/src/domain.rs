@@ -423,19 +423,23 @@ static SPECIAL_PATTERN: LazyLock<FancyRegex> =
 
 static SXXEXX_PATTERN: LazyLock<FancyRegex> = LazyLock::new(|| {
     FancyRegex::new(
-        r"[Ss](\d{1,2})[Ee](\d{1,4}(?:\.\d{1,2}(?![0-9pib]))?)(?:-[Ee]?\d{1,4})?(?:[vV]\d)?",
+        r"[Ss](\d{1,2})[Ee](\d{1,4}(?:\.\d{1,2}(?![0-9pib]))?)(?:-[Ee]?\d{1,4})?(?:[vV]\d+)?",
     )
     .unwrap()
 });
 
 static SXXPXX_PATTERN: LazyLock<FancyRegex> = LazyLock::new(|| {
     FancyRegex::new(
-        r"[Ss](\d{1,2})[Pp](\d{1,4}(?:\.\d{1,2}(?![0-9pib]))?)(?:-[Pp]?\d{1,4})?(?:[vV]\d)?",
+        r"[Ss](\d{1,2})[Pp](\d{1,4}(?:\.\d{1,2}(?![0-9pib]))?)(?:-[Pp]?\d{1,4})?(?:[vV]\d+)?",
     )
     .unwrap()
 });
 
 const YEAR_GUARD: &str = r"(?!(?:19|20)\d{2}(?!\d))";
+
+// A revision suffix ("v2", "v10"), consumed whole before a marker's trailing boundary check.
+// SXXEXX_PATTERN and SXXPXX_PATTERN spell it out, since they are not built with `format!`.
+const REVISION_SUFFIX: &str = r"(?:[vV]\d+)?";
 
 // Audio-channel layouts (1.0, 2.0, 2.1, 4.0, 4.1, 5.0, 5.1, 6.0, 6.1, 7.0, 7.1) that appear in
 // standalone brackets ("[5.1]") or codec tags ("[AAC 2.0]", "[FLAC 5.1]").
@@ -447,14 +451,14 @@ const AUDIO_CHANNEL_GUARD: &str = r"(?!(?:1\.0|[24567]\.[01])(?![0-9]))";
 // because this marker is searched first; change the counters together.
 static EP_NUM_MARKER_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
     let pattern = format!(
-        r"(?i)(?<!\w)[-\u2013]\s*{YEAR_GUARD}(\d{{1,4}}(?:\.\d{{1,2}})?)(?:-\d{{1,4}})?(?:\s*(?:end|fin|final))?(?:[vV]\d{{1,2}})?(?![0-9a-zA-Z])|[\[(]{AUDIO_CHANNEL_GUARD}(\d{{1,3}}(?:\.\d{{1,2}})?)[\])](?:[vV]\d{{1,2}})?|\b[Ee][Pp](?:isode)?\.?\s*(\d{{1,4}}(?:\.\d{{1,2}}(?![0-9pib]))?)(?:[vV]\d{{1,2}})?\b|第\s*((?>\d{{1,4}}(?:\.\d{{1,2}}(?!\d))?))(?![0-9]|[期季部巻卷]|\s+[期季部巻卷](?:[第の]|(?![\p{{Han}}\p{{Hiragana}}\p{{Katakana}}])))"
+        r"(?i)(?<!\w)[-\u2013]\s*{YEAR_GUARD}(\d{{1,4}}(?:\.\d{{1,2}})?)(?:-\d{{1,4}})?(?:\s*(?:end|fin|final))?{REVISION_SUFFIX}(?![0-9a-zA-Z])|[\[(]{AUDIO_CHANNEL_GUARD}(\d{{1,3}}(?:\.\d{{1,2}})?)[\])]{REVISION_SUFFIX}|\b[Ee][Pp](?:isode)?\.?\s*(\d{{1,4}}(?:\.\d{{1,2}}(?![0-9pib]))?){REVISION_SUFFIX}\b|第\s*((?>\d{{1,4}}(?:\.\d{{1,2}}(?!\d))?))(?![0-9]|[期季部巻卷]|\s+[期季部巻卷](?:[第の]|(?![\p{{Han}}\p{{Hiragana}}\p{{Katakana}}])))"
     );
     FancyRegex::new(&pattern).unwrap()
 });
 
 static EP_NUM_FALLBACK_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
     let pattern = format!(
-        r"(?i)(?:^|[\s\])]){AUDIO_CHANNEL_GUARD}(\d{{1,3}}(?:\.\d{{1,2}})?)(?:\s*(?:end|fin|final))?(?:[vV]\d{{1,2}})?(?!\w)"
+        r"(?i)(?:^|[\s\])]){AUDIO_CHANNEL_GUARD}(\d{{1,3}}(?:\.\d{{1,2}})?)(?:\s*(?:end|fin|final))?{REVISION_SUFFIX}(?!\w)"
     );
     FancyRegex::new(&pattern).unwrap()
 });
@@ -463,7 +467,7 @@ static EP_NUM_FALLBACK_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
 // EP_NUM_MARKER_RE marker, so a title hyphen ("X-2") loses to a spaced dash ("X-2 - 05").
 static COMPACT_DASH_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
     let pattern = format!(
-        r"(?i)(?<=\w)[-\u2013]\s*{YEAR_GUARD}{AUDIO_CHANNEL_GUARD}(\d{{1,4}}(?:\.\d{{1,2}})?)(?:\s*(?:end|fin|final))?(?:[vV]\d{{1,2}})?(?![0-9a-zA-Z])"
+        r"(?i)(?<=\w)[-\u2013]\s*{YEAR_GUARD}{AUDIO_CHANNEL_GUARD}(\d{{1,4}}(?:\.\d{{1,2}})?)(?:\s*(?:end|fin|final))?{REVISION_SUFFIX}(?![0-9a-zA-Z])"
     );
     FancyRegex::new(&pattern).unwrap()
 });
@@ -508,7 +512,7 @@ static SEASON_PATTERNS: LazyLock<Vec<FancyRegex>> = LazyLock::new(|| {
 
 static TYPED_EP_GLUED: LazyLock<FancyRegex> = LazyLock::new(|| {
     let pattern = format!(
-        r"(?i)^\s*{YEAR_GUARD}{AUDIO_CHANNEL_GUARD}(\d{{1,4}}(?:\.\d{{1,2}})?)(?:[vV]\d{{1,2}})?(?![0-9a-zA-Z])"
+        r"(?i)^\s*{YEAR_GUARD}{AUDIO_CHANNEL_GUARD}(\d{{1,4}}(?:\.\d{{1,2}})?){REVISION_SUFFIX}(?![0-9a-zA-Z])"
     );
     FancyRegex::new(&pattern).unwrap()
 });
