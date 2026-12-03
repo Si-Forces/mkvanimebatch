@@ -1,6 +1,6 @@
 # 0004. Resolution Precedence and Naming Conventions
 
-> **Status**: Accepted (amended by ADR-0008; amended 2026-09-24, 2026-09-28, 2026-10-09, 2026-11-05)
+> **Status**: Accepted (amended by ADR-0008; amended 2026-09-24, 2026-09-28, 2026-10-09, 2026-11-05, 2026-12-02)
 > **Date**: 2026-03-15
 > **Context**: Media Engine Context
 
@@ -99,3 +99,7 @@ The Log Channel warning for several chapter files of one episode now names the s
 - **Only the Release Directory's own files count.** The unnumbered files of every search directory, from the input root down, used to count as the release's, so a root `chapters.xml` next to `Show - 01.mkv` went to `Specials/Show - SP1.mkv`, and a legitimate unnumbered file in `Specials/` was never claimed because the root one made it ambiguous. Now only the unnumbered files in the video's own directory count, both for "the only such file" and for the claim. An unnumbered file in an ancestor directory is never claimed, and one in `--assets-dir` never was.
 
 An unnumbered file names no episode, so the only evidence tying it to a video is that it sits in that video's folder with nothing else it could belong to; a file higher up belongs to the videos beside it. Numbered chapter matching is unchanged: nearest directory, exact season before open, index order, then the `--assets-dir` fallback. A subset run whose unselected videos make the claim ambiguous, or a release whose only unnumbered chapter file is in a parent folder, can therefore get no chapters where it used to get that file.
+
+## Amendment — 2026-12-02 (audio-layout numbers are not fractional episodes)
+
+**Section 2 — a fraction can now decide whether a number is an episode.** The 2026-09-28 amendment says only the integer half of a numeric fraction may be validated. `parse_episode` now rejects a bracketed, bare or qualifier number whose whole value is an audio-channel layout (`1.0`, or `2`/`4`/`5`/`6`/`7` with `.0` or `.1`), because release names carry these in audio tags (`[5.1]`, `[AAC 2.0]`, `[FLAC 5.1]`) far more often than as episode numbers (#210). So `Show [4.1]` and `Show 5.1` have no episode and `Show OVA 2.1` is OVA 00. A spaced dash marker still keeps such a fraction (`Show - 5.1` is 05.1), but a compact dash glued to the word before it does not (`Show-5.1` has no episode). A leading zero keeps it in every form (`Show [04.1]` is 04.1, `Show-05.1` is 05.1). A spaced or compact dash or a qualifier's glued number also drops a fractional tail that starts a technical token (`Show - 01.10-bit` is 01, while `Show - 01.10` is 01.10). Every other fraction still passes through unvalidated.

@@ -127,25 +127,31 @@ fn assert_parses(cases: &[(&str, (&str, &str, &str))]) {
 #[test]
 fn test_parse_episode_marker_before_qualifier_is_an_episode() {
     assert_parses(&[
-        // A qualifier with no marker after it is a word in the episode title
+        // A qualifier with no marker or glued number after it is a word in the episode title
         (
             "[SubsPlease] Show - 07 - Special Service [1080p]",
             ("", "E", "07"),
         ),
         ("Show - 07 - The OVA Club", ("", "E", "07")),
-        ("Show - 07 - Special 2 Part", ("", "E", "07")),
         ("Show - 01 [OVA]", ("", "E", "01")),
+        // Technical tokens, ordinals, and years after a title qualifier are not its episode number
+        ("Show - 07 - Special 1080p", ("", "E", "07")),
+        ("Show - 07 - Special 2nd", ("", "E", "07")),
+        ("Show - 07 - OVA 2024", ("", "E", "07")),
+        ("Show - 07 - Special 5.1", ("", "E", "07")),
         // A qualifier before any marker, or with none, still types the episode
         ("Show OVA - 03", ("", "OVA", "03")),
         ("Show - OVA", ("", "OVA", "00")),
         ("Mob Psycho 100 OVA - 01", ("", "OVA", "01")),
-        // OVA still beats Special, but only a qualifier with a marker after it, or with no marker
-        // at all, counts
+        ("Show OVA 2024", ("", "OVA", "00")),
+        ("Show OVA 2024 - 01", ("", "OVA", "01")),
+        // OVA still beats Special, but only a qualifier with its own number or marker, or with no
+        // marker at all, counts
         ("Show Special OVA - 03", ("", "OVA", "03")),
         ("Show SP - 03 - OVA Club", ("", "SP", "03")),
         // The bare-number fallback is not a marker
         ("Show 07 Special Service", ("", "SP", "00")),
-        // Not only a dash marker: any marker before the qualifier makes an episode
+        // Not only a dash marker: any marker before a bare qualifier makes an episode
         ("Show [03] OVA", ("", "E", "03")),
         ("Show EP03 OVA", ("", "E", "03")),
         ("Show 第03話 OVA", ("", "E", "03")),
@@ -153,15 +159,17 @@ fn test_parse_episode_marker_before_qualifier_is_an_episode() {
         ("Show Ep 5 Title - 01", ("", "E", "05")),
         ("Show OVA 2 Part - 01", ("", "OVA", "02")),
         ("Show Sp 2 Title - 01", ("", "SP", "02")),
-        // Even with a number after it, a qualifier after the last marker is title text
-        ("Show - 07 - OVA 01", ("", "E", "07")),
+        // A qualifier followed immediately by its own episode number counts even after an earlier
+        // marker
+        ("Show - 07 - OVA 01", ("", "OVA", "01")),
+        ("Show - 07 - Special 2 Part", ("", "SP", "02")),
     ]);
 }
 
 #[test]
-fn test_parse_episode_qualifier_followed_by_a_marker_counts() {
-    // A title number read as a marker comes first, but the qualifier still has its own marker
+fn test_parse_episode_qualifier_followed_by_a_marker_or_number_counts() {
     assert_parses(&[
+        // Marker after the qualifier
         ("Show - 2nd Season OVA - 01", ("", "OVA", "01")),
         ("Gundam - 08th MS Team OVA - 01", ("", "OVA", "01")),
         ("Show (2) OVA - 01", ("", "OVA", "01")),
@@ -169,9 +177,101 @@ fn test_parse_episode_qualifier_followed_by_a_marker_counts() {
         ("[5.1] Show OVA - 01", ("", "OVA", "01")),
         // A marker that starts right where the qualifier ends follows it
         ("Show OVA-01", ("", "OVA", "01")),
+        ("Show (2) OVA-01", ("", "OVA", "01")),
         ("Show OVA[03]", ("", "OVA", "03")),
         ("Show Special-01", ("", "SP", "01")),
         ("Show SP[03]", ("", "SP", "03")),
+        // Bare glued number after the qualifier, preceded by false or title markers (#210)
+        ("Final Fantasy X-2 OVA 01", ("", "OVA", "01")),
+        ("Show 第2期 OVA 01", ("", "OVA", "01")),
+        ("Gundam - 08th MS Team OVA 01", ("", "OVA", "01")),
+        ("Show - 2nd Season OVA 01", ("", "OVA", "01")),
+        ("Show - 2 OVA 01", ("", "OVA", "01")),
+        ("Show (2) OVA 01", ("", "OVA", "01")),
+        ("Show [2] OVA 01", ("", "OVA", "01")),
+        ("[5.1] Show OVA 01", ("", "OVA", "01")),
+        // Same shapes with Special, Specials, SP, OAD and ONA
+        ("Final Fantasy X-2 Special 01", ("", "SP", "01")),
+        ("Show 第2期 Specials 01", ("", "SP", "01")),
+        ("Gundam - 08th MS Team SP 01", ("", "SP", "01")),
+        ("Show - 2nd Season OAD 01", ("", "OVA", "01")),
+        ("Show - 2 ONA 01", ("", "OVA", "01")),
+        ("Show (2) SP 01", ("", "SP", "01")),
+        ("Show [2] Special 01", ("", "SP", "01")),
+        ("[5.1] Show OAD 01", ("", "OVA", "01")),
+    ]);
+}
+
+#[test]
+fn test_parse_episode_rejects_false_audio_ordinal_hyphen_and_cjk_markers() {
+    assert_parses(&[
+        // Audio-channel layouts in standalone brackets are not episode markers
+        ("[1.0] Show - 01", ("", "E", "01")),
+        ("[5.1] Show - 01", ("", "E", "01")),
+        ("(2.0) Show - 01", ("", "E", "01")),
+        ("[7.1] Show - 01", ("", "E", "01")),
+        // Non-channel decimals in brackets and explicit dash decimals still parse
+        ("Show [12.5]", ("", "E", "12.5")),
+        ("Show - 5.1", ("", "E", "05.1")),
+        ("Show [04.1]", ("", "E", "04.1")),
+        // An audio-layout number outside a dash marker is not an episode, even after a qualifier
+        ("Show OVA 2.1", ("", "OVA", "00")),
+        // Ordinals and units after a dash are not episode markers
+        ("Show - 2nd Season - 05", ("", "E", "05")),
+        ("Show - 1st Season - 03", ("", "E", "03")),
+        ("Show - 3rd Season - 03", ("", "E", "03")),
+        ("Gundam - 08th MS Team - 05", ("", "E", "05")),
+        ("Show - 60fps - 03", ("", "E", "03")),
+        ("Show.01.10bit.mkv", ("", "E", "01")),
+        // A hyphenated title token loses to a spaced dash, and non-episode CJK counters are not
+        // episode markers
+        ("Final Fantasy X-2 - 05", ("", "E", "05")),
+        ("Show 第2期 - 05", ("", "E", "05")),
+        ("Show 第1巻 - 03", ("", "E", "03")),
+        ("Show 第2季 - 05", ("", "E", "05")),
+        ("Show 第 2 期 - 05", ("", "E", "05")),
+        ("Show 05 第 2 期", ("", "E", "05")),
+        ("Show 05 推しの子第 2 期", ("", "E", "05")),
+        ("Show 05 第 2 期の物語", ("", "E", "05")),
+        ("Show 第 2 季第 5 話", ("", "E", "05")),
+        ("Show 第 3 部 05", ("", "E", "05")),
+        // A title word that starts with a counter character is not a counter
+        ("Show 第07 季節のはじまり", ("", "E", "07")),
+        ("Show 第07 期待と不安", ("", "E", "07")),
+        ("Show 第07 巻き戻し", ("", "E", "07")),
+        ("Show 第 3 巻 05", ("", "E", "05")),
+        ("Show 第12巻 - 03", ("", "E", "03")),
+        ("Show 第07 部活を始めよう", ("", "E", "07")),
+        // Other CJK episode counters, and none, still mark the episode
+        ("[Group] Show 第01话 [1080P]", ("", "E", "01")),
+        ("Show 第01集", ("", "E", "01")),
+        ("Show 第12回", ("", "E", "12")),
+        ("Show 第01", ("", "E", "01")),
+        // A dash glued to the word before it is a marker below the others, so it still beats a
+        // title number and a later bare qualifier
+        ("[Group] Show-01 [1080p]", ("", "E", "01")),
+        ("葬送のフリーレン-05", ("", "E", "05")),
+        ("葬送のフリーレン\u{2013}05", ("", "E", "05")),
+        ("[Group] One Piece-1089 [1080p]", ("", "E", "1089")),
+        ("Mob Psycho 100-05", ("", "E", "05")),
+        ("Final Fantasy X-2 OVA", ("", "E", "02")),
+        ("Show-07 - Special Service", ("", "E", "07")),
+        // ...but a strict marker anywhere outranks it, even a duplicate-file suffix
+        ("Show-07 (1)", ("", "E", "01")),
+        ("Show-12ENDv2", ("", "E", "12")),
+        // A multi-digit revision suffix keeps the marker
+        ("Show - 05v10", ("", "E", "05")),
+        ("Show - 05v100", ("", "E", "05")),
+        ("Show-05v10", ("", "E", "05")),
+        ("Show 05v10", ("", "E", "05")),
+        ("Show 05v100", ("", "E", "05")),
+        ("Show OVA 01v100", ("", "OVA", "01")),
+        ("[Group] Show- 1089 [1080p]", ("", "E", "1089")),
+        ("Show SP-03 - The OVA Club", ("", "SP", "03")),
+        ("Show SP- 03 - The OVA Club", ("", "SP", "03")),
+        ("Show Special-03 - The OVA Club", ("", "SP", "03")),
+        ("Show OVA Bonus-01", ("", "OVA", "01")),
+        ("Show - 07 - OVA 01v2", ("", "OVA", "01")),
     ]);
 }
 
@@ -194,39 +294,174 @@ fn test_parse_episode_lone_digit_after_marker_word_is_not_a_season() {
         ("Nova 2 Part - 01", ("2", "E", "01")),
         // A two-digit number is never a lone-digit season
         ("Show OVA 03.eng", ("", "OVA", "03")),
+        // Nor is a spaced bit depth
+        ("Show 05 [FLAC 8 bit]", ("", "E", "05")),
         // A lone-digit season before a bare qualifier leaves it with no number
         ("Show 2 OVA", ("2", "OVA", "00")),
     ]);
 }
 
 #[test]
-fn test_parse_episode_fallback_prefers_numbers_outside_brackets() {
+fn test_parse_episode_fallback_skips_audio_and_codec_tags() {
     assert_parses(&[
         ("Show 01 [AAC 2.0]", ("", "E", "01")),
         ("Show 01 [FLAC 5.1]", ("", "E", "01")),
         ("Show 01 (FLAC 5.1)", ("", "E", "01")),
-        // With no number outside brackets, a bracketed one still counts
+        // Bracketed episodes survive trailing audio tags
         ("[Group] Show [BD 05]", ("", "E", "05")),
+        ("[Group] Show [BD 05] [AAC 2.0]", ("", "E", "05")),
         ("[Show Title 05] [1080p]", ("", "E", "05")),
+        ("[Show Title 05] [AAC 2.0]", ("", "E", "05")),
         ("[Group] Show OVA [Disc 2]", ("", "OVA", "02")),
+        ("[Group] Show OVA [Disc 2] [AAC 2.0]", ("", "OVA", "02")),
         // The number after a qualifier takes the same fallback
         ("Show OVA Bonus 01 [AAC 2.0]", ("", "OVA", "01")),
-        // A title number outside brackets beats a bracketed episode with no marker
-        ("[Group] Mob Psycho 100 [BD 05]", ("", "E", "100")),
-        // A nested bracket is masked whole, not up to its inner closing one
+        // Last non-technical bare number wins over an earlier title number (#210)
+        ("[Group] Mob Psycho 100 [BD 05]", ("", "E", "05")),
+        // Nested and unclosed brackets around audio tags
         ("[Group] [Audio [AAC] 5.1] Show [BD 01]", ("", "E", "01")),
         ("Show OVA [Audio [AAC] 5.1] [BD 01]", ("", "OVA", "01")),
         ("[Group] (Audio (AAC) 5.1) Show [BD 01]", ("", "E", "01")),
         ("Show OVA (Audio (AAC) 5.1) [BD 01]", ("", "OVA", "01")),
-        // An unclosed bracket masks nothing, so the number after it is outside
         ("[Group Show 01 [AAC 2.0]", ("", "E", "01")),
+        // Dot-split codec tags are skipped (and not read as a lone-digit season), while ordinary
+        // title letters still parse
+        ("Show 01 [H.264]", ("", "E", "01")),
+        ("[Group] Show [BD 05] [H.265]", ("", "E", "05")),
+        ("Show.01.AC.3.mkv", ("", "E", "01")),
+        ("Show.01.MPEG.2.mkv", ("", "E", "01")),
+        ("Show.01.MP.4.mkv", ("", "E", "01")),
+        ("Show.01.EAC.3.mkv", ("", "E", "01")),
+        // Scan and extract pass the file stem, without the extension
+        ("Show.01.AC.3", ("", "E", "01")),
+        ("Show.01.MPEG.2", ("", "E", "01")),
+        ("Show.01.MP.4", ("", "E", "01")),
+        ("Show.01.H.264", ("", "E", "01")),
+        ("Show 01 [AC.3 Audio]", ("", "E", "01")),
+        ("Show 01 [AC-3]", ("", "E", "01")),
+        ("Show 01 [E-AC-3]", ("", "E", "01")),
+        ("Show 01 [EAC-3]", ("", "E", "01")),
+        ("Show 01 [AAC-2.0]", ("", "E", "01")),
+        ("[Group] Show 01 [DVD MPEG-4 AVC]", ("", "E", "01")),
+        ("Show 01 [H-264]", ("", "E", "01")),
+        // Bit depths, frame rates and a CJK-suffixed count are not the fallback episode
+        ("[Group] Show 01 [BD 1080p HEVC 10-bit]", ("", "E", "01")),
+        ("[Group] Show 01 [1080p 10 bit]", ("", "E", "01")),
+        ("[Group] Show 05 [1080p 23.976fps]", ("", "E", "05")),
+        ("Frieren 07 全 28話", ("", "E", "07")),
+        // A non-technical trailing bracket number wins, and only exact audio layouts are skipped
+        ("Show 01 [Disc 2]", ("", "E", "02")),
+        ("Show [5.10]", ("", "E", "05.10")),
+        ("Show H 01", ("", "E", "01")),
+        // Sample rates, bitrates and a qualifier's technical number are not episodes
+        ("Show 01 [FLAC 24-bit 48 kHz]", ("", "E", "01")),
+        ("Show 01 [AAC 2.0 192 kbps]", ("", "E", "01")),
+        ("Show - 07 - Special 10-bit", ("", "E", "07")),
+        ("Show - 07 - Special 60 fps", ("", "E", "07")),
+        ("Show Special 23.976fps", ("", "SP", "00")),
+        // Only whole or NTSC frame rates are skipped, so a dot-split episode before one stays
+        ("Show.01.24fps", ("", "E", "01")),
+        ("Show.12.24fps", ("", "E", "12")),
+        // A closing bracket ends the word before a bare number
+        ("Show [BD]05", ("", "E", "05")),
+        ("Show OVA [BD]05", ("", "OVA", "05")),
+        // A dot after a complete 第 number is a separator, not part of the number
+        ("Show 第12.5.1080p", ("", "E", "12.5")),
+        ("Show 第12.1080p", ("", "E", "12")),
+        // A later qualifier with a glued number counts when an earlier one is title text
+        ("Show (2) Special Edition SP 01", ("", "SP", "01")),
+        ("Show (2) The OVA Club OAD 01", ("", "OVA", "01")),
+        ("Show Special Edition (2) SP 01", ("", "SP", "01")),
+        // A number is glued to a qualifier only in the name as written
+        ("Show - 07 - Special H.264 02", ("", "E", "07")),
+        ("Show - 07 - SP10-bit", ("", "E", "07")),
+        ("Show - 07 - OVA23.976fps", ("", "E", "07")),
+        // Decimal sample rates and bitrates inside a tag are skipped whole
+        ("Show 07 [FLAC 48.0 kHz]", ("", "E", "07")),
+        ("Show 07 [DTS 1.5 Mbps]", ("", "E", "07")),
+        ("Show.12.5Mbps", ("", "E", "12")),
+        ("[Group] Show.12.5Mbps", ("", "E", "12")),
+        ("Show.12.5Mbps [1080p]", ("", "E", "12")),
+        ("[Group Show.12.5Mbps [1080p]", ("", "E", "12")),
+        ("Show 07 [HEVC 12.5 Mbps]", ("", "E", "07")),
+        ("Show 07 HEVC 12.5\u{00a0}Mbps", ("", "E", "07")),
+        ("Show 07 HEVC 12.5\u{202f}Mbps", ("", "E", "07")),
+        ("Show 07 [HEVC 12.5Mbps]", ("", "E", "07")),
+        ("Show 07 (HEVC 12.5Mbps)", ("", "E", "07")),
+        ("Show 07 [12.5Mbps]", ("", "E", "07")),
+        ("Show 07 [HEVC-12.5Mbps]", ("", "E", "07")),
+        ("Show [OVA Disc 2 12.5Mbps]", ("", "OVA", "02")),
+        ("Show 07 [DVD 720 x 480]", ("", "E", "07")),
+        ("Show 01 [DVD 16:9]", ("", "E", "01")),
+        ("Show 01 [BD 2.39:1]", ("", "E", "01")),
+        // A spaced dash before a technical token is not a marker either
+        ("Show-01 - 10-bit", ("", "E", "01")),
+        ("Show - 01.10-bit", ("", "E", "01")),
+        ("Show - 07 - Special - 10-bit", ("", "E", "07")),
+        ("Show - 01.10", ("", "E", "01.10")),
+        ("Show - 23.976fps - 01", ("", "E", "01")),
+        ("Show - 10", ("", "E", "10")),
+        // An explicit EP marker keeps its number
+        ("Show EP 10-bit", ("", "E", "10")),
+        // A technical token after "." does not become a fractional episode, while genuine
+        // fractions stay intact
+        ("Show-01.23.976fps", ("", "E", "01")),
+        ("Show OVA01.23.976fps", ("", "OVA", "01")),
+        ("Show OVA 01.23.976fps", ("", "OVA", "01")),
+        ("Show-01.44.1kHz", ("", "E", "01")),
+        ("Show-01.10-bit", ("", "E", "01")),
+        ("Show-12.5", ("", "E", "12.5")),
+        ("Show-12.5.23.976fps", ("", "E", "12.5")),
+        ("Show OVA12.5", ("", "OVA", "12.5")),
+        // A technical token before a compact dash still leaves the dash glued to a word
+        ("Show H.264-05", ("", "E", "05")),
+        ("推しの子第2期-05", ("", "E", "05")),
+        // A dot-split episode before a sample rate or bitrate stays, and so does a zero-padded
+        // "Bit"
+        ("Show.01.48kHz", ("", "E", "01")),
+        ("Show.01.44.1kHz", ("", "E", "01")),
+        ("Show.01.320kbps", ("", "E", "01")),
+        ("Show 08 Bit Girl", ("", "E", "08")),
     ]);
 }
 
 #[test]
+fn test_parse_episode_audio_layout_after_dash() {
+    // ADR-0004 amendment 2026-12-02: a spaced dash or a leading zero keeps an audio-layout
+    // fraction, a compact dash does not.
+    assert_parses(&[
+        ("Show - 5.1", ("", "E", "05.1")),
+        ("Show-05.1", ("", "E", "05.1")),
+        // After a qualifier too: the compact "-5.1" is not a marker, the spaced "- 03" is
+        ("Show OVA-5.1 - 03", ("", "OVA", "03")),
+    ]);
+    assert_eq!(parse_episode("Show-5.1"), None);
+}
+
+#[test]
 fn test_parse_episode_without_number_returns_none() {
-    assert_eq!(parse_episode("Random Movie Title"), None);
-    assert_eq!(parse_episode(""), None);
+    for input in [
+        "Random Movie Title",
+        "",
+        "[FLAC 5.1]",
+        "Show [FLAC 5.1]",
+        "Show [4.1]",
+        "Show-2024",
+        // A decimal with a spaced bitrate unit is a bitrate, even outside a tag
+        "Show 12.5 Mbps",
+        "Show [HEVC 12.5Mbps]",
+        "Show 5.1",
+        "Show [AC.3]",
+        "Show [MPEG.2]",
+        "Show [MPEG.4]",
+        "Show [MP.3]",
+        "Show [MP.4]",
+        // A revision suffix must end the marker
+        "Show - 05v10extra",
+        "Show - 05v100extra",
+    ] {
+        assert_eq!(parse_episode(input), None, "Expected None for: {input}");
+    }
 }
 
 // ─── SUBTITLE LANGUAGE DETECTION TESTS ───────────────────────────────────────
