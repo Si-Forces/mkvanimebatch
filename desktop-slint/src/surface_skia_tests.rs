@@ -3,7 +3,8 @@
 //!
 //! Lives in the binary crate so it exercises `main::watch_start`'s real `Surface.epoch` bump
 //! instead of bumping from a test-only notifier. Ignored in CI (needs a display and OpenGL).
-//! Run alone so winit + skia-opengl does not clash with `ui_tests`' testing backend:
+//! The row cache tests beside it run headless on the testing backend, in CI. Run the ignored
+//! test alone so winit + skia-opengl does not clash with `ui_tests`' testing backend:
 //! `cargo test -p mkv-anime-batch-slint surface_skia -- --ignored --test-threads=1 --nocapture`
 
 use crate::renderer::GpuStart;
@@ -301,6 +302,205 @@ fn full_row_cache_is_used_only_for_static_unfocused_gpu_rows() {
     // A pointer focus draws no ring: the row keeps its cache.
     focus.set_keyboard(false);
     assert!(cached("Waiting"));
+    app.hide().unwrap();
+}
+
+/// The episode text's cached layer (used on GPU rows with progress or keyboard focus) stays clean
+/// across progress ticks that keep the label's digit shape, while updating immediately on window
+/// resizes, status shape changes and episode text changes.
+#[test]
+fn episode_text_layer_stays_clean_through_progress_ticks_and_follows_resizes() {
+    use crate::publisher::{install_models, SlintPublisher};
+    use i_slint_core::items::{Layer, Opacity};
+    use i_slint_core::properties::PropertyTracker;
+    use mkv_anime_batch_slint_ui::Focus;
+    use mkv_desktop_core::actor::ViewState;
+    use mkv_desktop_core::presentation::{Bucket, Tone};
+    use mkv_desktop_core::queue::Row;
+    use mkv_desktop_core::snapshot::ItemStatus;
+    use std::sync::Arc;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    install_models(&app);
+    app.global::<Surface>().set_gpu(true);
+    app.global::<Surface>().set_epoch(1);
+    app.window().set_size(LogicalSize::new(1220.0, 640.0));
+    let publisher = SlintPublisher::new(&app);
+
+    let name = "Episode 01 - A very long title that elides when the window shrinks.mkv";
+    let mut state = ViewState::new(None);
+    state.remux.empty = None;
+    state.remux.rows = Arc::new(vec![Row {
+        id: name.into(),
+        name: name.into(),
+        release: ".".into(),
+        in_manifest: true,
+        selected: true,
+        status: ItemStatus::Processing,
+        progress: Some(0.2),
+        participant: true,
+        label: "0% · 0s".into(),
+        tone: Tone::Info,
+        title: String::new(),
+        meta: "FLAC → Opus 128k".into(),
+        meta_error: false,
+        bucket: Some(Bucket::Todo),
+    }]);
+    publisher.show(&state);
+    app.show().unwrap();
+
+    let window = WindowInner::from_pub(app.window());
+    window.ensure_tree_instantiated();
+    let root = ItemRc::new_root(window.component());
+    let pick = find_visible_item(&root, name).unwrap();
+
+    fn find_layer(item: &ItemRc) -> Option<ItemRc> {
+        if item.downcast::<Layer>().is_some() {
+            return Some(item.clone());
+        }
+        let mut child = item.first_child();
+        while let Some(c) = child {
+            let next = c.next_sibling();
+            if let Some(found) = find_layer(&c) {
+                return Some(found);
+            }
+            child = next;
+        }
+        None
+    }
+
+    let text_layer = find_layer(&pick).expect("episode text Layer inside pick");
+    let is_cached = |layer: &ItemRc| {
+        layer
+            .downcast::<Layer>()
+            .unwrap()
+            .as_pin_ref()
+            .cache_rendering_hint()
+    };
+    assert!(
+        is_cached(&text_layer),
+        "progressing GPU row caches its episode text layer"
+    );
+
+    // Track what Skia's `render_layer` paints the layer's children from (text, colour, opacity,
+    // geometry): a stand-in for its cache's dependencies, not a read of the cache itself.
+    fn visit_layer_contents(item: &ItemRc) -> Vec<f32> {
+        let mut widths = Vec::new();
+        let mut child = item.first_child();
+        while let Some(c) = child {
+            let next = c.next_sibling();
+            let g = c.geometry();
+            if let Some(op) = c.downcast::<Opacity>() {
+                let _ = op.as_pin_ref().opacity();
+            }
+            if let Some(t) = c.downcast::<SimpleText>() {
+                let t = t.as_pin_ref();
+                let _ = (t.text(), t.color());
+                widths.push(g.width());
+            } else if let Some(t) = c.downcast::<ComplexText>() {
+                let t = t.as_pin_ref();
+                let _ = (t.text(), t.color());
+                widths.push(g.width());
+            }
+            widths.extend(visit_layer_contents(&c));
+            child = next;
+        }
+        widths
+    }
+
+    let tracker = Box::pin(PropertyTracker::<false>::default());
+    let initial_widths = tracker
+        .as_ref()
+        .evaluate(|| visit_layer_contents(&text_layer));
+    assert_eq!(initial_widths.len(), 3, "num, name, meta texts");
+    assert!(!tracker.is_dirty());
+
+    // Ticks that keep the label's digit shape (each digit read as '0') keep the episode text layer
+    // clean; one that changes it (9% -> 10%, 59s -> 1m 0s) or switches Ring to Spin resizes the
+    // status column and draws the layer again once.
+    let mut widths = initial_widths;
+    for (progress, label, reshapes) in [
+        (Some(0.6), "0% · 0s", false),
+        (Some(1.0), "1% · 0s", false),
+        (Some(9.0), "9% · 5s", false),
+        (Some(10.0), "10% · 5s", true),
+        (Some(77.0), "77% · 8s", false),
+        (Some(77.0), "77% · 34s", true),
+        (Some(99.0), "99% · 59s", false),
+        (Some(99.0), "99% · 1m 0s", true),
+        (Some(99.0), "99% · 1m 5s", false),
+        (Some(100.0), "100% · 1m 5s", true),
+        (Some(100.0), "100% · 1m 10s", true),
+        (Some(100.0), "100% · 59m 59s", true),
+        (Some(100.0), "100% · 12m 34s", false),
+        (None, "Processing · 0s", true),
+        (None, "Processing · 1s", false),
+        (None, "Processing · 12s", true),
+        (None, "Processing · 59s", false),
+        (None, "Processing · 1m 0s", true),
+        (None, "Processing · 9m 59s", true),
+    ] {
+        state.seq += 1;
+        let r = &mut Arc::make_mut(&mut state.remux.rows)[0];
+        r.progress = progress;
+        r.label = label.into();
+        publisher.show(&state);
+        window.ensure_tree_instantiated();
+        assert_eq!(
+            tracker.is_dirty(),
+            reshapes,
+            "tick ({progress:?}, {label:?}) dirties the episode text layer only on a new shape"
+        );
+        if reshapes {
+            widths = tracker
+                .as_ref()
+                .evaluate(|| visit_layer_contents(&text_layer));
+        }
+    }
+
+    // Window resize dirties the layer and updates its width synchronously (zero lag, x == 0).
+    app.window().set_size(LogicalSize::new(760.0, 640.0));
+    assert!(tracker.is_dirty(), "resize dirties episode text layer");
+    let narrow_widths = tracker
+        .as_ref()
+        .evaluate(|| visit_layer_contents(&text_layer));
+    assert!(narrow_widths[1] < widths[1]);
+    assert_eq!(text_layer.geometry().origin.x, 0.0);
+    assert_eq!(text_layer.geometry().width(), pick.geometry().width());
+
+    // Episode text changes (e.g. meta line) dirty the layer so it repaints.
+    state.seq += 1;
+    Arc::make_mut(&mut state.remux.rows)[0].meta = "Opus 128k · subs: embedded (eng)".into();
+    publisher.show(&state);
+    window.ensure_tree_instantiated();
+    assert!(tracker.is_dirty(), "meta change dirties episode text layer");
+    let _ = tracker
+        .as_ref()
+        .evaluate(|| visit_layer_contents(&text_layer));
+
+    // Static unfocused row hands caching to body; keyboard focus hands it back to the text layer.
+    state.seq += 1;
+    {
+        let r = &mut Arc::make_mut(&mut state.remux.rows)[0];
+        r.status = ItemStatus::Completed;
+        r.progress = None;
+        r.label = "Done in 4.2s".into();
+    }
+    publisher.show(&state);
+    window.ensure_tree_instantiated();
+    assert!(
+        !is_cached(&text_layer),
+        "unfocused static row caches body, not the inner text layer"
+    );
+    let focus = app.global::<Focus>();
+    focus.set_keyboard(true);
+    focus.invoke_restore(format!("pick:remux:{name}").into());
+    window.ensure_tree_instantiated();
+    assert!(
+        is_cached(&text_layer),
+        "keyboard-focused static row caches its episode text layer"
+    );
     app.hide().unwrap();
 }
 
