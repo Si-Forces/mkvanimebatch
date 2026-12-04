@@ -742,8 +742,7 @@ fn episode_name_follows_resizes_and_status_width_changes() {
     publisher.show(&state);
     app.show().unwrap();
 
-    let name_width = || {
-        frame(&app);
+    let read_name_width = || {
         let pick = only(&app, name);
         let text = pick
             .query_descendants()
@@ -758,33 +757,149 @@ fn episode_name_follows_resizes_and_status_width_changes() {
         assert!((name_right - pick_right).abs() < 1.0, "name fills the pick");
         text.size().width
     };
+    let name_width = || {
+        frame(&app);
+        read_name_width()
+    };
     let wide = name_width();
+    // Resizes update the episode name's width synchronously in the same pass, with zero lag.
     app.window().set_size(slint::LogicalSize::new(760.0, 640.0));
+    let narrow_immediate = read_name_width();
+    assert!(narrow_immediate < wide, "narrowed immediately on resize");
     let narrow = name_width();
-    assert!(narrow < wide);
+    assert_eq!(narrow_immediate, narrow, "no second-pass catch-up needed");
 
     state.seq += 1;
-    let row = &mut Arc::make_mut(&mut state.remux.rows)[0];
-    row.status = ItemStatus::Processing;
-    row.progress = Some(20.0);
-    row.label = "20% · 12s elapsed".into();
+    let r = &mut Arc::make_mut(&mut state.remux.rows)[0];
+    r.status = ItemStatus::Processing;
+    r.progress = Some(20.0);
+    r.label = "20% · 12s elapsed".into();
     publisher.show(&state);
-    assert!(name_width() < narrow);
+    // One pre-render instantiation pass (what `WindowInner::draw_contents` runs before paint)
+    // settles both the row update and the name's width in the same frame.
+    i_slint_core::window::WindowInner::from_pub(app.window()).ensure_tree_instantiated();
+    let processing_immediate = read_name_width();
+    assert!(
+        processing_immediate < narrow,
+        "narrowed on wider status in the same frame"
+    );
+    assert_eq!(name_width(), processing_immediate);
     only(&app, "20% · 12s elapsed");
 
-    // Read before the next pass, the name's layer still has its old width: its copy follows a
-    // pass later (queue.slint's `text-width`). This pins Slint 1.19's order (change handlers before
-    // layout); if a later Slint lays out first, delete the "one pass behind" assertion.
+    // Widening back also takes effect immediately with zero lag.
     app.window()
         .set_size(slint::LogicalSize::new(1220.0, 640.0));
-    name_width();
-    let pick = only(&app, name);
-    let texts = pick.query_descendants().match_type_name("Text").find_all();
-    let wide_name = texts[1].size().width;
-    app.window().set_size(slint::LogicalSize::new(760.0, 640.0));
-    assert!(pick.size().width < wide_name, "the pick narrowed");
-    assert_eq!(texts[1].size().width, wide_name, "one pass behind");
-    assert!(name_width() < wide_name, "and caught up after it");
+    let wide_immediate = read_name_width();
+    assert!(
+        wide_immediate > processing_immediate,
+        "widened immediately on resize"
+    );
+    assert_eq!(name_width(), wide_immediate);
+
+    // Transitioning back to a shorter static status widens the name in the same frame.
+    state.seq += 1;
+    let r = &mut Arc::make_mut(&mut state.remux.rows)[0];
+    r.status = ItemStatus::Completed;
+    r.progress = None;
+    r.label = "Done in 4.2s".into();
+    publisher.show(&state);
+    i_slint_core::window::WindowInner::from_pub(app.window()).ensure_tree_instantiated();
+    let done_immediate = read_name_width();
+    assert!(
+        done_immediate > wide_immediate,
+        "widened on shorter static status in the same frame"
+    );
+    assert_eq!(name_width(), done_immediate);
+    app.hide().unwrap();
+}
+
+#[test]
+fn live_status_templates_fit_valid_boundary_labels_without_elision() {
+    use i_slint_core::items::{ComplexText, ItemRc, Orientation, SimpleText};
+    use i_slint_core::window::WindowInner;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let app = new_app();
+    app.global::<Surface>().set_gpu(true);
+    app.global::<Surface>().set_epoch(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1220.0, 640.0));
+    let publisher = SlintPublisher::new(&app);
+    let mut state = ViewState::new(None);
+    state.remux.rows = Arc::new(vec![row("Episode 01.mkv")]);
+    state.remux.empty = None;
+    publisher.show(&state);
+    app.show().unwrap();
+    frame(&app);
+
+    let window = WindowInner::from_pub(app.window());
+    let adapter = window.window_adapter();
+
+    fn find_text_widths(
+        item: ItemRc,
+        needle: &str,
+        adapter: &std::rc::Rc<dyn i_slint_core::window::WindowAdapter>,
+    ) -> Option<(f32, f32)> {
+        let content = item
+            .downcast::<SimpleText>()
+            .map(|t| t.as_pin_ref().text())
+            .or_else(|| {
+                item.downcast::<ComplexText>()
+                    .map(|t| t.as_pin_ref().text())
+            });
+        if content.as_deref() == Some(needle) && item.is_visible() {
+            let preferred = item
+                .borrow()
+                .as_ref()
+                .layout_info(Orientation::Horizontal, -1.0, adapter, &item)
+                .preferred;
+            return Some((item.geometry().width(), preferred));
+        }
+        let mut child = item.first_child();
+        while let Some(c) = child {
+            let next = c.next_sibling();
+            if let Some(widths) = find_text_widths(c, needle, adapter) {
+                return Some(widths);
+            }
+            child = next;
+        }
+        None
+    }
+
+    for (progress, secs) in [
+        (Some(0.0), 0),
+        (Some(44.0), 44),
+        (Some(99.0), 59),
+        (Some(100.0), 59),
+        (Some(99.0), 60),
+        (Some(100.0), 59 * 60 + 59),
+        (None, 0),
+        (None, 59),
+        (None, 60),
+        (None, 59 * 60 + 59),
+    ] {
+        let label = presentation::status_label(
+            ItemStatus::Processing,
+            progress,
+            Some(std::time::Duration::from_secs(secs)),
+            None,
+        );
+        state.seq += 1;
+        let r = &mut Arc::make_mut(&mut state.remux.rows)[0];
+        r.status = ItemStatus::Processing;
+        r.progress = progress;
+        r.label = label.clone();
+        publisher.show(&state);
+        window.ensure_tree_instantiated();
+
+        let root = ItemRc::new_root(window.component());
+        let (laid_out, preferred) =
+            find_text_widths(root, &label, &adapter).expect("live status text");
+        assert!(
+            laid_out + 0.01 >= preferred,
+            "status {label:?} elided: laid out {laid_out:.2}px < preferred {preferred:.2}px"
+        );
+    }
     app.hide().unwrap();
 }
 

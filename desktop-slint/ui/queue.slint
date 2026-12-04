@@ -298,11 +298,13 @@ component EpRow inherits Rectangle {
     // within the 34px that header covers).
     callback scroll-into-view(under-pin: bool);
 
-    // Progress updates replace the QueueRow. Copy the text and status separately so progress
-    // alone doesn't invalidate the filename layer or recalculate the status label's width.
+    // Progress updates replace the QueueRow. Copy the text, status and width-measuring fields
+    // separately so progress ticks don't invalidate the filename layer or resize the pick column.
     property <EpisodeText> episode-text;
     property <string> status-label;
+    property <string> status-measure;
     property <RowMark> status-mark;
+    property <length> status-mark-width;
     property <RowTone> status-tone;
     function update-row() {
         let item = self.item;
@@ -314,7 +316,17 @@ component EpRow inherits Rectangle {
             selected: item.selected,
         };
         self.status-label = item.label;
+        // Static rows measure their exact label; live marks reserve one fixed worst-case template
+        // so progress, percentage and elapsed-time transitions (including 99%->100% and
+        // 59s->1m 0s) never dirty the episode text's cached layer.
+        self.status-measure = item.mark == RowMark.ring ? "000% · 00m 00s"
+            : item.mark == RowMark.spin ? "Processing · 00m 00s"
+            : item.label;
         self.status-mark = item.mark;
+        // Ring is 20px + 8px spacing; Glyph is 14px + 8px spacing.
+        self.status-mark-width = item.mark == RowMark.ring || item.mark == RowMark.spin ? 20px + 8px
+            : item.mark == RowMark.ok || item.mark == RowMark.err ? 14px + 8px
+            : 0px;
         self.status-tone = item.tone;
     }
     init => { self.update-row(); }
@@ -398,6 +410,45 @@ component EpRow inherits Rectangle {
                 }
             }
 
+            // Measure `status-measure` (exact label on static rows; fixed worst-case template on
+            // live processing rows) rather than the live `status-label` so progress ticks never
+            // dirty `status-width` or `pick.width`, while resizes and status changes update
+            // synchronously with zero lag.
+            status-measure-text := Text {
+                x: 0;
+                y: 0;
+                visible: false;
+                text: root.status-measure;
+                font-size: 12px;
+                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                accessible-role: none;
+            }
+            // .ep-row column metrics: padding 10px left / 4px right, 10px gaps, 16px checkbox,
+            // 22px reorder column, 44px number + 12px spacing minimum for pick, 150px status max.
+            property <length> pad-left: 10px;
+            property <length> pad-right: 4px;
+            property <length> gap: 10px;
+            property <length> check-width: 16px;
+            property <length> reorder-width: 22px;
+            property <length> pick-min-width: 44px + 12px;
+            property <length> status-max-width: 150px;
+            property <length> pick-x: self.pad-left + self.check-width + self.gap;
+            property <length> reorder-x: self.width - self.pad-right - self.reorder-width;
+            property <length> fixed-width: self.pad-left + self.check-width + 3 * self.gap
+                + self.reorder-width + self.pad-right;
+            // Pick keeps at least `pick-min-width` when the row gets very narrow, letting status
+            // elide cleanly.
+            property <length> status-width: max(
+                0px,
+                min(
+                    self.status-max-width,
+                    min(
+                        root.status-mark-width + status-measure-text.preferred-width,
+                        max(0px, self.width - self.fixed-width - self.pick-min-width),
+                    ),
+                ),
+            );
+
             Rectangle {
                 border-radius: 10px;
                 background: root.inspected ? Theme.accent-soft : body.has-hover ? Theme.hover : transparent;
@@ -405,183 +456,184 @@ component EpRow inherits Rectangle {
                 border-color: Theme.accent-ring;
             }
 
-            HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 4px;
-                spacing: 10px;
+            // The checkbox (.ep-select-check).
+            check := Pressable {
+                // Dimmed via leaf fill/border/Path alpha while locked so scrolling during
+                // a batch avoids an unbounded `save_layer` FBO per visible row.
+                property <float> dim: root.locked ? Theme.disabled-opacity : 1;
+                x: body.pad-left;
+                y: (parent.height - self.height) / 2;
+                width: body.check-width;
+                height: 16px;
+                border-radius: 4px;
+                background: root.episode-text.selected
+                    ? Theme.accent.with-alpha((Theme.accent.alpha / 255.0) * self.dim)
+                    : Theme.field.with-alpha((Theme.field.alpha / 255.0) * self.dim);
+                border-width: root.episode-text.selected ? 0px : 1.5px;
+                border-color: Theme.mute.with-alpha((Theme.mute.alpha / 255.0) * self.dim);
+                enabled: !root.locked;
+                cursor: default;
+                focus-key: "check:" + root.key;
+                accessible-role: checkbox;
+                accessible-checkable: true;
+                accessible-checked: root.item.selected;
+                accessible-label: "Include " + root.item.name + " in the batch";
+                clicked => { root.toggle(); }
 
-                // The checkbox (.ep-select-check).
-                VerticalLayout {
-                    alignment: center;
-                    check := Pressable {
-                        // Dimmed via leaf fill/border/Path alpha while locked so scrolling during
-                        // a batch avoids an unbounded `save_layer` FBO per visible row.
-                        property <float> dim: root.locked ? Theme.disabled-opacity : 1;
-                        width: 16px;
-                        height: 16px;
-                        border-radius: 4px;
-                        background: root.episode-text.selected
-                            ? Theme.accent.with-alpha((Theme.accent.alpha / 255.0) * self.dim)
-                            : Theme.field.with-alpha((Theme.field.alpha / 255.0) * self.dim);
-                        border-width: root.episode-text.selected ? 0px : 1.5px;
-                        border-color: Theme.mute.with-alpha((Theme.mute.alpha / 255.0) * self.dim);
-                        enabled: !root.locked;
-                        cursor: default;
-                        focus-key: "check:" + root.key;
-                        accessible-role: checkbox;
-                        accessible-checkable: true;
-                        accessible-checked: root.item.selected;
-                        accessible-label: "Include " + root.item.name + " in the batch";
-                        clicked => { root.toggle(); }
-
-                        if root.episode-text.selected: Path {
-                            width: 10px;
-                            height: 10px;
-                            fit: preserve;
-                            commands: "M 1.5 5.2 L 4 7.7 L 8.5 2.5";
-                            stroke: Theme.accent-fg;
-                            stroke-width: 1.8px;
-                            stroke-line-cap: round;
-                            stroke-line-join: round;
-                            opacity: check.dim;
-                            accessible-role: none;
-                        }
-                    }
+                if root.episode-text.selected: Path {
+                    width: 10px;
+                    height: 10px;
+                    fit: preserve;
+                    commands: "M 1.5 5.2 L 4 7.7 L 8.5 2.5";
+                    stroke: Theme.accent-fg;
+                    stroke-width: 1.8px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    opacity: check.dim;
+                    accessible-role: none;
                 }
+            }
 
-                // The pick (.ep-pick): number, name and meta line; it inspects the row. Read as the
-                // name, then the meta line; the webview's button also reads the row number.
-                pick := Pressable {
-                    horizontal-stretch: 1;
-                    border-radius: 8px;
-                    focus-key: "pick:" + root.key;
-                    accessible-label: root.item.name;
-                    accessible-description: root.item.meta;
-                    clicked => { root.pick(); }
-                    // The name's cached layer reads a copy of the pick's width, written only when
-                    // the width changes. A binding to `pick.width` is dirtied with the row's layout,
-                    // which a status tick (the progress label's text) dirties even when the width
-                    // holds, and that would draw the layer again on every tick. The copy lags the
-                    // layout by one pass: after a resize or a wider status label the name draws at
-                    // its old width, centred over the pick, for one frame. An explicit `x` would
-                    // take the layout out of the pick's layout info, and the row would then lay the
-                    // pick out at its minimum width. A new row's layer follows `pick.width` until
-                    // the first change: an `init` copy would take the width before the row is laid
-                    // out, and the row would then keep that width.
-                    property <length> text-width;
-                    changed width => { self.text-width = self.width; }
-                    // Leaf Text opacity avoids an unbounded `save_layer` FBO on unselected rows.
-                    HorizontalLayout {
-                        width: pick.text-width > 0px ? pick.text-width : pick.width;
-                        spacing: 12px;
-                        cache-rendering-hint: Surface.gpu && !body.cache-body;
+            // The pick (.ep-pick): number, name and meta line; it inspects the row. Read as the
+            // name, then the meta line; the webview's button also reads the row number. Placed
+            // directly from `body.width` and `body.status-width` so the name's cached layer tracks
+            // resizes and status width changes in the same frame without being dirtied by progress
+            // ticks.
+            pick := Pressable {
+                x: body.pick-x;
+                y: 0;
+                width: max(0px, parent.width - body.fixed-width - body.status-width);
+                height: parent.height;
+                border-radius: 8px;
+                focus-key: "pick:" + root.key;
+                accessible-label: root.item.name;
+                accessible-description: root.item.meta;
+                clicked => { root.pick(); }
+                // Leaf Text opacity avoids an unbounded `save_layer` FBO on unselected rows.
+                HorizontalLayout {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    spacing: 12px;
+                    cache-rendering-hint: Surface.gpu && !body.cache-body;
+                    Text {
+                        width: 44px;
+                        text: root.episode-text.num;
+                        color: Theme.fg;
+                        opacity: root.episode-text.selected ? 1 : 0.45;
+                        font-family: "Unbounded";
+                        font-size: 17px;
+                        font-weight: 700;
+                        // .ep-num's -0.02em.
+                        letter-spacing: -0.34px;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                    VerticalLayout {
+                        alignment: center;
                         Text {
-                            width: 44px;
-                            text: root.episode-text.num;
+                            text: root.episode-text.name;
                             color: Theme.fg;
                             opacity: root.episode-text.selected ? 1 : 0.45;
-                            font-family: "Unbounded";
-                            font-size: 17px;
-                            font-weight: 700;
-                            // .ep-num's -0.02em.
-                            letter-spacing: -0.34px;
-                            vertical-alignment: center;
+                            font-weight: 600;
+                            line-height-factor: Theme.lh-body;
+                            overflow: elide;
                             accessible-role: none;
                         }
-                        VerticalLayout {
-                            alignment: center;
-                            Text {
-                                text: root.episode-text.name;
-                                color: Theme.fg;
-                                opacity: root.episode-text.selected ? 1 : 0.45;
-                                font-weight: 600;
-                                line-height-factor: Theme.lh-body;
-                                overflow: elide;
-                                accessible-role: none;
-                            }
-                            Text {
-                                text: root.episode-text.meta;
-                                color: root.episode-text.meta-error ? Theme.err : Theme.path;
-                                opacity: root.episode-text.selected ? 1 : 0.45;
-                                font-size: 12px;
-                                line-height-factor: Theme.lh-body;
-                                overflow: elide;
-                                accessible-role: none;
-                            }
-                        }
-                    }
-                }
-
-                // The status (.ep-status): the mark, then the label in the row's tone; its `title`
-                // the hover tooltip.
-                Rectangle {
-                    max-width: 150px;
-                    accessible-role: text;
-                    accessible-label: root.item.label;
-                    accessible-description: root.item.title;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: end;
-                        if root.status-mark == RowMark.ring || root.status-mark == RowMark.spin: VerticalLayout {
-                            alignment: center;
-                            Ring {
-                                progress: root.item.progress;
-                                spinning: root.status-mark == RowMark.spin;
-                            }
-                        }
-                        if root.status-mark == RowMark.ok || root.status-mark == RowMark.err: VerticalLayout {
-                            alignment: center;
-                            Glyph {
-                                stroke: root.tone-color;
-                                glyph: root.status-mark == RowMark.ok ? "M5 12.5l4.5 4.5L19 7.5" : "M6 6l12 12M18 6L6 18";
-                            }
-                        }
                         Text {
-                            text: root.status-label;
-                            color: root.tone-color;
+                            text: root.episode-text.meta;
+                            color: root.episode-text.meta-error ? Theme.err : Theme.path;
+                            opacity: root.episode-text.selected ? 1 : 0.45;
                             font-size: 12px;
-                            vertical-alignment: center;
+                            line-height-factor: Theme.lh-body;
                             overflow: elide;
                             accessible-role: none;
                         }
                     }
-                    // Always made, off while the title is empty: a title that empties under the
-                    // pointer hides its card (an `if` would destroy the area and leave it shown).
-                    TipArea {
-                        tip: root.item.title;
-                        owner: "status:" + root.key;
+                }
+            }
+
+            // The status (.ep-status): the mark, then the label in the row's tone; its `title`
+            // the hover tooltip.
+            Rectangle {
+                x: body.reorder-x - body.gap - body.status-width;
+                y: 0;
+                width: body.status-width;
+                height: parent.height;
+                clip: true;
+                accessible-role: text;
+                accessible-label: root.item.label;
+                accessible-description: root.item.title;
+                HorizontalLayout {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    spacing: 8px;
+                    alignment: end;
+                    if root.status-mark == RowMark.ring || root.status-mark == RowMark.spin: VerticalLayout {
+                        alignment: center;
+                        Ring {
+                            progress: root.item.progress;
+                            spinning: root.status-mark == RowMark.spin;
+                        }
+                    }
+                    if root.status-mark == RowMark.ok || root.status-mark == RowMark.err: VerticalLayout {
+                        alignment: center;
+                        Glyph {
+                            stroke: root.tone-color;
+                            glyph: root.status-mark == RowMark.ok ? "M5 12.5l4.5 4.5L19 7.5" : "M6 6l12 12M18 6L6 18";
+                        }
+                    }
+                    Text {
+                        text: root.status-label;
+                        color: root.tone-color;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: none;
                     }
                 }
+                // Always made, off while the title is empty: a title that empties under the
+                // pointer hides its card (an `if` would destroy the area and leave it shown).
+                TipArea {
+                    tip: root.item.title;
+                    owner: "status:" + root.key;
+                }
+            }
 
-                // Move up / Move down (.ep-reorder): shown on hover or with a row control focused;
-                // while a filter shows, gone from the accessibility tree too, their width kept
-                // (style.css's `visibility: hidden`), and disabled, so no programmatic focus
-                // (`Focus.restore`, `follow-key`) reaches them: a hidden scope still takes it.
-                // They fade in and out over 150ms, as .ep-reorder's transition (which style.css's
-                // prefers-reduced-motion rule keeps).
-                reorder-box := Rectangle {
-                    width: 22px;
-                    visible: !root.filtered;
-                    property <float> shown-opacity: body.has-hover || body.focus-within ? 1 : 0;
-                    animate shown-opacity { duration: 150ms; easing: ease; }
-                    VerticalLayout {
-                        alignment: center;
-                        up := ReorderButton {
-                            glyph: "M6 15l6-6 6 6";
-                            visual-opacity: reorder-box.shown-opacity;
-                            enabled: !root.locked && !root.filtered;
-                            focus-key: "up:" + root.key;
-                            accessible-label: "Move up";
-                            clicked => { root.move-up(); }
-                        }
-                        down := ReorderButton {
-                            glyph: "M6 9l6 6 6-6";
-                            visual-opacity: reorder-box.shown-opacity;
-                            enabled: !root.locked && !root.filtered;
-                            focus-key: "down:" + root.key;
-                            accessible-label: "Move down";
-                            clicked => { root.move-down(); }
-                        }
+            // Move up / Move down (.ep-reorder): shown on hover or with a row control focused;
+            // while a filter shows, gone from the accessibility tree too, their width kept
+            // (style.css's `visibility: hidden`), and disabled, so no programmatic focus
+            // (`Focus.restore`, `follow-key`) reaches them: a hidden scope still takes it.
+            // They fade in and out over 150ms, as .ep-reorder's transition (which style.css's
+            // prefers-reduced-motion rule keeps).
+            reorder-box := Rectangle {
+                x: body.reorder-x;
+                y: 0;
+                width: body.reorder-width;
+                height: parent.height;
+                visible: !root.filtered;
+                property <float> shown-opacity: body.has-hover || body.focus-within ? 1 : 0;
+                animate shown-opacity { duration: 150ms; easing: ease; }
+                VerticalLayout {
+                    alignment: center;
+                    up := ReorderButton {
+                        glyph: "M6 15l6-6 6 6";
+                        visual-opacity: reorder-box.shown-opacity;
+                        enabled: !root.locked && !root.filtered;
+                        focus-key: "up:" + root.key;
+                        accessible-label: "Move up";
+                        clicked => { root.move-up(); }
+                    }
+                    down := ReorderButton {
+                        glyph: "M6 9l6 6 6-6";
+                        visual-opacity: reorder-box.shown-opacity;
+                        enabled: !root.locked && !root.filtered;
+                        focus-key: "down:" + root.key;
+                        accessible-label: "Move down";
+                        clicked => { root.move-down(); }
                     }
                 }
             }
