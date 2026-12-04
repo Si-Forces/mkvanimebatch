@@ -20,6 +20,34 @@ pub struct ExtractSummary {
     pub log: Vec<LogLine>,
 }
 
+/// Why [`extract_mkv_file`] failed.
+///
+/// `log` holds the item's log lines when the failure came after a successful `mkvextract` (exit 0
+/// or 1), from promoting the subtitle Sidecar: the remaining chapters, cover, and Extracted Fonts
+/// were still promoted and logged. Any failure before `mkvextract` succeeds leaves it empty.
+#[derive(Debug)]
+pub struct ExtractError {
+    pub message: String,
+    pub log: Vec<LogLine>,
+}
+
+impl ExtractError {
+    fn pre_promotion(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            log: Vec::new(),
+        }
+    }
+}
+
+impl std::fmt::Display for ExtractError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ExtractError {}
+
 /// The directory `file`'s Sidecars are extracted to: its mirrored directory under `out_dir`, or
 /// beside its source without one. The destination check and the run both take it from here.
 pub(crate) fn extract_output_dir(
@@ -95,6 +123,12 @@ fn promote_optional(
 
 /// Extracts best-match subtitles, chapters, cover images, and new fonts from an MKV file with
 /// one `mkvextract` run through `runner`.
+///
+/// Any failure before `mkvextract` succeeds returns `Err` with an empty `log`, promotes nothing,
+/// and releases all font claims on drop. Once it succeeds (exit 0 or 1), every staged artifact is
+/// attempted: a failed chapters, cover, or Extracted Font promotion logs a warning and the item
+/// completes; a failed subtitle Sidecar promotion still promotes the rest, then returns `Err` with
+/// the item's log lines.
 pub async fn extract_mkv_file(
     mkv_path: &Path,
     inspected: &InspectedVideo,
@@ -102,7 +136,7 @@ pub async fn extract_mkv_file(
     out_dir: Option<&Path>,
     on_progress: Option<&(dyn Fn(f64) + Send + Sync)>,
     runner: &dyn MediaToolRunner,
-) -> Result<ExtractSummary, String> {
+) -> Result<ExtractSummary, ExtractError> {
     let mut summary = ExtractSummary {
         log: vec![LogLine::step(format!("Processing: {}", mkv_path.display()))],
         ..Default::default()
@@ -114,10 +148,10 @@ pub async fn extract_mkv_file(
         .unwrap_or_else(|| "video".to_string());
     let dest_dir = out_dir.unwrap_or_else(|| mkv_path.parent().unwrap_or(Path::new(".")));
     if let Err(e) = std::fs::create_dir_all(dest_dir) {
-        return Err(format!(
+        return Err(ExtractError::pre_promotion(format!(
             "Failed to create destination directory '{}': {e}",
             dest_dir.display()
-        ));
+        )));
     }
 
     let parsed = parse_episode(&file_stem);
@@ -164,19 +198,27 @@ pub async fn extract_mkv_file(
         return Ok(summary);
     }
 
-    // Subtitle, chapter, and cover staging lives here, so dropping it on any early return
-    // removes them; font staging is released by the `FontClaimsGuard`.
+    // Subtitle, chapter, and cover staging lives here, so dropping it removes any unpromoted
+    // staged files (on early pre-promotion errors or after a failed subtitle promotion);
+    // font staging is released by the `FontClaimsGuard`.
     let temp_dir = tempfile::Builder::new()
         .prefix(".tmp_extract_")
         .tempdir_in(dest_dir)
-        .map_err(|e| format!("Failed to create temporary extraction directory: {e}"))?;
+        .map_err(|e| {
+            ExtractError::pre_promotion(format!(
+                "Failed to create temporary extraction directory: {e}"
+            ))
+        })?;
 
     let mut extract_args = vec![mkv_path.to_string_lossy().into_owned()];
 
-    let stage_target = |path: &Path, kind: &str| -> Result<PathBuf, String> {
-        let name = path
-            .file_name()
-            .ok_or_else(|| format!("{kind} target path has no file name: {}", path.display()))?;
+    let stage_target = |path: &Path, kind: &str| -> Result<PathBuf, ExtractError> {
+        let name = path.file_name().ok_or_else(|| {
+            ExtractError::pre_promotion(format!(
+                "{kind} target path has no file name: {}",
+                path.display()
+            ))
+        })?;
         Ok(temp_dir.path().join(name))
     };
 
@@ -216,22 +258,28 @@ pub async fn extract_mkv_file(
         SUBPROCESS_TIMEOUT,
         on_progress,
     )
-    .await?;
+    .await
+    .map_err(ExtractError::pre_promotion)?;
     summary.log.extend(output.warning_log_line());
 
+    let mut sub_error: Option<String> = None;
     if let Some((staged, final_path)) = staged_sub {
         if has_content(&staged) {
-            promote_file(&staged, &final_path).map_err(|e| {
-                format!(
-                    "Failed to promote subtitle to '{}': {e}",
-                    final_path.display()
-                )
-            })?;
-            summary.log.push(LogLine::note(format!(
-                "   -> Subtitle: {}",
-                final_path.display()
-            )));
-            summary.extracted_sub = Some(final_path);
+            match promote_file(&staged, &final_path) {
+                Ok(()) => {
+                    summary.log.push(LogLine::note(format!(
+                        "   -> Subtitle: {}",
+                        final_path.display()
+                    )));
+                    summary.extracted_sub = Some(final_path);
+                }
+                Err(e) => {
+                    sub_error = Some(format!(
+                        "Failed to promote subtitle to '{}': {e}",
+                        final_path.display()
+                    ));
+                }
+            }
         }
     }
 
@@ -260,6 +308,13 @@ pub async fn extract_mkv_file(
             "   -> Extracted {} new font(s).",
             summary.extracted_fonts
         )));
+    }
+
+    if let Some(message) = sub_error {
+        return Err(ExtractError {
+            message,
+            log: summary.log,
+        });
     }
 
     Ok(summary)
