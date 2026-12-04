@@ -88,8 +88,8 @@ pub(crate) fn tone(tone: Tone) -> RowTone {
     }
 }
 
-/// `label` with each ASCII digit read as `0`, Onest's widest digit: what the status column
-/// measures, so its width holds while a progress label keeps that shape.
+/// `label` with each ASCII digit read as `0`, Onest's widest digit: what the status column of a
+/// processing row measures, so its width holds while the label keeps that shape.
 fn label_shape(label: &str) -> String {
     label
         .chars()
@@ -151,6 +151,10 @@ pub(crate) fn map_rows(
             } else {
                 NOT_IN_BATCH
             };
+            let shown_label = reuse_text(label, old.map(|row| &row.label));
+            let row_mark = mark(row);
+            // A ring or spinner ticks; a static status measures its label as shown.
+            let live = |m: RowMark| matches!(m, RowMark::Ring | RowMark::Spin);
             QueueRow {
                 id: reuse_text(&row.id, old.map(|row| &row.id)),
                 // The number belongs to the position, even after a reorder.
@@ -158,17 +162,20 @@ pub(crate) fn map_rows(
                 name: reuse_text(&row.name, old.map(|row| &row.name)),
                 meta: reuse_text(&row.meta, old.map(|row| &row.meta)),
                 meta_error: row.meta_error,
-                label: reuse_text(label, old.map(|row| &row.label)),
                 label_shape: match old {
-                    Some(old) if old.label.as_str() == label => old.label_shape.clone(),
-                    _ => label_shape(label).into(),
+                    Some(old) if old.label == shown_label && live(old.mark) == live(row_mark) => {
+                        old.label_shape.clone()
+                    }
+                    _ if live(row_mark) => label_shape(label).into(),
+                    _ => shown_label.clone(),
                 },
+                label: shown_label,
                 tone: if row.selected {
                     tone(row.tone)
                 } else {
                     RowTone::Mute
                 },
-                mark: mark(row),
+                mark: row_mark,
                 // Percent; a display value, so f32 is plenty.
                 progress: row.progress.unwrap_or_default() as f32,
                 title: reuse_text(&row.title, old.map(|row| &row.title)),
@@ -655,13 +662,15 @@ mod tests {
         rows[0].name = "New title.mkv".into();
         rows[0].meta = "Opus 128k".into();
         rows[0].status = ItemStatus::Completed;
-        rows[0].label = "Done".into();
+        rows[0].label = "Done in 4.2s".into();
         rows[0].bucket = Some(Bucket::Done);
         rows[0].title = "Completed".into();
         rows.swap(0, 1);
         rows.push(row("Show - 03.mkv", ".", Some(Bucket::Todo)));
         let mapped = map_rows(&rows, &[], QueueFilter::Done, &previous);
         assert_eq!(mapped, map_rows(&rows, &[], QueueFilter::Done, &[]));
+        // A static status doesn't tick: its label is measured as shown.
+        assert_eq!(mapped[1].label_shape, "Done in 4.2s");
         assert_eq!(
             mapped[0].num.as_str().as_ptr(),
             previous[0].num.as_str().as_ptr()

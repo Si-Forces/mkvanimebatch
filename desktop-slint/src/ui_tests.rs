@@ -887,9 +887,29 @@ fn status_labels_fit_their_measured_shape_without_elision() {
         None
     }
 
-    // Processing labels up to 100% and three-digit minutes (a Spin label past 99 minutes passes
-    // `.ep-status`'s 150px cap and elides, as the webview's does), and Done (Failed's label is also
-    // its filter chip's, which the search would find first; its mark is Done's 14px).
+    fn find_labelled(item: ItemRc, label: &str) -> Option<ItemRc> {
+        use i_slint_core::accessibility::AccessibleStringProperty;
+        if item.is_visible()
+            && item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref()
+                == Some(label)
+        {
+            return Some(item);
+        }
+        let mut child = item.first_child();
+        while let Some(c) = child {
+            let next = c.next_sibling();
+            if let Some(found) = find_labelled(c, label) {
+                return Some(found);
+            }
+            child = next;
+        }
+        None
+    }
+    // Processing labels up to 100% and three-digit minutes (past `.ep-status`'s 150px cap the
+    // digits decide: `Processing · 111m 11s` fits), and the outcomes with a mark. The search starts
+    // at the row, as Failed is also its filter chip's text.
     let min = |m: u64, s: u64| Some(std::time::Duration::from_secs(m * 60 + s));
     for (status, progress, elapsed, duration) in [
         (ItemStatus::Processing, Some(0.0), min(0, 0), None),
@@ -904,8 +924,10 @@ fn status_labels_fit_their_measured_shape_without_elision() {
         (ItemStatus::Processing, None, min(0, 59), None),
         (ItemStatus::Processing, None, min(1, 0), None),
         (ItemStatus::Processing, None, min(59, 59), None),
+        (ItemStatus::Processing, None, min(111, 11), None),
         (ItemStatus::Completed, None, None, Some(4.2)),
         (ItemStatus::Completed, None, None, Some(83.0)),
+        (ItemStatus::Error, None, None, None),
     ] {
         let label = presentation::status_label(status, progress, elapsed, duration);
         state.seq += 1;
@@ -917,7 +939,11 @@ fn status_labels_fit_their_measured_shape_without_elision() {
         window.ensure_tree_instantiated();
 
         let root = ItemRc::new_root(window.component());
-        let (laid_out, preferred) = find_text_widths(root, &label, &adapter).expect("status text");
+        let check = find_labelled(root, "Include Episode 01.mkv in the batch").expect("row check");
+        let body = check
+            .parent_item(i_slint_core::item_tree::ParentItemTraversalMode::FindAllParents)
+            .expect("row body");
+        let (laid_out, preferred) = find_text_widths(body, &label, &adapter).expect("status text");
         assert!(
             laid_out + 0.01 >= preferred,
             "status {label:?} elided: laid out {laid_out:.2}px < preferred {preferred:.2}px"

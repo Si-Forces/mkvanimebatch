@@ -23,7 +23,8 @@ export struct QueueRow {
     meta: string,
     meta-error: bool,
     label: string,
-    // What the status column measures in place of `label` (`queue::label_shape`).
+    // What the status column measures in place of `label`: a processing row's digit shape, else
+    // the label itself (`queue::map_rows`).
     label-shape: string,
     tone: RowTone,
     mark: RowMark,
@@ -408,8 +409,8 @@ component EpRow inherits Rectangle {
                 }
             }
 
-            // Measure the label's digit shape rather than the live `status-label`, so a progress
-            // tick dirties `status-width` and `pick.width` only when that shape changes, while
+            // Measure `label-shape` rather than the live `status-label`, so a progress tick dirties
+            // `status-width` and `pick.width` only when the label's digit shape changes, while
             // resizes and status changes update synchronously with zero lag.
             status-measure-text := Text {
                 x: 0;
