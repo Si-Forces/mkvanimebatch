@@ -773,7 +773,7 @@ fn episode_name_follows_resizes_and_status_width_changes() {
     let r = &mut Arc::make_mut(&mut state.remux.rows)[0];
     r.status = ItemStatus::Processing;
     r.progress = Some(20.0);
-    r.label = "20% · 12s elapsed".into();
+    r.label = "20% · 12s".into();
     publisher.show(&state);
     // One pre-render instantiation pass (what `WindowInner::draw_contents` runs before paint)
     // settles both the row update and the name's width in the same frame.
@@ -784,7 +784,28 @@ fn episode_name_follows_resizes_and_status_width_changes() {
         "narrowed on wider status in the same frame"
     );
     assert_eq!(name_width(), processing_immediate);
-    only(&app, "20% · 12s elapsed");
+    only(&app, "20% · 12s");
+
+    // At the narrowest window a spinning row still leaves the name room: the status column takes
+    // the label's own shape, not a worst-case reservation.
+    state.seq += 1;
+    let r = &mut Arc::make_mut(&mut state.remux.rows)[0];
+    r.progress = None;
+    r.label = "Processing · 0s".into();
+    publisher.show(&state);
+    assert!(
+        name_width() > 30.0,
+        "a spinning row keeps the name readable at 760px"
+    );
+    // A long Spin label whose shape reaches the 150px cap still leaves the name its ellipsis,
+    // inside the pick (`read_name_width` checks it ends at the pick's right edge).
+    state.seq += 1;
+    Arc::make_mut(&mut state.remux.rows)[0].label = "Processing · 11m 11s".into();
+    publisher.show(&state);
+    assert!(
+        name_width() > 0.0,
+        "the name keeps its ellipsis inside the pick"
+    );
 
     // Widening back also takes effect immediately with zero lag.
     app.window()
@@ -814,7 +835,7 @@ fn episode_name_follows_resizes_and_status_width_changes() {
 }
 
 #[test]
-fn live_status_templates_fit_valid_boundary_labels_without_elision() {
+fn status_labels_fit_their_measured_shape_without_elision() {
     use i_slint_core::items::{ComplexText, ItemRc, Orientation, SimpleText};
     use i_slint_core::window::WindowInner;
 
@@ -866,35 +887,37 @@ fn live_status_templates_fit_valid_boundary_labels_without_elision() {
         None
     }
 
-    for (progress, secs) in [
-        (Some(0.0), 0),
-        (Some(44.0), 44),
-        (Some(99.0), 59),
-        (Some(100.0), 59),
-        (Some(99.0), 60),
-        (Some(100.0), 59 * 60 + 59),
-        (None, 0),
-        (None, 59),
-        (None, 60),
-        (None, 59 * 60 + 59),
+    // Processing labels up to 100% and three-digit minutes (a Spin label past 99 minutes passes
+    // `.ep-status`'s 150px cap and elides, as the webview's does), and Done (Failed's label is also
+    // its filter chip's, which the search would find first; its mark is Done's 14px).
+    let min = |m: u64, s: u64| Some(std::time::Duration::from_secs(m * 60 + s));
+    for (status, progress, elapsed, duration) in [
+        (ItemStatus::Processing, Some(0.0), min(0, 0), None),
+        (ItemStatus::Processing, Some(44.0), min(0, 44), None),
+        (ItemStatus::Processing, Some(99.0), min(0, 59), None),
+        (ItemStatus::Processing, Some(100.0), min(0, 59), None),
+        (ItemStatus::Processing, Some(99.0), min(1, 0), None),
+        (ItemStatus::Processing, Some(100.0), min(59, 59), None),
+        (ItemStatus::Processing, Some(100.0), min(100, 44), None),
+        (ItemStatus::Processing, Some(100.0), min(200, 50), None),
+        (ItemStatus::Processing, None, min(0, 0), None),
+        (ItemStatus::Processing, None, min(0, 59), None),
+        (ItemStatus::Processing, None, min(1, 0), None),
+        (ItemStatus::Processing, None, min(59, 59), None),
+        (ItemStatus::Completed, None, None, Some(4.2)),
+        (ItemStatus::Completed, None, None, Some(83.0)),
     ] {
-        let label = presentation::status_label(
-            ItemStatus::Processing,
-            progress,
-            Some(std::time::Duration::from_secs(secs)),
-            None,
-        );
+        let label = presentation::status_label(status, progress, elapsed, duration);
         state.seq += 1;
         let r = &mut Arc::make_mut(&mut state.remux.rows)[0];
-        r.status = ItemStatus::Processing;
+        r.status = status;
         r.progress = progress;
         r.label = label.clone();
         publisher.show(&state);
         window.ensure_tree_instantiated();
 
         let root = ItemRc::new_root(window.component());
-        let (laid_out, preferred) =
-            find_text_widths(root, &label, &adapter).expect("live status text");
+        let (laid_out, preferred) = find_text_widths(root, &label, &adapter).expect("status text");
         assert!(
             laid_out + 0.01 >= preferred,
             "status {label:?} elided: laid out {laid_out:.2}px < preferred {preferred:.2}px"

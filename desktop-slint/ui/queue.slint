@@ -23,6 +23,8 @@ export struct QueueRow {
     meta: string,
     meta-error: bool,
     label: string,
+    // What the status column measures in place of `label` (`queue::label_shape`).
+    label-shape: string,
     tone: RowTone,
     mark: RowMark,
     // Percent, for the ring's arc.
@@ -299,7 +301,8 @@ component EpRow inherits Rectangle {
     callback scroll-into-view(under-pin: bool);
 
     // Progress updates replace the QueueRow. Copy the text, status and width-measuring fields
-    // separately so progress ticks don't invalidate the filename layer or resize the pick column.
+    // separately so progress ticks don't invalidate the filename layer or resize the pick column,
+    // unless the label's digit shape changes.
     property <EpisodeText> episode-text;
     property <string> status-label;
     property <string> status-measure;
@@ -316,12 +319,7 @@ component EpRow inherits Rectangle {
             selected: item.selected,
         };
         self.status-label = item.label;
-        // Static rows measure their exact label; live marks reserve one fixed worst-case template
-        // so progress, percentage and elapsed-time transitions (including 99%->100% and
-        // 59s->1m 0s) never dirty the episode text's cached layer.
-        self.status-measure = item.mark == RowMark.ring ? "000% · 00m 00s"
-            : item.mark == RowMark.spin ? "Processing · 00m 00s"
-            : item.label;
+        self.status-measure = item.label-shape;
         self.status-mark = item.mark;
         // Ring is 20px + 8px spacing; Glyph is 14px + 8px spacing.
         self.status-mark-width = item.mark == RowMark.ring || item.mark == RowMark.spin ? 20px + 8px
@@ -410,10 +408,9 @@ component EpRow inherits Rectangle {
                 }
             }
 
-            // Measure `status-measure` (exact label on static rows; fixed worst-case template on
-            // live processing rows) rather than the live `status-label` so progress ticks never
-            // dirty `status-width` or `pick.width`, while resizes and status changes update
-            // synchronously with zero lag.
+            // Measure the label's digit shape rather than the live `status-label`, so a progress
+            // tick dirties `status-width` and `pick.width` only when that shape changes, while
+            // resizes and status changes update synchronously with zero lag.
             status-measure-text := Text {
                 x: 0;
                 y: 0;
@@ -424,13 +421,15 @@ component EpRow inherits Rectangle {
                 accessible-role: none;
             }
             // .ep-row column metrics: padding 10px left / 4px right, 10px gaps, 16px checkbox,
-            // 22px reorder column, 44px number + 12px spacing minimum for pick, 150px status max.
+            // 22px reorder column, 150px status max; the pick keeps its text's minimum (the number,
+            // the gap and the name's ellipsis). A layout's minimum doesn't depend on its width, so
+            // it can't cycle with the status width that sets the pick's.
             property <length> pad-left: 10px;
             property <length> pad-right: 4px;
             property <length> gap: 10px;
             property <length> check-width: 16px;
             property <length> reorder-width: 22px;
-            property <length> pick-min-width: 44px + 12px;
+            property <length> pick-min-width: pick-text.min-width;
             property <length> status-max-width: 150px;
             property <length> pick-x: self.pad-left + self.check-width + self.gap;
             property <length> reorder-x: self.width - self.pad-right - self.reorder-width;
@@ -510,7 +509,7 @@ component EpRow inherits Rectangle {
                 accessible-description: root.item.meta;
                 clicked => { root.pick(); }
                 // Leaf Text opacity avoids an unbounded `save_layer` FBO on unselected rows.
-                HorizontalLayout {
+                pick-text := HorizontalLayout {
                     x: 0;
                     y: 0;
                     width: parent.width;

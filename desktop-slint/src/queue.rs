@@ -88,6 +88,15 @@ pub(crate) fn tone(tone: Tone) -> RowTone {
     }
 }
 
+/// `label` with each ASCII digit read as `0`, Onest's widest digit: what the status column
+/// measures, so its width holds while a progress label keeps that shape.
+fn label_shape(label: &str) -> String {
+    label
+        .chars()
+        .map(|c| if c.is_ascii_digit() { '0' } else { c })
+        .collect()
+}
+
 fn reuse_text(text: &str, previous: Option<&SharedString>) -> SharedString {
     previous
         .filter(|old| old.as_str() == text)
@@ -150,6 +159,10 @@ pub(crate) fn map_rows(
                 meta: reuse_text(&row.meta, old.map(|row| &row.meta)),
                 meta_error: row.meta_error,
                 label: reuse_text(label, old.map(|row| &row.label)),
+                label_shape: match old {
+                    Some(old) if old.label.as_str() == label => old.label_shape.clone(),
+                    _ => label_shape(label).into(),
+                },
                 tone: if row.selected {
                     tone(row.tone)
                 } else {
@@ -627,7 +640,9 @@ mod tests {
             ]
         );
         assert_eq!(mapped[0].progress, 40.0);
+        assert_eq!(mapped[0].label_shape, "00% · 0s");
         assert_eq!(mapped[3].label, NOT_IN_BATCH);
+        assert_eq!(mapped[3].label_shape, NOT_IN_BATCH);
     }
 
     #[test]
@@ -651,6 +666,11 @@ mod tests {
             mapped[0].num.as_str().as_ptr(),
             previous[0].num.as_str().as_ptr()
         );
+        // An unchanged label keeps its shape without measuring it again.
+        assert_eq!(
+            mapped[0].label_shape.as_str().as_ptr(),
+            previous[0].label_shape.as_str().as_ptr()
+        );
 
         let changed = &mut rows[0];
         changed.status = ItemStatus::Processing;
@@ -662,6 +682,7 @@ mod tests {
             mapped[0].name.as_str().as_ptr()
         );
         assert_eq!(next[0].label, "40%");
+        assert_eq!(next[0].label_shape, "00%");
     }
 
     /// Tab's way through the list: each shown row names the shown rows beside it, past the
