@@ -498,7 +498,7 @@ fn test_view_state_wire_shape() {
     let mut remux = ModeView {
         directory: Some(DirectoryIdentity::from_display_canonical("/anime")),
         scan: ScanView::Scanning {
-            directory: DirectoryIdentity::from_display_canonical("/anime"),
+            directory: "/anime".into(),
         },
         manifest_rev: 2,
         rows: Arc::new(vec![Row {
@@ -1066,7 +1066,7 @@ impl Inspector for FakeInspector {
         if path == "/slow" {
             tokio::time::sleep(SLOW).await;
         }
-        if path.starts_with("/gone") {
+        if path.starts_with("/gone") || path.starts_with(r"\\?\") {
             return Err("Invalid directory path: missing".into());
         }
         let trimmed = path.trim_end_matches("/.").trim_end_matches('/');
@@ -1076,7 +1076,7 @@ impl Inspector for FakeInspector {
     fn inspect(
         &self,
         id: u64,
-        identity: DirectoryIdentity,
+        path: String,
         no_cache: bool,
     ) -> impl Future<Output = Result<InspectionManifest, String>> + Send + use<> {
         self.ids.lock().unwrap().push(id);
@@ -1084,19 +1084,19 @@ impl Inspector for FakeInspector {
         self.inspected
             .lock()
             .unwrap()
-            .push((identity.as_str().to_string(), no_cache));
+            .push((path.clone(), no_cache));
         let manifests = Arc::clone(&self.manifests);
         async move {
             tokio::time::sleep(INSPECTION).await;
-            assert!(identity != "/panic", "inspector panicked");
-            if identity == "/cancelled" {
+            assert!(path != "/panic", "inspector panicked");
+            if path == "/cancelled" {
                 return Err(INSPECTION_CANCELLED.into());
             }
-            if identity == "/superseded" {
+            if path == "/superseded" {
                 return Err(INSPECTION_SUPERSEDED.into());
             }
-            let manifest = manifests.lock().unwrap().get(identity.as_str()).cloned();
-            manifest.ok_or_else(|| format!("cannot inspect {identity}"))
+            let manifest = manifests.lock().unwrap().get(&path).cloned();
+            manifest.ok_or_else(|| format!("cannot inspect {path}"))
         }
     }
 
@@ -1154,7 +1154,7 @@ async fn test_a_scan_shows_scanning_then_accepts_the_inspection_of_the_identity(
     assert_eq!(
         state.remux.scan,
         ScanView::Scanning {
-            directory: DirectoryIdentity::from_display_canonical("/anime")
+            directory: "/anime".into()
         }
     );
     assert_eq!(state.remux.count_text, "Scanning…");
@@ -1179,6 +1179,32 @@ async fn test_a_scan_shows_scanning_then_accepts_the_inspection_of_the_identity(
     assert_eq!(state.remux.manifest_rev, 1);
     assert_eq!(state.extract, empty(EXTRACT));
     assert_eq!(inspector.inspected(), [("/anime".to_string(), false)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_a_failed_identity_preserves_verbatim_prefix_and_never_reuses_stripped_directory() {
+    let inspector = FakeInspector::default().with("desktop-tauri", manifest_of(&["ep1"]));
+    let core = ready(RecordingPublisher::default(), inspector.clone());
+
+    assert_eq!(
+        core.dispatch(scan(REMUX, "desktop-tauri", false)).await,
+        Ok(true)
+    );
+    // Resolution fails for a verbatim-prefixed path on non-Windows: keep the raw input verbatim
+    // for inspection and never reuse the stripped directory's queue.
+    assert_eq!(
+        core.dispatch(scan(REMUX, r"\\?\desktop-tauri", false))
+            .await,
+        Ok(false)
+    );
+    assert_eq!(core.state().await.unwrap().remux.scan, ScanView::Failed);
+    assert_eq!(
+        inspector.inspected(),
+        [
+            ("desktop-tauri".to_string(), false),
+            (r"\\?\desktop-tauri".to_string(), false),
+        ]
+    );
 }
 
 #[tokio::test(start_paused = true)]

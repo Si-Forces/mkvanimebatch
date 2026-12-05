@@ -1069,7 +1069,7 @@ mod tests {
         let canonical_target = std::fs::canonicalize(target_dir.path()).unwrap();
         assert_ne!(snapshot_input_dir, linked_input_dir);
         assert_eq!(
-            std::fs::canonicalize(&snapshot_input_dir).unwrap(),
+            std::fs::canonicalize(snapshot_input_dir.as_str()).unwrap(),
             canonical_target
         );
 

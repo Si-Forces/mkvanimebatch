@@ -843,7 +843,7 @@ mod tests {
         assert_eq!(title(Some(""), &idle, &[]), Some("No episodes yet"));
         // A scan's own card, or rows, show instead.
         let scanning = ScanView::Scanning {
-            directory: crate::job::DirectoryIdentity::from_display_canonical("/anime"),
+            directory: "/anime".into(),
         };
         assert_eq!(title(Some("/anime"), &scanning, &[]), None);
         assert_eq!(title(Some("/anime"), &ScanView::Failed, &[]), None);
@@ -1074,7 +1074,7 @@ mod tests {
         assert_eq!(count_text(&ScanView::Idle, &[], None), "Ready");
         assert_eq!(count_text(&ScanView::Failed, &[], None), "Scan failed");
         let scanning = ScanView::Scanning {
-            directory: crate::job::DirectoryIdentity::from_display_canonical("/anime"),
+            directory: "/anime".into(),
         };
         assert_eq!(
             count_text(&scanning, &rows(ItemStatus::Queued), None),
@@ -1315,7 +1315,7 @@ mod tests {
     fn test_run_is_disabled_while_its_queue_scans_or_another_mode_holds_the_batch() {
         let mut view = remux_view();
         view.scan = ScanView::Scanning {
-            directory: crate::job::DirectoryIdentity::from_display_canonical("/anime"),
+            directory: "/anime".into(),
         };
         let idle = Hold::default();
         let scanning = controls(PipelineMode::Remux, &view, &idle);

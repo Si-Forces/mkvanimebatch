@@ -442,7 +442,7 @@ pub(crate) mod tests {
         fn inspect(
             &self,
             _: u64,
-            _: mkv_desktop_core::DirectoryIdentity,
+            _: String,
             _: bool,
         ) -> impl Future<Output = Result<InspectionManifest, String>> + Send + use<> {
             let item = |id: &str| ManifestItem {
@@ -489,7 +489,7 @@ pub(crate) mod tests {
         fn inspect(
             &self,
             id: u64,
-            path: mkv_desktop_core::DirectoryIdentity,
+            path: String,
             force: bool,
         ) -> impl Future<Output = Result<InspectionManifest, String>> + Send + use<> {
             Episodes.inspect(id, path, force)

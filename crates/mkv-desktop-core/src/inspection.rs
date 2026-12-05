@@ -28,7 +28,7 @@ pub trait Inspector: Send + Sync + 'static {
         path: String,
     ) -> impl Future<Output = Result<DirectoryIdentity, String>> + Send;
 
-    /// The Inspection Manifest of the directory `identity` names, bypassing the inspect cache
+    /// The Inspection Manifest of the directory `path` names, bypassing the inspect cache
     /// when `no_cache`. `id` numbers the inspection: the in-flight registry's, in the order the
     /// actor started them. The call itself runs on the actor and schedules the inspection, so a
     /// Stop can name it from then on; the future it returns borrows nothing and runs off the actor.
@@ -40,7 +40,7 @@ pub trait Inspector: Send + Sync + 'static {
     fn inspect(
         &self,
         id: u64,
-        identity: DirectoryIdentity,
+        path: String,
         no_cache: bool,
     ) -> impl Future<Output = Result<InspectionManifest, String>> + Send + use<Self>;
 
@@ -77,7 +77,7 @@ impl Inspector for EngineInspector {
     fn inspect(
         &self,
         id: u64,
-        identity: DirectoryIdentity,
+        path: String,
         no_cache: bool,
     ) -> impl Future<Output = Result<InspectionManifest, String>> + Send + use<> {
         let (scan, cache) = (Arc::clone(&self.scan), self.cache.clone());
@@ -89,7 +89,7 @@ impl Inspector for EngineInspector {
                 // A closing app refuses before it touches the path. Canonicalizing runs before
                 // `begin` takes the start lock, whose guard cannot be held across this await.
                 scan.ensure_accepting_starts()?;
-                let (dir, identity) = canonicalize_directory(identity.into_string()).await?;
+                let (dir, identity) = canonicalize_directory(path).await?;
                 let cancel_token = inspection.begin(&dir)?;
                 let cache = if no_cache {
                     None
@@ -118,9 +118,48 @@ impl Inspector for EngineInspector {
     }
 }
 
-/// The key two scans share an inspection by: the Directory Identity and whether the inspect cache
+/// A scan's directory target after identity resolution: either a canonical [`DirectoryIdentity`]
+/// or the untouched user-typed path when resolution failed (kept verbatim so inspection fails on
+/// the exact typed path and never reuses another directory's queue).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ScanTarget {
+    Resolved(DirectoryIdentity),
+    Raw(String),
+}
+
+impl ScanTarget {
+    pub fn resolved(&self) -> Option<&DirectoryIdentity> {
+        match self {
+            Self::Resolved(id) => Some(id),
+            Self::Raw(_) => None,
+        }
+    }
+
+    pub fn into_resolved(self) -> Option<DirectoryIdentity> {
+        match self {
+            Self::Resolved(id) => Some(id),
+            Self::Raw(_) => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Resolved(id) => id.as_str(),
+            Self::Raw(raw) => raw.as_str(),
+        }
+    }
+
+    pub fn into_string(self) -> String {
+        match self {
+            Self::Resolved(id) => id.into_string(),
+            Self::Raw(raw) => raw,
+        }
+    }
+}
+
+/// The key two scans share an inspection by: the scan target and whether the inspect cache
 /// is bypassed.
-pub type InspectionKey = (DirectoryIdentity, bool);
+pub type InspectionKey = (ScanTarget, bool);
 
 /// The in-flight registry: every running inspection with the scans waiting on it (`W`). A scan
 /// joins the running inspection of its key; a forced scan always starts a new one, which later
@@ -178,7 +217,10 @@ mod tests {
     use crate::control::INSPECTION_SUPERSEDED;
 
     fn key(path: &str) -> InspectionKey {
-        (DirectoryIdentity::from_display_canonical(path), false)
+        (
+            ScanTarget::Resolved(DirectoryIdentity::from_display_canonical(path)),
+            false,
+        )
     }
 
     #[test]
@@ -224,7 +266,10 @@ mod tests {
         let cached = in_flight.join(key("/release"), false, "cached").unwrap();
         let bypass = in_flight
             .join(
-                (DirectoryIdentity::from_display_canonical("/release"), true),
+                (
+                    ScanTarget::Resolved(DirectoryIdentity::from_display_canonical("/release")),
+                    true,
+                ),
                 false,
                 "bypass",
             )
@@ -232,7 +277,10 @@ mod tests {
         assert_ne!(cached, bypass);
         assert_eq!(
             in_flight.join(
-                (DirectoryIdentity::from_display_canonical("/release"), true),
+                (
+                    ScanTarget::Resolved(DirectoryIdentity::from_display_canonical("/release")),
+                    true,
+                ),
                 false,
                 "bypass2"
             ),
@@ -278,7 +326,7 @@ mod tests {
 
         // The identity names the same real directory, in the display form.
         assert_eq!(
-            std::fs::canonicalize(&identity).unwrap(),
+            std::fs::canonicalize(identity.as_str()).unwrap(),
             std::fs::canonicalize(tmp.path()).unwrap()
         );
         assert!(!identity.starts_with(r"\\?\"), "{identity}");
@@ -297,12 +345,7 @@ mod tests {
         let spelled = tmp.path().join(".").to_string_lossy().into_owned();
         let inspector = engine();
 
-        let manifest = block_on(inspector.inspect(
-            1,
-            DirectoryIdentity::from_display_canonical(&spelled),
-            true,
-        ))
-        .unwrap();
+        let manifest = block_on(inspector.inspect(1, spelled.clone(), true)).unwrap();
         let identity = block_on(inspector.identity(spelled)).unwrap();
 
         assert_eq!(
@@ -320,11 +363,7 @@ mod tests {
         let newer = inspector.scan.schedule(2);
         newer.begin(tmp.path()).unwrap();
 
-        let older = block_on(inspector.inspect(
-            1,
-            DirectoryIdentity::from_canonical_path(tmp.path()),
-            true,
-        ));
+        let older = block_on(inspector.inspect(1, tmp.path().to_string_lossy().into_owned(), true));
         assert_eq!(older.unwrap_err(), INSPECTION_SUPERSEDED);
     }
 
@@ -334,8 +373,7 @@ mod tests {
         let inspector = engine();
 
         // Not yet polled: a Stop that names it already finds it, and so waits on it.
-        let inspection =
-            inspector.inspect(7, DirectoryIdentity::from_canonical_path(tmp.path()), true);
+        let inspection = inspector.inspect(7, tmp.path().to_string_lossy().into_owned(), true);
         let wait = std::time::Duration::from_millis(20);
         let error = inspector.scan.stop_inspection(7, wait).unwrap_err();
         assert!(error.contains("Timed out"), "{error}");
@@ -367,12 +405,7 @@ mod tests {
 
         let error = block_on(inspector.identity(missing.clone())).unwrap_err();
         assert!(error.starts_with("Invalid directory path: "), "{error}");
-        let error = block_on(inspector.inspect(
-            1,
-            DirectoryIdentity::from_display_canonical(&missing),
-            true,
-        ))
-        .unwrap_err();
+        let error = block_on(inspector.inspect(1, missing, true)).unwrap_err();
         assert!(error.starts_with("Invalid directory path: "), "{error}");
     }
 }

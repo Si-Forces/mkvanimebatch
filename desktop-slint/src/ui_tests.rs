@@ -1024,7 +1024,7 @@ fn each_mode_keeps_its_scroll_and_a_new_folder_starts_at_the_top() {
     // Another folder: the scanning card, then its rows, from the top.
     state.seq = 1;
     state.remux.scan = ScanView::Scanning {
-        directory: DirectoryIdentity::from_display_canonical("/c"),
+        directory: "/c".into(),
     };
     publisher.show(&state);
     only(&app, "Scanning folder");
@@ -1043,7 +1043,7 @@ fn each_mode_keeps_its_scroll_and_a_new_folder_starts_at_the_top() {
     let mut scanning = state.clone();
     scanning.seq = 3;
     scanning.remux.scan = ScanView::Scanning {
-        directory: DirectoryIdentity::from_display_canonical("/d"),
+        directory: "/d".into(),
     };
     state.seq = 4;
     state.remux.rows = rows("d");
@@ -2405,7 +2405,7 @@ fn the_window_keys_work_after_the_card_drops_its_focused_button() {
     scanning.seq += 1;
     scanning.remux.empty = None;
     scanning.remux.scan = ScanView::Scanning {
-        directory: DirectoryIdentity::from_display_canonical("/media/Show"),
+        directory: "/media/Show".into(),
     };
     publisher.show(&scanning);
     frame(&app);
@@ -5406,7 +5406,7 @@ fn reduce_motion_stops_the_spinning_rings() {
     let mut scanning = ViewState::new(None);
     scanning.remux.empty = None;
     scanning.remux.scan = ScanView::Scanning {
-        directory: DirectoryIdentity::from_display_canonical("/media/Show"),
+        directory: "/media/Show".into(),
     };
     apply(&app, &scanning);
     assert!(animated(), "the spinner spins");
@@ -5656,7 +5656,7 @@ fn the_scanning_card_spins_a_26px_ring() {
     let mut state = ViewState::new(None);
     state.remux.empty = None;
     state.remux.scan = ScanView::Scanning {
-        directory: DirectoryIdentity::from_display_canonical("/media/Show"),
+        directory: "/media/Show".into(),
     };
     apply(&app, &state);
     app.show().unwrap();
@@ -7457,7 +7457,7 @@ fn queue_header_crumbs_tooltip_hides_when_crumbs_clear() {
     // A scan card covers only the list, not the header: header crumbs keep their card.
     state.seq += 1;
     state.remux.scan = ScanView::Scanning {
-        directory: DirectoryIdentity::from_display_canonical("/media/Season 2"),
+        directory: "/media/Season 2".into(),
     };
     publisher.show(&state);
     frame(&app);
@@ -7511,7 +7511,7 @@ fn scan_card_over_existing_queue_hides_row_status_tooltip() {
     // Scan card covers the existing rows without resetting them.
     state.seq += 1;
     state.remux.scan = ScanView::Scanning {
-        directory: DirectoryIdentity::from_display_canonical("/media/Next"),
+        directory: "/media/Next".into(),
     };
     publisher.show(&state);
     frame(&app);

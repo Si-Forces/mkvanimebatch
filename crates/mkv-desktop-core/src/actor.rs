@@ -15,7 +15,7 @@ use crate::control::{
 };
 use crate::coordinator::{JobCoordinator, Phase};
 use crate::draft::{DraftChanges, SettingsDraft, StepField};
-use crate::inspection::{EngineInspector, InFlight, Inspector};
+use crate::inspection::{EngineInspector, InFlight, Inspector, ScanTarget};
 use crate::inspector::{
     inspected_row, inspector_view, subtitle_assignment, InspectorView, SubtitleFields,
 };
@@ -303,7 +303,7 @@ pub enum ScanView {
     #[default]
     Idle,
     Scanning {
-        directory: DirectoryIdentity,
+        directory: String,
     },
     /// The last scan failed; the rows are those from before it.
     Failed,
@@ -322,11 +322,11 @@ enum Msg {
     GetState(oneshot::Sender<ViewState>),
     GetLog(PipelineMode, oneshot::Sender<LogView>),
     Dispatch(Intent, Reply),
-    /// A scan's path resolved to `directory` (display-normalized as typed when it has no identity).
+    /// A scan's path resolved to `target` (raw as typed when it has no identity).
     Resolved {
         mode: PipelineMode,
         request: u64,
-        directory: DirectoryIdentity,
+        target: ScanTarget,
         force: bool,
         no_cache: bool,
         reply: ScanReply,
@@ -566,7 +566,7 @@ impl ModeState {
 struct Waiter {
     mode: PipelineMode,
     token: u64,
-    directory: DirectoryIdentity,
+    target: ScanTarget,
     reply: ScanReply,
 }
 
@@ -770,11 +770,11 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             Msg::Resolved {
                 mode,
                 request,
-                directory,
+                target,
                 force,
                 no_cache,
                 reply,
-            } => self.resolved(mode, request, directory, force, no_cache, reply),
+            } => self.resolved(mode, request, target, force, no_cache, reply),
             Msg::Inspected { id, result } => self.inspected(id, result),
             Msg::JobStarted(job) => {
                 if let Some(start) = self
@@ -1116,16 +1116,17 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         let inspector = Arc::clone(&self.inspector);
         let inbox = self.inbox.clone();
         self.runtime.spawn(async move {
-            // A path with no identity is inspected as typed, and the inspection reports why.
-            let directory = inspector
+            // A path with no identity is inspected as typed, untouched, so the inspection reports
+            // the error on the exact input and never reuses another directory's queue.
+            let target = inspector
                 .identity(path.clone())
                 .await
-                .unwrap_or_else(|_| DirectoryIdentity::fallback_unnormalized(&path));
+                .map_or_else(|_| ScanTarget::Raw(path), ScanTarget::Resolved);
             if let Some(inbox) = inbox.upgrade() {
                 let _ = inbox.send(Msg::Resolved {
                     mode,
                     request,
-                    directory,
+                    target,
                     force,
                     no_cache,
                     reply,
@@ -1134,13 +1135,13 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         });
     }
 
-    /// Continues a scan whose path resolved: reuses the manifest held for `directory` unless
-    /// `force`, else inspects it, sharing an inspection already in flight for the same key.
+    /// Continues a scan whose path resolved: reuses the manifest held for a resolved identity
+    /// unless `force`, else inspects it, sharing an inspection already in flight for the same key.
     fn resolved(
         &mut self,
         mode: PipelineMode,
         request: u64,
-        directory: DirectoryIdentity,
+        target: ScanTarget,
         force: bool,
         no_cache: bool,
         reply: ScanReply,
@@ -1175,7 +1176,11 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         }
         let state = self.mode(mode);
         state.token += 1;
-        if !force && state.queue.reuse(&directory) {
+        if !force
+            && target
+                .resolved()
+                .is_some_and(|directory| state.queue.reuse(directory))
+        {
             state.scan = ScanView::Idle;
             self.touch(mode);
             self.clear_snapshot(mode);
@@ -1183,21 +1188,21 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         }
         let token = state.token;
         state.scan = ScanView::Scanning {
-            directory: directory.clone(),
+            directory: target.as_str().to_string(),
         };
         self.touch(mode);
         let waiter = Waiter {
             mode,
             token,
-            directory: directory.clone(),
+            target: target.clone(),
             reply,
         };
-        let key = (directory.clone(), no_cache);
+        let key = (target.clone(), no_cache);
         let Some(id) = self.in_flight.join(key, force, waiter) else {
             return;
         };
         // Scheduled here, on the actor, so it is pending before the start's Stop can name it.
-        let inspection = self.inspector.inspect(id, directory, no_cache);
+        let inspection = self.inspector.inspect(id, target.into_string(), no_cache);
         // What the start's Stop cancels.
         if let Some(start) = preflight.and_then(|attempt| self.current(attempt)) {
             start.inspection = Some(id);
@@ -1261,8 +1266,9 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                     .get("canonical_dir")
                     .and_then(|dir| dir.as_str())
                     .filter(|dir| !dir.is_empty())
-                    .map_or(waiter.directory, DirectoryIdentity::from_display_canonical);
-                state.queue.accept(Arc::clone(manifest), directory)
+                    .map(DirectoryIdentity::from_display_canonical)
+                    .or_else(|| waiter.target.into_resolved());
+                directory.is_some_and(|dir| state.queue.accept(Arc::clone(manifest), dir))
             });
             if accepted {
                 state.scan = ScanView::Idle;

@@ -1,5 +1,10 @@
 //! Core domain and batch pipeline for anime fansub collections.
 
+#[cfg(panic = "abort")]
+compile_error!(
+    "keep panic = \"unwind\" so engine workers and the desktop bridge isolate item panics as JoinErrors"
+);
+
 pub mod assets;
 mod cpu;
 pub mod domain;

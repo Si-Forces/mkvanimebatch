@@ -11,7 +11,6 @@ use mkv_core::pipeline::{
 };
 use mkv_core::request::EffectiveSettings;
 use serde::Serialize;
-use std::borrow::Borrow;
 use std::fmt;
 use std::future::Future;
 use std::ops::Deref;
@@ -494,12 +493,6 @@ impl DirectoryIdentity {
         Self(display_canonical_path(path.as_ref()))
     }
 
-    /// Wraps a raw user-typed path when canonicalization fails, so the inspector still
-    /// runs on it and surfaces the underlying filesystem error to the user.
-    pub(crate) fn fallback_unnormalized(path: &str) -> Self {
-        Self(display_canonical_path(path))
-    }
-
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -519,18 +512,6 @@ impl Deref for DirectoryIdentity {
 
 impl AsRef<str> for DirectoryIdentity {
     fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl AsRef<Path> for DirectoryIdentity {
-    fn as_ref(&self) -> &Path {
-        Path::new(&self.0)
-    }
-}
-
-impl Borrow<str> for DirectoryIdentity {
-    fn borrow(&self) -> &str {
         &self.0
     }
 }

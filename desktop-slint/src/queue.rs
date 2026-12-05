@@ -234,7 +234,7 @@ fn card(view: &ModeView, rows_shown: bool) -> Option<Card<'_>> {
         ScanView::Scanning { directory }
             if rows_shown
                 && !view.rows.is_empty()
-                && view.directory.as_ref() == Some(directory) =>
+                && view.directory.as_deref() == Some(directory.as_str()) =>
         {
             None
         }
@@ -803,7 +803,7 @@ mod tests {
 
         view.empty = None;
         view.scan = ScanView::Scanning {
-            directory: DirectoryIdentity::from_display_canonical("/media/Show"),
+            directory: "/media/Show".into(),
         };
         let head = map_head(&view, QueueFilter::All, false);
         assert!(head.card_shown && head.card_spinner);
@@ -825,7 +825,7 @@ mod tests {
         // The filter shows none of the kept rows, but the card replaces them, so it says nothing.
         assert!(!head.filter_empty);
         view.scan = ScanView::Scanning {
-            directory: DirectoryIdentity::from_display_canonical("/media/Other"),
+            directory: "/media/Other".into(),
         };
         assert!(!map_head(&view, QueueFilter::Failed, true).filter_empty);
         // With the rows shown, it says so.
@@ -849,7 +849,7 @@ mod tests {
             list.take().head.map(|head| head.card_shown)
         };
         let rescan = || ScanView::Scanning {
-            directory: DirectoryIdentity::from_display_canonical("/media/Show"),
+            directory: "/media/Show".into(),
         };
         assert_eq!(shown(ScanView::Idle), Some(false));
         assert_eq!(shown(rescan()), Some(false));
@@ -1020,7 +1020,7 @@ mod tests {
         let scanning = |list: &mut ModeList, view: &ModeView| {
             let mut card = view.clone();
             card.scan = ScanView::Scanning {
-                directory: DirectoryIdentity::from_display_canonical("/c"),
+                directory: "/c".into(),
             };
             list.put(card, None);
         };

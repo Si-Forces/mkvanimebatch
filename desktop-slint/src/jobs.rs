@@ -431,7 +431,7 @@ pub(crate) mod tests {
         fn inspect(
             &self,
             _: u64,
-            _: mkv_desktop_core::DirectoryIdentity,
+            _: String,
             _: bool,
         ) -> impl Future<Output = Result<InspectionManifest, String>> + Send + use<> {
             std::future::pending()

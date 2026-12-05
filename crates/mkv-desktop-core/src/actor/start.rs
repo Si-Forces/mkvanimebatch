@@ -775,7 +775,7 @@ mod tests {
         assert_eq!(
             state.remux.scan,
             ScanView::Scanning {
-                directory: crate::job::DirectoryIdentity::from_display_canonical("/anime")
+                directory: "/anime".into()
             }
         );
         assert_eq!(state.remux.rows, rows);
@@ -875,7 +875,7 @@ mod tests {
         assert_eq!(
             core.state().await.unwrap().extract.scan,
             ScanView::Scanning {
-                directory: crate::job::DirectoryIdentity::from_display_canonical("/anime")
+                directory: "/anime".into()
             }
         );
         assert_eq!(newer.await.unwrap(), Ok(true));
@@ -1296,7 +1296,7 @@ mod tests {
         let job = ended.job.unwrap();
         assert_eq!(job.mode, "extract");
         assert_eq!(
-            std::fs::canonicalize(&job.input_dir).unwrap(),
+            std::fs::canonicalize(job.input_dir.as_str()).unwrap(),
             std::fs::canonicalize(tmp.path()).unwrap()
         );
     }

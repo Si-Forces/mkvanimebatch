@@ -124,7 +124,7 @@ check() {
 
   for f in "${js[@]}"; do
     # theme-init.js and os-detect.js load as classic scripts in index.html; the rest are modules.
-    case "$f" in */theme-init.js | */os-detect.js) input_type=commonjs ;; *) input_type=module ;; esac
+    case "$f" in desktop-tauri/ui/os-detect.js | desktop-tauri/ui/theme-init.js) input_type=commonjs ;; *) input_type=module ;; esac
     node --check --input-type="$input_type" < "$f" ||
       { echo "❌ [jj-gate] node --check failed: $f" >&2; fail=1; }
   done

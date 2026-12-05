@@ -438,7 +438,7 @@ mod tests {
         let mut scanning = next(&empty);
         scanning.remux.directory = Some(DirectoryIdentity::from_display_canonical("/anime"));
         scanning.remux.scan = ScanView::Scanning {
-            directory: DirectoryIdentity::from_display_canonical("/anime"),
+            directory: "/anime".into(),
         };
         scanning.remux.empty = None;
         let mut scanned = next(&scanning);

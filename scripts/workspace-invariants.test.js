@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import { execFileSync, spawnSync } from "node:child_process";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -236,11 +237,11 @@ function checkUnsafeCodePolicy(rootCargoToml, memberManifests) {
   }
 }
 
-function checkSlintUiGeneratedOnly(srcFiles, libRsContent) {
+function checkSlintUiGeneratedOnly(rsFiles, libRsContent) {
   assert.deepEqual(
-    srcFiles,
-    ["lib.rs"],
-    `desktop-slint/ui/src/ must hold only generated lib.rs, no hand-written files (ADR-0017); found: ${srcFiles.join(", ")}`,
+    rsFiles,
+    ["build.rs", "src/lib.rs"],
+    `desktop-slint/ui/ must contain only build.rs and generated src/lib.rs, no hand-written Rust files (ADR-0017); found: ${rsFiles.join(", ")}`,
   );
   const stripped = stripRustCommentsAndStrings(libRsContent).trim();
   assert.equal(
@@ -267,23 +268,34 @@ test("M1: workspace enforces unsafe_code = forbid (deny + generated-only in desk
   }
   checkUnsafeCodePolicy(rootCargo, memberManifests);
 
-  const slintUiSrcDir = path.join(ROOT, "desktop-slint/ui/src");
-  const srcFiles = listFilesRecursive(slintUiSrcDir);
-  checkSlintUiGeneratedOnly(srcFiles, readUtf8("desktop-slint/ui/src/lib.rs"));
+  const slintUiDir = path.join(ROOT, "desktop-slint/ui");
+  const rsFiles = listFilesRecursive(slintUiDir).filter((f) => f.endsWith(".rs"));
+  checkSlintUiGeneratedOnly(rsFiles, readUtf8("desktop-slint/ui/src/lib.rs"));
 });
 
 // ── M2: panic = "unwind" across all Cargo profiles ───────────────────────────
+
+const TOML_KEY_PANIC = '(?:"panic"|\'panic\'|\\bpanic\\b)';
+const TOML_KEY_PROFILE = '(?:"profile"|\'profile\'|\\bprofile\\b)';
+const TOML_SEG = '(?:[A-Za-z0-9_-]+|"[^"]+"|\'[^\']+\')';
+const IN_PROFILE_PANIC_RE = new RegExp(`(?:^|[\\s.{,])${TOML_KEY_PANIC}\\s*=\\s*["']([^"']+)["']`);
+const DOTTED_PROFILE_PANIC_RE = new RegExp(
+  `(?:^|[\\s{,])${TOML_KEY_PROFILE}\\s*\\.\\s*${TOML_SEG}\\s*\\.\\s*${TOML_KEY_PANIC}\\s*=\\s*["']([^"']+)["']`,
+);
+const INLINE_PROFILE_PANIC_RE = new RegExp(
+  `(?:^|[\\s{,])${TOML_KEY_PROFILE}\\s*\\.\\s*${TOML_SEG}\\s*=\\s*\\{[^}]*${TOML_KEY_PANIC}\\s*=\\s*["']([^"']+)["']`,
+);
 
 function checkPanicUnwindPolicy(manifests) {
   for (const [manifestPath, content] of Object.entries(manifests)) {
     const sections = parseTomlSections(content);
     for (const section of sections) {
-      const inProfile = section.header === "profile" || section.header.startsWith("profile.");
+      const firstSeg = section.header.split(".")[0].trim().replace(/^["']|["']$/g, "");
+      const inProfile = firstSeg === "profile";
       for (const line of section.lines) {
         const m = inProfile
-          ? line.match(/\bpanic\s*=\s*["']([^"']+)["']/)
-          : line.match(/\bprofile\.[A-Za-z0-9_-]+\.panic\s*=\s*["']([^"']+)["']/) ||
-            line.match(/\bprofile\.[A-Za-z0-9_-]+\s*=\s*\{[^}]*\bpanic\s*=\s*["']([^"']+)["']/);
+          ? line.match(IN_PROFILE_PANIC_RE)
+          : line.match(DOTTED_PROFILE_PANIC_RE) || line.match(INLINE_PROFILE_PANIC_RE);
         if (m && m[1] !== "unwind") {
           assert.fail(
             `${manifestPath} sets panic = "${m[1]}"; keep panic = "unwind" so engine workers and the desktop bridge isolate item panics as JoinErrors`,
@@ -355,36 +367,69 @@ function checkNoPythonOrNodeToolchain(files) {
   );
 }
 
-test("M3: repository contains no Python or Node toolchain/bundler files (ADR-0010)", () => {
+const FORBIDDEN_BUILD_HOOK_RE =
+  /\b(?:npm|npx|pnpm|yarn|bun|bunx|vite|webpack|rollup|esbuild|parcel|babel|tsc|python|python3|pip|pip3|uv|poetry)\b/i;
+
+function checkTauriBuildConfig(tauriConfJson, confPath = "desktop-tauri/src-tauri/tauri.conf.json") {
+  const conf = JSON.parse(tauriConfJson);
+  const build = conf.build ?? {};
+  for (const hookKey of ["beforeBuildCommand", "beforeDevCommand", "beforeBundleCommand"]) {
+    const raw = build[hookKey];
+    const cmd = typeof raw === "string" ? raw : typeof raw?.script === "string" ? raw.script : "";
+    if (cmd && FORBIDDEN_BUILD_HOOK_RE.test(cmd)) {
+      assert.fail(
+        `${confPath} build.${hookKey} invokes a forbidden bundler/package-manager/Python command (ADR-0010): ${cmd}`,
+      );
+    }
+  }
+}
+
+test("M3: repository contains no Python or Node toolchain/bundler files or Tauri build hooks (ADR-0010)", () => {
   checkNoPythonOrNodeToolchain(repoFiles());
+  checkTauriBuildConfig(readUtf8("desktop-tauri/src-tauri/tauri.conf.json"));
 });
 
 // ── M4: Classic vs ES-module script loading, full JS syntax check & hook sync ─
 
+function parseHtmlAttrs(attrText) {
+  const attrs = new Map();
+  const re = /([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  for (const m of attrText.matchAll(re)) {
+    const name = m[1].toLowerCase();
+    const value = m[2] ?? m[3] ?? m[4] ?? "";
+    attrs.set(name, value);
+  }
+  return attrs;
+}
+
 function extractClassicUiScripts(indexHtml) {
   const classic = [];
-  const tags = indexHtml.match(/<script\b[^>]*>/gi) ?? [];
-  for (const tag of tags) {
-    const srcMatch = tag.match(/\bsrc=["']([^"']+)["']/i);
-    if (!srcMatch) continue;
-    const isModule = /\btype=["']module["']/i.test(tag);
-    if (!isModule) {
-      classic.push(srcMatch[1].replace(/^\.\//, ""));
+  for (const m of indexHtml.matchAll(/<script\b([^>]*)>/gi)) {
+    const attrs = parseHtmlAttrs(m[1]);
+    const src = attrs.get("src");
+    if (!src) continue;
+    const type = (attrs.get("type") ?? "").trim().toLowerCase();
+    if (type !== "module") {
+      classic.push(path.posix.normalize(`desktop-tauri/ui/${src}`));
     }
   }
   return classic.sort();
 }
 
-function extractHookClassicBasenames(scriptText, scriptName) {
+function extractHookClassicPaths(scriptText, scriptName) {
   const m = scriptText.match(/case\s+"\$f"\s+in\s+([^\n)]+)\)\s+input_type=commonjs\s*;;/);
   assert.ok(m, `${scriptName} must classify classic scripts with input_type=commonjs`);
   const patterns = m[1]
     .split("|")
     .map((p) => p.trim())
     .filter(Boolean);
-  return patterns
-    .map((p) => p.replace(/^\*\//, ""))
-    .sort();
+  for (const p of patterns) {
+    assert.ok(
+      !p.includes("*"),
+      `${scriptName} commonjs case must list exact repo-relative paths, not globs: ${p}`,
+    );
+  }
+  return patterns.sort();
 }
 
 function syntaxCheckJs(relPath, content, inputType) {
@@ -398,15 +443,20 @@ function syntaxCheckJs(relPath, content, inputType) {
     0,
     `node --check --input-type=${inputType} failed for ${relPath}:\n${res.stderr}`,
   );
+  if (inputType === "commonjs") {
+    // node --check --input-type=commonjs wraps sources in a CJS function body, so top-level
+    // `return;` would slip past it even though browsers reject it in classic <script> tags.
+    new vm.Script(content, { filename: relPath });
+  }
 }
 
 function checkHookClassicSync(classicScripts, hookTexts) {
   for (const [hookPath, scriptText] of Object.entries(hookTexts)) {
-    const hookClassic = extractHookClassicBasenames(scriptText, hookPath);
+    const hookClassic = extractHookClassicPaths(scriptText, hookPath);
     assert.deepEqual(
       hookClassic,
       classicScripts,
-      `${hookPath} commonjs case must match classic <script> tags in desktop-tauri/ui/index.html`,
+      `${hookPath} commonjs case must match classic <script> paths in desktop-tauri/ui/index.html`,
     );
   }
 }
@@ -420,7 +470,7 @@ test("M4: all UI and script JS files pass node --check in their actual script mo
     "scripts/jj-gate.sh": readUtf8("scripts/jj-gate.sh"),
   });
 
-  const classicSet = new Set(classicScripts.map((s) => `desktop-tauri/ui/${s}`));
+  const classicSet = new Set(classicScripts);
   const uiJs = listFilesRecursive(path.join(ROOT, "desktop-tauri/ui"), "desktop-tauri/ui").filter((f) =>
     f.endsWith(".js"),
   );
@@ -454,7 +504,11 @@ function checkMkvCoreMediaToolBoundary(coreSrcFiles) {
       );
       continue;
     }
-    if (/\bCommand\s*::\s*new\b/.test(stripped) || /\bprocess\s*::\s*Command\b/.test(stripped)) {
+    if (
+      /\bCommand\s*::\s*new\b/.test(stripped) ||
+      /\bprocess\s*::\s*Command\b/.test(stripped) ||
+      /\bprocess\s*::\s*\{[^}]*\bCommand\b/.test(stripped)
+    ) {
       directSpawns.push(relPath);
     }
   }
@@ -518,16 +572,25 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
       "desktop-slint/ui/Cargo.toml": '[lints.rust]\nunsafe_code = "allow"\n',
     }),
   );
-  assert.throws(() => checkSlintUiGeneratedOnly(["lib.rs", "extra.rs"], "slint::include_modules!();"));
-  assert.throws(() => checkSlintUiGeneratedOnly(["lib.rs"], "slint::include_modules!();\npub fn hand() {}\n"));
+  assert.throws(() =>
+    checkSlintUiGeneratedOnly(["build.rs", "examples/hand.rs", "src/lib.rs"], "slint::include_modules!();"),
+  );
+  assert.throws(() =>
+    checkSlintUiGeneratedOnly(["build.rs", "src/lib.rs", "tests/hand.rs"], "slint::include_modules!();"),
+  );
+  assert.throws(() =>
+    checkSlintUiGeneratedOnly(["build.rs", "src/lib.rs"], "slint::include_modules!();\npub fn hand() {}\n"),
+  );
 
-  // M2: panic = "abort" across table, nested [profile], dotted key, inline table, and .cargo/config.toml
+  // M2: panic = "abort" across table, quoted keys, nested [profile], dotted key, inline table, and .cargo/config.toml
   for (const [manifest, body] of [
     ["Cargo.toml", '[profile.release]\npanic = "abort"\n'],
+    ["Cargo.toml", '[profile.release]\n"panic" = "abort"\n'],
+    ["Cargo.toml", '["profile".release]\n\'panic\' = \'abort\'\n'],
     ["Cargo.toml", '[profile]\nrelease.panic = "abort"\n'],
     ["Cargo.toml", '[profile]\nrelease = { panic = "abort" }\n'],
     ["Cargo.toml", 'profile.release.panic = "abort"\n'],
-    ["Cargo.toml", 'profile.release = { panic = "abort" }\n'],
+    ["Cargo.toml", 'profile.release = { "panic" = "abort" }\n'],
     [".cargo/config.toml", '[profile.release]\npanic = "abort"\n'],
   ]) {
     assert.throws(() => checkPanicUnwindPolicy({ [manifest]: body }), `${manifest}: ${body}`);
@@ -538,7 +601,7 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
     }),
   );
 
-  // M3: every Python & Node toolchain filename/pattern branch
+  // M3: every Python & Node toolchain filename/pattern branch + Tauri build hooks
   for (const bad of [
     "scripts/helper.py",
     "desktop-tauri/ui/package.json",
@@ -550,28 +613,39 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
   ]) {
     assert.throws(() => checkNoPythonOrNodeToolchain([bad]), bad);
   }
+  assert.throws(() =>
+    checkTauriBuildConfig(JSON.stringify({ build: { beforeBuildCommand: "npx esbuild ui/app.js" } })),
+  );
+  assert.throws(() =>
+    checkTauriBuildConfig(JSON.stringify({ build: { beforeDevCommand: { script: "npm run dev" } } })),
+  );
 
-  // M4: syntax error, inline <script> ignored, hook parser, and hook-vs-index mismatch
+  // M4: syntax error (incl. browser-invalid top-level return), spaced HTML attrs, exact hook paths
   assert.throws(() => syntaxCheckJs("bad.js", "export const x = 1;\n", "commonjs"));
+  assert.throws(() => syntaxCheckJs("bad.js", "return;\n", "commonjs"));
   assert.throws(() => syntaxCheckJs("bad.js", "const = ;\n", "module"));
   assert.deepEqual(
     extractClassicUiScripts(
-      '<script>inline()</script><script src="./a.js"></script><script type="module" src="b.js"></script>',
+      '<script>inline()</script><script src = "./a.js"></script><script type = "module" src = "b.js"></script>',
     ),
-    ["a.js"],
+    ["desktop-tauri/ui/a.js"],
   );
   assert.deepEqual(
-    extractHookClassicBasenames('case "$f" in */a.js|*/b.js) input_type=commonjs ;;', "hook"),
-    ["a.js", "b.js"],
+    extractHookClassicPaths(
+      'case "$f" in desktop-tauri/ui/a.js | desktop-tauri/ui/b.js) input_type=commonjs ;;',
+      "hook",
+    ),
+    ["desktop-tauri/ui/a.js", "desktop-tauri/ui/b.js"],
   );
-  assert.throws(() => extractHookClassicBasenames("echo no-case-here\n", "hook"));
+  assert.throws(() => extractHookClassicPaths('case "$f" in */a.js) input_type=commonjs ;;', "hook"));
+  assert.throws(() => extractHookClassicPaths("echo no-case-here\n", "hook"));
   assert.throws(() =>
-    checkHookClassicSync(["a.js", "b.js"], {
-      hook: 'case "$f" in */a.js) input_type=commonjs ;;',
+    checkHookClassicSync(["desktop-tauri/ui/a.js", "desktop-tauri/ui/b.js"], {
+      hook: 'case "$f" in desktop-tauri/ui/a.js) input_type=commonjs ;;',
     }),
   );
 
-  // M6: stripRustCommentsAndStrings branches + both Command::new & process::Command + missing/test-only media_tool.rs
+  // M6: stripRustCommentsAndStrings branches + Command::new, process::Command, grouped import, missing/test-only media_tool.rs
   const stripped = stripRustCommentsAndStrings(
     [
       '// Command::new("line")',
@@ -599,6 +673,12 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
     checkMkvCoreMediaToolBoundary({
       "media_tool.rs": "cmd.kill_on_drop(true);",
       "remux.rs": "use std::process::Command;",
+    }),
+  );
+  assert.throws(() =>
+    checkMkvCoreMediaToolBoundary({
+      "media_tool.rs": "cmd.kill_on_drop(true);",
+      "remux.rs": "use tokio::process::{Command as ToolCommand, Child};",
     }),
   );
   assert.throws(() =>
