@@ -67,17 +67,13 @@ async fn test_extract_mkv_file_no_work() {
 }
 
 fn ass_subtitle_track() -> MkvTrack {
-    ass_subtitle_track_with_lang("eng")
-}
-
-fn ass_subtitle_track_with_lang(lang: impl Into<String>) -> MkvTrack {
     MkvTrack {
         id: Some(2),
         track_type: "subtitles".to_string(),
         codec: None,
         properties: TrackProperties {
             codec_id: Some("s_text/ass".to_string()),
-            language: Some(lang.into()),
+            language: Some("eng".to_string()),
             ..Default::default()
         },
     }
@@ -354,37 +350,11 @@ fn cover_attachment(id: u32, name: &str) -> MkvAttachment {
 }
 
 /// Blocks `promote_file` for the subtitle target of `Show - 01.mkv` while keeping `dest_dir`
-/// writable for chapters, cover, and fonts. Returns `(subtitle_lang, sub_path, guard)`.
-#[cfg(not(windows))]
-fn block_subtitle_promotion(dest_dir: &Path) -> (String, PathBuf, Option<fs::File>) {
-    // 241 bytes fits under POSIX NAME_MAX (255), so staging and creating the blocking directory
-    // succeed, while `promote_file`'s `.bak.<pid>.<nanos>.<seq>` backup exceeds 255 bytes,
-    // making both renames fail deterministically (even as root). This depends on the backup
-    // naming in `domain::promote_file` / `unique_file_token` and on a 255-byte NAME_MAX
-    // (eCryptfs's 143 fails the `create_dir` below): a shorter backup name lets `promote_file`
-    // move the directory aside, and `unwrap_err()` in the callers then fails.
-    let lang = "a".repeat(215);
-    let sub_path = dest_dir.join(format!("Show - 01_EP01_{lang}_track2.ass"));
-    fs::create_dir(&sub_path).unwrap();
-    (lang, sub_path, None)
-}
-
-#[cfg(windows)]
-fn block_subtitle_promotion(dest_dir: &Path) -> (String, PathBuf, Option<fs::File>) {
-    use std::os::windows::fs::OpenOptionsExt;
-
-    let lang = "eng".to_string();
+/// writable for chapters, cover, and fonts. Returns the blocking subtitle target path.
+fn block_subtitle_promotion(dest_dir: &Path) -> PathBuf {
     let sub_path = dest_dir.join("Show - 01_EP01_eng_track2.ass");
-    // share_mode(0) (no FILE_SHARE_DELETE) blocks both rename and backup-rename on Windows,
-    // matching a subtitle file held open by an editor.
-    let lock = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .share_mode(0)
-        .open(&sub_path)
-        .unwrap();
-    (lang, sub_path, Some(lock))
+    fs::create_dir(&sub_path).unwrap();
+    sub_path
 }
 
 /// Stages every mkvextract target (`<id>:<path>` and `chapters <path>`), optionally leaving
@@ -474,9 +444,9 @@ async fn test_extract_mkv_file_promotes_chapters_cover_and_fonts_when_subtitle_p
     let fonts_dir = dir.path().join("fonts");
     let font_mgr = FontRegistry::new(fonts_dir.clone(), None);
 
-    let (lang, sub_path, _lock_guard) = block_subtitle_promotion(dir.path());
+    let sub_path = block_subtitle_promotion(dir.path());
     let inspected = InspectedVideo::new(MkvmergeMetadata {
-        tracks: vec![video_track(), ass_subtitle_track_with_lang(lang)],
+        tracks: vec![video_track(), ass_subtitle_track()],
         attachments: vec![
             cover_attachment(10, "cover.jpg"),
             font_attachment(11, "Main.ttf"),
@@ -553,9 +523,9 @@ async fn test_pipeline_extract_logs_partial_outputs_before_subtitle_promotion_er
     let mkv_path = input_dir.join("Show - 01.mkv");
     fs::File::create(&mkv_path).unwrap();
 
-    let (lang, sub_path, _lock_guard) = block_subtitle_promotion(&input_dir);
+    let sub_path = block_subtitle_promotion(&input_dir);
     let metadata = MkvmergeMetadata {
-        tracks: vec![video_track(), ass_subtitle_track_with_lang(lang)],
+        tracks: vec![video_track(), ass_subtitle_track()],
         attachments: vec![
             cover_attachment(10, "cover.jpg"),
             font_attachment(11, "Main.ttf"),

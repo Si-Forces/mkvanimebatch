@@ -902,14 +902,64 @@ fn is_cross_device_rename(err: &std::io::Error) -> bool {
         || (cfg!(windows) && err.raw_os_error() == Some(17))
 }
 
-/// Atomically moves `staged` onto `final_path`, creating the parent directory. An existing
-/// destination is replaced via a backup-and-rollback rename where the platform's `rename`
-/// refuses to overwrite.
+/// True when `meta` (from `symlink_metadata`) represents a directory entry that must not be
+/// moved aside or removed as a file: a directory on every platform, plus a Windows directory
+/// symlink or NTFS junction, which `symlink_metadata` reports as `is_symlink_dir` and
+/// `remove_file` cannot remove.
+fn is_directory_entry(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        meta.is_dir() || meta.file_type().is_symlink_dir()
+    }
+    #[cfg(not(windows))]
+    {
+        meta.is_dir()
+    }
+}
+
+/// Replaces an existing non-directory `final_path` with same-filesystem `src` by moving
+/// `final_path` to a sibling `.bak.<token>` first and rolling it back if the second rename fails.
+///
+/// Leaves directories untouched and returns `rename_err` whenever replacement does not succeed
+/// (except when rollback itself fails, which returns `rollback_error`).
+fn replace_with_backup(
+    src: &Path,
+    final_path: &Path,
+    rename_err: std::io::Error,
+) -> Result<(), std::io::Error> {
+    if final_path
+        .symlink_metadata()
+        .is_ok_and(|m| !is_directory_entry(&m))
+    {
+        let backup_path = final_path.with_extension(format!("bak.{}", unique_file_token()));
+        if std::fs::rename(final_path, &backup_path).is_ok() {
+            if std::fs::rename(src, final_path).is_ok() {
+                let _ = std::fs::remove_file(&backup_path);
+                return Ok(());
+            } else if let Err(rb_err) = std::fs::rename(&backup_path, final_path) {
+                return Err(rollback_error(final_path, &backup_path, &rb_err));
+            }
+        }
+    }
+    Err(rename_err)
+}
+
+/// Atomically moves `staged` onto `final_path`, creating the parent directory.
+///
+/// A directory entry at `final_path` (see `is_directory_entry`: a directory, or on Windows a
+/// junction or directory symlink) is refused up front with `IsADirectory`, before any rename:
+/// Windows `std::fs::rename` was seen replacing a junction (its `FileRenameInfoEx` fallback),
+/// and a cross-device rename would copy the payload first. A Unix symlink to a directory is a
+/// link, not a directory, so it is replaced rather than followed. An existing non-directory
+/// destination is replaced via a backup-and-rollback rename when the native `rename` cannot
+/// replace it; that path re-checks for a directory just before the backup rename. Neither check
+/// guards against another process swapping a directory in afterwards.
 ///
 /// Only a device-boundary failure (see `is_cross_device_rename`) falls back to copying into
-/// a temporary sibling of `final_path` and renaming it into place. Other rename failures —
-/// a missing source, a destination locked by an antivirus or indexer — return the rename
-/// error rather than duplicating a multi-gigabyte payload to fail the same way.
+/// a temporary sibling of `final_path` and renaming it into place. Other rename failures — a
+/// missing source, or a destination locked by an antivirus or indexer — return the rename error
+/// rather than duplicating a multi-gigabyte payload to fail the same way.
 ///
 /// Consequence: `rename(2)` needs write permission on *both* parents, so a staged file in a
 /// read-only directory is refused even though a copy could have read it. Callers stage
@@ -920,28 +970,24 @@ pub fn promote_file(staged: &Path, final_path: &Path) -> Result<(), std::io::Err
     let parent = final_path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
 
+    if final_path
+        .symlink_metadata()
+        .is_ok_and(|m| is_directory_entry(&m))
+    {
+        return Err(std::io::Error::from(std::io::ErrorKind::IsADirectory));
+    }
+
     let rename_err = match std::fs::rename(staged, final_path) {
         Ok(()) => return Ok(()),
         Err(err) => err,
     };
 
     if !is_cross_device_rename(&rename_err) {
-        // Destination already exists (typical on Windows, where rename refuses to replace):
-        // move it aside, put `staged` in its place, and roll the backup back if that fails.
-        if final_path.exists() {
-            let backup_path = final_path.with_extension(format!("bak.{}", unique_file_token()));
-            if std::fs::rename(final_path, &backup_path).is_ok() {
-                if std::fs::rename(staged, final_path).is_ok() {
-                    let _ = std::fs::remove_file(&backup_path);
-                    return Ok(());
-                } else if let Err(rb_err) = std::fs::rename(&backup_path, final_path) {
-                    return Err(rollback_error(final_path, &backup_path, &rb_err));
-                }
-            }
-        }
+        // The destination may exist and not have been replaced: try moving a non-directory
+        // aside, put `staged` in its place, and roll back if that fails.
         // Not a device boundary: a copy would usually fail the same way, so report the
         // rename error.
-        return Err(rename_err);
+        return replace_with_backup(staged, final_path, rename_err);
     }
 
     // Fallback across filesystem boundaries: copy to a temporary sibling file in final_path's
@@ -952,35 +998,15 @@ pub fn promote_file(staged: &Path, final_path: &Path) -> Result<(), std::io::Err
         return Err(e);
     }
 
-    let rename_result = if std::fs::rename(&temp_sibling, final_path).is_ok() {
-        Ok(())
-    } else if final_path.exists() {
-        let backup_path = final_path.with_extension(format!("bak.{}", unique_file_token()));
-        if std::fs::rename(final_path, &backup_path).is_ok() {
-            if std::fs::rename(&temp_sibling, final_path).is_ok() {
-                let _ = std::fs::remove_file(&backup_path);
-                Ok(())
-            } else {
+    let rename_result = match std::fs::rename(&temp_sibling, final_path) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            let res = replace_with_backup(&temp_sibling, final_path, err);
+            if res.is_err() {
                 let _ = std::fs::remove_file(&temp_sibling);
-                if let Err(rb_err) = std::fs::rename(&backup_path, final_path) {
-                    Err(rollback_error(final_path, &backup_path, &rb_err))
-                } else {
-                    Err(std::io::Error::other(
-                        "Failed to replace destination with temporary sibling file",
-                    ))
-                }
             }
-        } else {
-            let _ = std::fs::remove_file(&temp_sibling);
-            Err(std::io::Error::other(
-                "Failed to backup existing destination file",
-            ))
+            res
         }
-    } else {
-        let _ = std::fs::remove_file(&temp_sibling);
-        Err(std::io::Error::other(
-            "Failed to rename temporary sibling file to final destination",
-        ))
     };
 
     if rename_result.is_ok() {

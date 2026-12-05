@@ -965,17 +965,67 @@ fn test_promote_file_readonly_source_parent_returns_error() {
     );
 }
 
-/// Covers the copy fallback for a genuine `EXDEV`. Skips where the host offers no second
-/// filesystem, which is the only portable way to force one.
-#[cfg(unix)]
+/// A directory sitting at `final_path` must not be moved aside to `.bak.*` or replaced:
+/// `promote_file` returns an error, leaving the directory, its contents, and `staged` intact.
 #[test]
-fn test_promote_file_cross_device_copy() {
+fn test_promote_file_does_not_replace_directory() {
+    let tmp = tempdir().unwrap();
+    let staged = tmp.path().join("staged.mkv");
+    std::fs::write(&staged, b"new payload").unwrap();
+
+    let dest = tmp.path().join("existing.mkv");
+    std::fs::create_dir(&dest).unwrap();
+    let child = dest.join("keep.txt");
+    std::fs::write(&child, b"do not touch").unwrap();
+
+    let err = promote_file(&staged, &dest).expect_err("directory at target must not be replaced");
+    assert_eq!(err.kind(), std::io::ErrorKind::IsADirectory);
+
+    assert!(dest.is_dir(), "target directory must remain a directory");
+    assert_eq!(std::fs::read(&child).unwrap(), b"do not touch");
+    assert_eq!(std::fs::read(&staged).unwrap(), b"new payload");
+
+    let mut entries: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    entries.sort();
+    assert_eq!(
+        entries,
+        ["existing.mkv", "staged.mkv"],
+        "promotion must leave no .bak.* sibling behind"
+    );
+}
+
+/// An empty directory at `final_path` is refused too, by the check before the first rename.
+#[test]
+fn test_promote_file_does_not_replace_empty_directory() {
+    let tmp = tempdir().unwrap();
+    let staged = tmp.path().join("staged.mkv");
+    std::fs::write(&staged, b"new payload").unwrap();
+    let dest = tmp.path().join("existing.mkv");
+    std::fs::create_dir(&dest).unwrap();
+
+    let err = promote_file(&staged, &dest).expect_err("empty directory must not be replaced");
+    assert_eq!(err.kind(), std::io::ErrorKind::IsADirectory);
+    assert!(dest.is_dir(), "target directory must remain a directory");
+    assert_eq!(std::fs::read(&staged).unwrap(), b"new payload");
+
+    let mut entries: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    entries.sort();
+    assert_eq!(entries, ["existing.mkv", "staged.mkv"]);
+}
+
+#[cfg(unix)]
+fn second_mount_tempdir(src_dir: &std::path::Path) -> Option<tempfile::TempDir> {
     use std::os::unix::fs::MetadataExt;
     use tempfile::Builder;
 
-    let src_dir = tempdir().unwrap();
-    let src_dev = std::fs::metadata(src_dir.path()).unwrap().dev();
-    let dest_dir = ["/var/tmp", "/dev/shm", "/run"]
+    let src_dev = std::fs::metadata(src_dir).unwrap().dev();
+    ["/var/tmp", "/dev/shm", "/run"]
         .into_iter()
         .map(std::path::PathBuf::from)
         .find_map(|p| {
@@ -983,8 +1033,16 @@ fn test_promote_file_cross_device_copy() {
                 return None;
             }
             Builder::new().prefix("mkvcore_test_").tempdir_in(&p).ok()
-        });
-    let Some(dest_dir) = dest_dir else {
+        })
+}
+
+/// Covers the copy fallback for a genuine `EXDEV`. Skips where the host offers no second
+/// filesystem, which is the only portable way to force one.
+#[cfg(unix)]
+#[test]
+fn test_promote_file_cross_device_copy() {
+    let src_dir = tempdir().unwrap();
+    let Some(dest_dir) = second_mount_tempdir(src_dir.path()) else {
         eprintln!(
             "skipped: no writable second filesystem available to force a cross-device rename"
         );
@@ -1010,6 +1068,197 @@ fn test_promote_file_cross_device_copy() {
     assert!(
         leftovers.is_empty(),
         "promotion must leave only 'final.bin', found: {leftovers:?}"
+    );
+}
+
+/// On a cross-device promotion, a directory sitting at `final_path` is rejected before copying
+/// with `IsADirectory`, leaving the directory, its contents, and `staged` intact with no
+/// `.tmp_promote_*` or `.bak.*` leftovers.
+///
+/// Removing read permission on `staged` pins "no copy" for non-root runs: the up-front check
+/// returns before any rename or copy, whereas falling through to `std::fs::copy` would fail with
+/// `PermissionDenied` instead of `IsADirectory`.
+#[cfg(unix)]
+#[test]
+fn test_promote_file_cross_device_does_not_replace_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let src_dir = tempdir().unwrap();
+    let Some(dest_dir) = second_mount_tempdir(src_dir.path()) else {
+        eprintln!(
+            "skipped: no writable second filesystem available to force a cross-device rename"
+        );
+        return;
+    };
+
+    let staged = src_dir.path().join("staged.bin");
+    std::fs::write(&staged, b"cross-device payload").unwrap();
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let dest = dest_dir.path().join("final.bin");
+    std::fs::create_dir(&dest).unwrap();
+    let child = dest.join("keep.txt");
+    std::fs::write(&child, b"do not touch").unwrap();
+
+    let result = promote_file(&staged, &dest);
+    // Restore permissions before asserting or tearing down `src_dir`.
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let err = result.expect_err("cross-device promotion must not replace a directory");
+    assert_eq!(err.kind(), std::io::ErrorKind::IsADirectory);
+    assert!(dest.is_dir(), "target directory must remain a directory");
+    assert_eq!(std::fs::read(&child).unwrap(), b"do not touch");
+    assert_eq!(std::fs::read(&staged).unwrap(), b"cross-device payload");
+
+    let entries: Vec<_> = std::fs::read_dir(dest_dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        entries,
+        ["final.bin"],
+        "cross-device refusal must leave no .tmp_promote_* or .bak.* siblings"
+    );
+}
+
+/// A symlink to a directory at `final_path` is a link, not a directory: the cross-device copy
+/// replaces the link itself (`symlink_metadata`, not `metadata`) and leaves its target intact.
+#[cfg(unix)]
+#[test]
+fn test_promote_file_cross_device_replaces_symlink_to_directory() {
+    let src_dir = tempdir().unwrap();
+    let Some(dest_dir) = second_mount_tempdir(src_dir.path()) else {
+        eprintln!(
+            "skipped: no writable second filesystem available to force a cross-device rename"
+        );
+        return;
+    };
+
+    let staged = src_dir.path().join("staged.bin");
+    std::fs::write(&staged, b"cross-device payload").unwrap();
+    let target = dest_dir.path().join("real_dir");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join("keep.txt"), b"do not touch").unwrap();
+    let dest = dest_dir.path().join("final.bin");
+    std::os::unix::fs::symlink(&target, &dest).unwrap();
+
+    promote_file(&staged, &dest).expect("a symlink at the target is replaced, not followed");
+    assert!(dest.symlink_metadata().unwrap().is_file());
+    assert_eq!(std::fs::read(&dest).unwrap(), b"cross-device payload");
+    assert_eq!(
+        std::fs::read(target.join("keep.txt")).unwrap(),
+        b"do not touch"
+    );
+
+    let mut entries: Vec<_> = std::fs::read_dir(dest_dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    entries.sort();
+    assert_eq!(entries, ["final.bin", "real_dir"]);
+}
+
+/// A rename failure after the cross-device copy returns the OS error, keeps `staged`, and
+/// removes the temporary sibling. A trailing slash on an existing file forces it: Linux checks
+/// the mount (`EXDEV`) before the trailing slash, so only the same-device rename of the
+/// temporary sibling hits `ENOTDIR`.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_promote_file_cross_device_rename_failure_preserves_error_and_cleans_up() {
+    let src_dir = tempdir().unwrap();
+    let Some(dest_dir) = second_mount_tempdir(src_dir.path()) else {
+        eprintln!(
+            "skipped: no writable second filesystem available to force a cross-device rename"
+        );
+        return;
+    };
+
+    let staged = src_dir.path().join("staged.bin");
+    std::fs::write(&staged, b"cross-device payload").unwrap();
+    let existing = dest_dir.path().join("final.bin");
+    std::fs::write(&existing, b"old").unwrap();
+    let mut dest = existing.clone().into_os_string();
+    dest.push("/");
+    // Premise: the first rename reports EXDEV (18), not ENOTDIR, so the copy path runs.
+    let probe = std::fs::rename(&staged, Path::new(&dest)).unwrap_err();
+    assert_eq!(
+        probe.raw_os_error(),
+        Some(18),
+        "expected EXDEV, got {probe}"
+    );
+
+    let err = promote_file(&staged, Path::new(&dest)).expect_err("a trailing slash on a file");
+    assert_eq!(
+        err.raw_os_error(),
+        Some(20),
+        "expected the OS ENOTDIR, got {err}"
+    );
+    assert_eq!(std::fs::read(&staged).unwrap(), b"cross-device payload");
+    assert_eq!(std::fs::read(&existing).unwrap(), b"old");
+
+    let entries: Vec<_> = std::fs::read_dir(dest_dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        entries,
+        ["final.bin"],
+        "a failed promotion must leave no .tmp_promote_* or .bak.* siblings"
+    );
+}
+
+/// A Windows junction at `final_path` is a directory entry (`is_symlink_dir`): promotion is
+/// refused before the first rename (which std would otherwise let replace the junction), the
+/// junction stays in place, and its target stays intact.
+#[cfg(windows)]
+#[test]
+fn test_promote_file_does_not_replace_junction() {
+    use std::os::windows::fs::FileTypeExt;
+
+    let tmp = tempdir().unwrap();
+    let staged = tmp.path().join("staged.mkv");
+    std::fs::write(&staged, b"new payload").unwrap();
+    let target = tmp.path().join("real_dir");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join("keep.txt"), b"do not touch").unwrap();
+    let dest = tmp.path().join("existing.mkv");
+    let output = std::process::Command::new("cmd.exe")
+        .args(["/C", "mklink", "/J"])
+        .arg(&dest)
+        .arg(&target)
+        .output()
+        .expect("cmd.exe must be available to create a directory junction");
+    assert!(
+        output.status.success(),
+        "mklink /J failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let err = promote_file(&staged, &dest).expect_err("a junction at the target must be refused");
+    assert_eq!(err.kind(), std::io::ErrorKind::IsADirectory);
+    assert!(
+        dest.symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink_dir(),
+        "the junction must remain at the target"
+    );
+    assert_eq!(std::fs::read(&staged).unwrap(), b"new payload");
+    assert_eq!(
+        std::fs::read(target.join("keep.txt")).unwrap(),
+        b"do not touch"
+    );
+
+    let mut entries: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    entries.sort();
+    assert_eq!(
+        entries,
+        ["existing.mkv", "real_dir", "staged.mkv"],
+        "promotion must leave no .bak.* sibling behind"
     );
 }
 
