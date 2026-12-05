@@ -36,4 +36,5 @@ Colocated repo (`jj git init --colocate`). **jj never runs git hooks**, so `jj c
 
 - **Detailed contract**: read [`scripts/home-path-contract.md`](home-path-contract.md) before changing `scripts/hooks/home-path.sh`, `scripts/home-path-input.js`, `scripts/pr-publish.js`, or dirty-tree checks (covers identities, matching, redaction, binary merges, ref/tag rules, limits, and sparse-checkout behavior).
 - **Mutation audit**: when changing `home-path.sh` or its gate wiring, update matching cases in `scripts/test-support/home-path-mutations.json` and run `node scripts/home-path-mutations.js [case-substring]`.
+- **Rust diff mutation check**: for non-trivial Rust test guards, run `scripts/mutants-diff.sh <merge-base> -p <crate>` (one `-p` per changed crate; use `git merge-base origin/main HEAD` as `<merge-base>`) on committed work — builds in a copy, so treat as a heavy build.
 - **Manual benchmark** (not a CI gate): `node scripts/bench-home-path.js > memory.json` (needs GNU `time` and `awk --version`).
