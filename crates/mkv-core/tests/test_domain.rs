@@ -979,10 +979,7 @@ fn test_promote_file_does_not_replace_directory() {
     std::fs::write(&child, b"do not touch").unwrap();
 
     let err = promote_file(&staged, &dest).expect_err("directory at target must not be replaced");
-    #[cfg(unix)]
     assert_eq!(err.kind(), std::io::ErrorKind::IsADirectory);
-    #[cfg(not(unix))]
-    let _ = err;
 
     assert!(dest.is_dir(), "target directory must remain a directory");
     assert_eq!(std::fs::read(&child).unwrap(), b"do not touch");
@@ -998,6 +995,28 @@ fn test_promote_file_does_not_replace_directory() {
         ["existing.mkv", "staged.mkv"],
         "promotion must leave no .bak.* sibling behind"
     );
+}
+
+/// An empty directory at `final_path` is refused too, by the check before the first rename.
+#[test]
+fn test_promote_file_does_not_replace_empty_directory() {
+    let tmp = tempdir().unwrap();
+    let staged = tmp.path().join("staged.mkv");
+    std::fs::write(&staged, b"new payload").unwrap();
+    let dest = tmp.path().join("existing.mkv");
+    std::fs::create_dir(&dest).unwrap();
+
+    let err = promote_file(&staged, &dest).expect_err("empty directory must not be replaced");
+    assert_eq!(err.kind(), std::io::ErrorKind::IsADirectory);
+    assert!(dest.is_dir(), "target directory must remain a directory");
+    assert_eq!(std::fs::read(&staged).unwrap(), b"new payload");
+
+    let mut entries: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    entries.sort();
+    assert_eq!(entries, ["existing.mkv", "staged.mkv"]);
 }
 
 #[cfg(unix)]
@@ -1056,9 +1075,9 @@ fn test_promote_file_cross_device_copy() {
 /// with `IsADirectory`, leaving the directory, its contents, and `staged` intact with no
 /// `.tmp_promote_*` or `.bak.*` leftovers.
 ///
-/// Removing read permission on `staged` pins the pre-copy order for non-root runs: `rename(2)`
-/// still reaches `EXDEV` without opening `staged`, whereas falling through to `std::fs::copy`
-/// would fail with `PermissionDenied` instead of `IsADirectory`.
+/// Removing read permission on `staged` pins "no copy" for non-root runs: the up-front check
+/// returns before any rename or copy, whereas falling through to `std::fs::copy` would fail with
+/// `PermissionDenied` instead of `IsADirectory`.
 #[cfg(unix)]
 #[test]
 fn test_promote_file_cross_device_does_not_replace_directory() {
@@ -1188,13 +1207,14 @@ fn test_promote_file_cross_device_rename_failure_preserves_error_and_cleans_up()
     );
 }
 
-/// A Windows junction at `final_path` is a link: std's own first `rename` replaces it (its
-/// `FileRenameInfoEx` POSIX-semantics fallback), as a Unix symlink is replaced, so the target
-/// directory stays intact and no `.bak.*` is left. The `is_symlink_dir` refusal in
-/// `replace_with_backup` is reached only when that first rename fails.
+/// A Windows junction at `final_path` is a directory entry (`is_symlink_dir`): promotion is
+/// refused before the first rename (which std would otherwise let replace the junction), the
+/// junction stays in place, and its target stays intact.
 #[cfg(windows)]
 #[test]
-fn test_promote_file_replaces_junction_without_touching_its_target() {
+fn test_promote_file_does_not_replace_junction() {
+    use std::os::windows::fs::FileTypeExt;
+
     let tmp = tempdir().unwrap();
     let staged = tmp.path().join("staged.mkv");
     std::fs::write(&staged, b"new payload").unwrap();
@@ -1215,9 +1235,16 @@ fn test_promote_file_replaces_junction_without_touching_its_target() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    promote_file(&staged, &dest).expect("std's rename replaces the junction itself");
-    assert!(dest.symlink_metadata().unwrap().is_file());
-    assert_eq!(std::fs::read(&dest).unwrap(), b"new payload");
+    let err = promote_file(&staged, &dest).expect_err("a junction at the target must be refused");
+    assert_eq!(err.kind(), std::io::ErrorKind::IsADirectory);
+    assert!(
+        dest.symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink_dir(),
+        "the junction must remain at the target"
+    );
+    assert_eq!(std::fs::read(&staged).unwrap(), b"new payload");
     assert_eq!(
         std::fs::read(target.join("keep.txt")).unwrap(),
         b"do not touch"
@@ -1230,8 +1257,8 @@ fn test_promote_file_replaces_junction_without_touching_its_target() {
     entries.sort();
     assert_eq!(
         entries,
-        ["existing.mkv", "real_dir"],
-        "promotion must consume staged and leave no .bak.* sibling behind"
+        ["existing.mkv", "real_dir", "staged.mkv"],
+        "promotion must leave no .bak.* sibling behind"
     );
 }
 

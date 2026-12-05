@@ -945,19 +945,21 @@ fn replace_with_backup(
     Err(rename_err)
 }
 
-/// Atomically moves `staged` onto `final_path`, creating the parent directory. An existing
-/// non-directory destination is replaced via a backup-and-rollback rename when the native
-/// `rename` cannot replace it; directories are never moved aside or replaced and return an
-/// error. Windows junctions and directory symlinks are never moved aside either, though
-/// `std::fs::rename` itself replaces a junction (never its target), as it replaces a Unix
-/// symlink. The directory check runs just before the backup rename, so it does not guard
-/// against another process swapping a directory in between.
+/// Atomically moves `staged` onto `final_path`, creating the parent directory.
+///
+/// A directory entry at `final_path` (see `is_directory_entry`: a directory, or on Windows a
+/// junction or directory symlink) is refused up front with `IsADirectory`, before any rename:
+/// Windows `std::fs::rename` was seen replacing a junction (its `FileRenameInfoEx` fallback),
+/// and a cross-device rename would copy the payload first. A Unix symlink to a directory is a
+/// link, not a directory, so it is replaced rather than followed. An existing non-directory
+/// destination is replaced via a backup-and-rollback rename when the native `rename` cannot
+/// replace it; that path re-checks for a directory just before the backup rename. Neither check
+/// guards against another process swapping a directory in afterwards.
 ///
 /// Only a device-boundary failure (see `is_cross_device_rename`) falls back to copying into
-/// a temporary sibling of `final_path` and renaming it into place; a directory at `final_path`
-/// is rejected before copying with `IsADirectory`. Other rename failures — a missing source, a
-/// directory destination, or a destination locked by an antivirus or indexer — return the
-/// rename error rather than duplicating a multi-gigabyte payload to fail the same way.
+/// a temporary sibling of `final_path` and renaming it into place. Other rename failures — a
+/// missing source, or a destination locked by an antivirus or indexer — return the rename error
+/// rather than duplicating a multi-gigabyte payload to fail the same way.
 ///
 /// Consequence: `rename(2)` needs write permission on *both* parents, so a staged file in a
 /// read-only directory is refused even though a copy could have read it. Callers stage
@@ -967,6 +969,13 @@ fn replace_with_backup(
 pub fn promote_file(staged: &Path, final_path: &Path) -> Result<(), std::io::Error> {
     let parent = final_path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
+
+    if final_path
+        .symlink_metadata()
+        .is_ok_and(|m| is_directory_entry(&m))
+    {
+        return Err(std::io::Error::from(std::io::ErrorKind::IsADirectory));
+    }
 
     let rename_err = match std::fs::rename(staged, final_path) {
         Ok(()) => return Ok(()),
@@ -979,15 +988,6 @@ pub fn promote_file(staged: &Path, final_path: &Path) -> Result<(), std::io::Err
         // Not a device boundary: a copy would usually fail the same way, so report the
         // rename error.
         return replace_with_backup(staged, final_path, rename_err);
-    }
-
-    // Linux `rename(2)` reports `EXDEV` before `EISDIR`, so reject a directory target before
-    // copying a potentially multi-gigabyte payload across filesystems.
-    if final_path
-        .symlink_metadata()
-        .is_ok_and(|m| is_directory_entry(&m))
-    {
-        return Err(std::io::Error::from(std::io::ErrorKind::IsADirectory));
     }
 
     // Fallback across filesystem boundaries: copy to a temporary sibling file in final_path's
