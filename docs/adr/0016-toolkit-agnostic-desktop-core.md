@@ -1,6 +1,6 @@
 # 0016. Toolkit-Agnostic Desktop Core Owns UI State
 
-> **Status**: Accepted (S0–S4 implemented; amended by ADR-0017 at the Slint switch; amended 2026-10-15, 2026-10-16, 2026-10-17)
+> **Status**: Accepted (S0–S4 implemented; amended by ADR-0017 at the Slint switch; amended 2026-10-15, 2026-10-16, 2026-10-17, 2026-12-05)
 > **Date**: 2026-10-15
 > **Context**: Desktop Application Context
 > **Amends**: ADR-0001, ADR-0007, ADR-0008, ADR-0009, ADR-0011, ADR-0013
@@ -138,3 +138,15 @@ The three rules the S4c part left as the view's are the Desktop Core's. This sup
 - **The Track Assignment from the inspector's raw fields.** **`{type: "assign_subtitle", mode, id, path, language, custom_language, title, offset}`** replaces `assign_track`; every field is a required string, the inspector's values as typed. The core builds the `TrackAssignment` (`inspector::subtitle_assignment`): an empty language is `ind`, `custom` takes the custom tag trimmed (none when empty); the title trimmed, none when empty; the offset trimmed, none when empty, else the JS `Math.trunc(Number(raw))`, none when not a safe integer. `clear_track` is unchanged.
 - **The language choice.** The Episode Inspector publishes `language_choice` (`ind`, `eng`, `jpn` or `custom`) and `custom_language`, from the assignment: none gives `ind`, a language outside `PRESET_SUBTITLE_LANGUAGES` or none gives `custom`. The view keeps the option labels.
 - **The empty list text.** A ModeView publishes `empty`, `null` or `{title, description}`, set only when the mode has no rows and its scan is idle: "No MKV files found" with a directory, "No episodes yet" without (`presentation::empty_list`). The scanning and failed markup and the action label stay the view's. The view-state patch diffs the key.
+
+## Amendment — 2026-12-05 (the view's own texts)
+
+The S4c part said the view keeps "only these texts of its own" and listed four. The list was incomplete when it was written: the texts below were all in the webview before S4c, and the #126 amendment already left the scan cards' markup to the view. That sentence stays above unchanged as history; the kinds below replace it, so the rule no longer depends on an exhaustive list. No behaviour changes.
+
+- **The view writes texts of its own only of these kinds** (static `index.html` markup aside):
+  - **Fallbacks before the first View State:** `No folder open`, and `Default` where the output field has no placeholder.
+  - **The view's own controls and actions:** the `Choose a file…` subtitle choice, the reorder buttons' `Move up`/`Move down` labels, the empty list's action (`Open folder…`), the Copy button's `Copied`/`Copy failed` feedback (Copy writes the view's lines, S4a), the empty console's prompt, the Clear-cache confirmation dialog, and the dialog reporting a failed Close (an adapter command's error, not a View State).
+  - **Markup for a published state the core gives no text for:** the scanning and scan-failed cards (#126), the `Episodes` group header when the Library names no group, and the subtitle language option labels (#126).
+  - **Screen-reader labels from published values:** each row checkbox's `Include {name} in the batch`.
+  - **Formats of published values:** the episode number zero-padded to two digits, the inspector ladder's rung ordinals, the crumbs' `›` separator, and a preset's subtitle, `Opus {bitrate} · complexity {complexity}`. Each is a presentation rule the core could own, like those the #126 amendment moved; they stay the view's until one is moved.
+- **The rule holds.** Every other displayed value is the core's (decision 3). A new text of the view's must fall under one of these kinds, and a new format of a published value goes to the core.

@@ -2,13 +2,24 @@
 
 ## Engine flow
 
-`BatchRequest` (`request.rs`, resolved into a `PipelineConfig` by `BatchRequest::resolve`) → `BatchPipeline` (`pipeline.rs`):
+`BatchRequest` (`request.rs`, resolved to `PipelineConfig` via `BatchRequest::resolve`) → `BatchPipeline` (`pipeline.rs`):
 
-1. Discovery (`scan.rs`).
-2. Selected-items filtering, then, before `BatchStart` and any probe, assignment-target validation (remux only) and the destination check (`validate_destinations`: no two items on one remux output, or on one extract output directory and file stem, which names their Sidecars; in remux only, also no output inside the input outside an `Output/` folder and none onto a discovered source after following symlinks).
-3. Probing. A native EBML parser (`ebml.rs`) runs first and falls back to `mkvmerge -J`. Results are cached in `PersistentInspectCache`, keyed by path plus size and mtime. Bulk probing, for both Inspect and remux runs, goes through `inspect.rs` (`inspect_videos`: one cancellable, cache-backed fan-out).
-4. Per-directory asset resolution (`assets.rs`). A remux run prepares it before probing, so the probe can add the unselected videos a leftover chapter claim needs, then claims (`claim_release_chapters`).
-5. Planning (remux mode: `RemuxPlanner` in `remux_plan.rs` decides one Remux Plan per item; `pipeline.rs` reports it).
-6. Execution through a tokio `JoinSet` of planned jobs drawn from one global queue. Remux execution is in `remux.rs` and extraction in `extract.rs`.
+1. **Discovery** (`scan.rs`).
+2. **Filtering & destination checks** (before `BatchStart` and probing): selected-items filter, assignment-target validation (remux only), and `validate_destinations` (no colliding remux outputs or extract output dir + file stem; in remux, also no output inside input outside `Output/` and none overwriting a discovered source after following symlinks).
+3. **Probing** (`inspect.rs`): native EBML parser (`ebml.rs`) first, falling back to `mkvmerge -J`. Cached in `PersistentInspectCache` by path + size + mtime. Bulk probing uses `inspect_videos` (cancellable, cache-backed fan-out).
+4. **Per-directory asset resolution** (`assets.rs`): remux prepares it before probing so unselected videos needed by leftover chapter claims get probed, then claims (`claim_release_chapters`).
+5. **Planning**: remux runs `RemuxPlanner` (`remux_plan.rs`) per item; `pipeline.rs` reports each plan.
+6. **Execution**: tokio `JoinSet` drawing planned jobs from one global queue (`remux.rs` / `extract.rs`).
 
-The concurrency limits and the invariants are in the root `AGENTS.md`.
+## Concurrency, tool boundary & invariants
+
+- **Concurrency**: `workers` caps in-flight items; the `io_jobs` semaphore gates only `mkvmerge`/`mkvextract` and promotion, letting FLAC→Opus transcoding overlap with other items' muxing (ADR-0011).
+- **External tools** (`media_tool.rs`): route tool execution through `MediaToolRunner` (`SubprocessRunner` in prod, `ScriptedRunner` in tests). Exit code 1 from MKVToolNix is success with warnings; exit code 1 from `ffmpeg` is a failure.
+- **Subtitle precedence**: manual > same-directory external > embedded > nearest-ancestor external > `--assets-dir`; source tier beats language (ADR-0004/0008).
+- **Staging & cancellation**: stage outputs in `TempDir`s inside the destination and move with `promote_file`. Child processes use `kill_on_drop(true)` so dropping cleans up on cancel.
+- **Font registry** (`fonts.rs`): claim → stage → BLAKE2b dedup → promote/release; `FontClaimsGuard` releases unpromoted claims on drop.
+
+## CLI & benches
+
+- `crates/mkv-cli` is a thin adapter (`args.rs`, `main.rs`); a binary named `mkv-extract` defaults to extract mode. CI's CLI smoke test expects `mkv-cli --plan --no-cache --input-dir <empty-dir>` to print `"version": 2` and `"items": []`.
+- Run `cargo test -p mkv-core --bench bench_real_media` only when touching `benches/` (skips cells unless `MKV_BENCH_CORPUS` is set).
