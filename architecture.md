@@ -105,12 +105,12 @@ The Cargo workspace shares one version and edition 2021:
 
 ```
 mkvanimebatch/
-├── Cargo.toml                       # Workspace root manifest (crates/mkv-core, crates/mkv-cli, crates/mkv-desktop-core, desktop-tauri/src-tauri)
+├── Cargo.toml                       # Workspace root manifest (crates/mkv-core, crates/mkv-cli, crates/mkv-desktop-core, desktop-tauri/src-tauri, desktop-slint, desktop-slint/ui)
 ├── CONTEXT-MAP.md                   # Context boundaries and relationships
-├── AGENTS.md                        # Agent workflow rules, CI gate, agent skills
+├── AGENTS.md                        # Agent entry point: invariants, commands, workflow gates
 ├── README.md                        # User guide and CLI/GUI reference
 ├── docs/
-│   ├── adr/                         # Architectural Decision Records (0001 - 0017)
+│   ├── adr/                         # Architectural Decision Records (0001 - 0018)
 │   └── agents/                      # Domain docs, issue tracker, and triage label conventions
 ├── crates/
 │   ├── mkv-core/                    # Engine library

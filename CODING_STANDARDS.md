@@ -9,7 +9,7 @@ Judgement-call rules for reviewers, such as the code-review skill's Standards ax
 
 ## Tests
 
-- **Every guard bites.** Each check, bound or branch the diff adds has a test that fails when that guard is removed. The implementer proves it by deleting or inverting each guard once and watching a test fail, and may optionally run `scripts/mutants-diff.sh` on non-trivial Rust guards for operator and boundary slips a hand check misses (when run, note any surviving mutants in the PR notes). A clean mutation run alone proves nothing about a guard: cargo-mutants applies a fixed set of mutations and does not remove every guard. Flag a guard with no test reaching it (and, if a mutation run was reported, any survivor with no stated reason). _#174's notes validation and #181's Tracks/Attachments bounds: every test still passed with the guard deleted._
+- **Every guard bites.** Each check, bound or branch the diff adds has a test that fails when that guard is removed. The implementer proves it by deleting or inverting each guard once and watching a test fail, and may run `scripts/mutants-diff.sh` on non-trivial Rust guards for operator and boundary slips a hand check misses (when run, note any surviving mutants in the PR notes). A clean mutation run alone proves nothing about a guard: cargo-mutants applies a fixed set of mutations and does not remove every guard. Flag a guard with no test reaching it (and, if a mutation run was reported, any survivor with no stated reason). _#174's notes validation and #181's Tracks/Attachments bounds: every test still passed with the guard deleted._
 
 ## Spec
 

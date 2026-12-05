@@ -25,13 +25,15 @@ Consult as needed:
 
 ## Commands & testing
 
-This repo is developed on a 4-core, 8 GB laptop, and workspace-wide cargo builds compile Slint and Skia. Iterate with targeted tests, run one cargo process at a time, and let `jj gpush` (or one final `cargo test --workspace` for local-only commits) be the full run.
+This repo is developed on a 4-core, 8 GB laptop, and workspace-wide cargo builds compile Slint and Skia. Iterate with targeted tests, run one cargo process at a time across the main checkout and all worktrees (in multi-agent work, give cargo to one agent), and let `jj gpush` (or one final `cargo test --workspace` for local-only commits) be the full run.
 
 ```bash
 # Targeted Rust tests
 cargo test -p mkv-core --test test_assets
 cargo test -p mkv-core --lib remux_plan::
 cargo test -p mkv-desktop-core
+cargo test -p mkv-anime-batch                                  # desktop-tauri/src-tauri
+cargo test -p mkv-anime-batch-slint -p mkv-anime-batch-slint-ui # desktop-slint, desktop-slint/ui
 
 # Real ffmpeg/MKVToolNix regression (without env var, skips if tools are missing)
 MKV_REQUIRE_MEDIA_TOOLS=1 cargo test -p mkv-core --test test_real_remux
@@ -57,4 +59,4 @@ cargo clippy --workspace --all-targets -- -D warnings
   ```
   Use the branch's merge-base (not `@`, since `review-gate.sh` is plain git).
 - **PR descriptions**: publish and update PR bodies through `node scripts/pr-publish.js create|edit`, which checks the prepared body for home paths before invoking `gh` (flags in `docs/agents/issue-tracker.md`).
-- **Agent personas & skills**: `.claude/agents/code-reviewer.md` and `.codex/agents/code-reviewer.toml` share identical text from `# Senior Code Reviewer` to `## Composition` (`scripts/agent-personas.test.js` enforces this); that persona is extra and does not replace the Standards + Spec review. When editing `.agents/skills/code-review/`, sync the copy at `~/.claude/skills/code-review/` if present.
+- **Agent personas & skills**: `.claude/agents/code-reviewer.md` and `.codex/agents/code-reviewer.toml` share identical text from `# Senior Code Reviewer` to `## Composition` (`scripts/agent-personas.test.js` enforces this; edit the `.md`, then copy that span to the `.toml`); that persona is extra and does not replace the Standards + Spec review. When editing `.agents/skills/code-review/`, sync the copy at `~/.claude/skills/code-review/` if present.
