@@ -11,7 +11,7 @@ Toolkit-agnostic Desktop Core side of the Engine Bridge (ADR-0016). For host ada
 
 ## Actor, View State & cadence
 
-- The actor owns each mode's queue, scan, Settings Draft, Run Log, outcome, and Job Coordinator. It applies `dispatch` Intents and publishes whole View State snapshots (no diffs — native views read in-process).
+- The actor owns each mode's queue, scan, Settings Draft, Run Log and outcome, plus the one Job Coordinator shared by both modes. It applies `dispatch` Intents and publishes whole View State snapshots (no diffs — native views read in-process).
 - **Publication cap**: at most every 66 ms, flushing immediately before `dispatch` replies except `edit_draft`, `step_draft`, `set_preset`, and `view_visible` (which coalesce under the cap), and before `job-done`. Rebuilds only the `ModeView` of a mode that changed, laying status over each row's cached base.
 - **Run/Stop locking**: a Run replies once start settles (resolve, forced scan, preflight, launch), and Stop once teardown finishes. While a start or job holds the batch, both queues and drafts are locked; user scans are refused in both modes while a start is pre-launch, and only in the job's own mode once running.
 - **Run Log**: retains the newest 2000 lines per mode. Each append or clear emits immediately as a `job-log` `LogBatch`; a Run clears its mode's log once its request resolves.

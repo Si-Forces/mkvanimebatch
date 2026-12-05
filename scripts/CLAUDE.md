@@ -7,7 +7,7 @@ How the git hooks, review-gate ledger, jj gates, and home-path guard work. Daily
 Install once per clone with `scripts/install-git-hooks.sh` (sets `core.hooksPath` to `scripts/hooks`, shared across worktrees). Hooks execute directly from the working tree.
 
 - **`commit-msg`**: runs the home-path check on the raw proposed message first (so later diagnostics cannot echo rejected text), then bans AI co-author trailers via `git interpret-trailers` (human co-authors pass).
-- **`pre-commit`**: runs the home-path check, then workspace fmt + clippy when Rust, Cargo, or `desktop-slint/ui` files are staged, and `node --check` on staged `desktop-tauri/ui` and `scripts/` JS files (globs include nested `scripts/**/*.js`, pinned by `scripts/home-path-wiring.test.js`; `.claude/workflows/` is excluded because it uses top-level `return`). Refuses cargo if any Rust, Cargo, or `desktop-slint/ui` file (tracked, untracked, or hidden-change) differs from the index.
+- **`pre-commit`**: runs the home-path check, then workspace fmt + clippy when Rust, Cargo, or `desktop-slint/ui` files are staged, and `node --check` on staged `desktop-tauri/ui` and `scripts/` JS files (`scripts/*.js` also matches nested files, since a bash `case` pattern lets `*` match `/`; pinned by `scripts/home-path-wiring.test.js`; `.claude/workflows/` is excluded because it uses top-level `return`). Refuses cargo if any Rust, Cargo, or `desktop-slint/ui` file (tracked, untracked, or hidden-change) differs from the index.
 - **`pre-push`**: runs the home-path check on published commits and destination refs, then the review-gate ledger check on commits not on `origin/main` (skip: `SKIP_REVIEW_GATE=1`). When `HEAD` is a pushed tip, it refuses if the working tree differs from `HEAD` (including untracked Rust, Cargo, UI, or `scripts/` files) and runs `cargo test` and `node --test` (skip: `SKIP_SLOW_GATES=1`). Other pushed tips get a warning only.
 
 ## Review ledger (`scripts/review-gate.sh`)
@@ -18,7 +18,7 @@ scripts/review-gate.sh status
 ```
 
 - Keys commits by `git patch-id` (survives unchanged rebases/amends) and ignores local replace refs and grafts.
-- Skips commits already on `origin/main` (squash merges change patch-ids).
+- The push check (`pre-push` / `jj gpush`) skips commits already on `origin/main` (squash merges change patch-ids).
 - Under jj, record `<base>..HEAD` after committing (`review-gate.sh` is plain git and cannot resolve `@-`).
 
 ## Jujutsu (`jj`)

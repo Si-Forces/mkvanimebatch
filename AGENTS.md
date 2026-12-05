@@ -32,6 +32,7 @@ This repo is developed on a 4-core, 8 GB laptop, and workspace-wide cargo builds
 cargo test -p mkv-core --test test_assets
 cargo test -p mkv-core --lib remux_plan::
 cargo test -p mkv-desktop-core
+cargo test -p mkv-cli
 cargo test -p mkv-anime-batch                                  # desktop-tauri/src-tauri
 cargo test -p mkv-anime-batch-slint -p mkv-anime-batch-slint-ui # desktop-slint, desktop-slint/ui
 
@@ -51,7 +52,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## Workflow & gates
 
-- **VCS (`jj`)**: colocated jj repo — commit with `jj`, not `git commit`. Run `jj gate` before committing or after amending (runs fmt/clippy or JS syntax checks, home-path check, and bans AI co-author trailers) and `jj gpush` to push (adds review-ledger and workspace test gates). Keep `working-copy.eol-conversion = "input"`, scope `jj restore` to paths, and omit AI co-author trailers. See `scripts/CLAUDE.md` for clone setup, bypass env vars, and edge cases.
+- **VCS (`jj`)**: colocated jj repo — commit with `jj`, not `git commit`. Run `jj gate` before committing or after amending (runs fmt/clippy or JS syntax checks, home-path check, and bans AI co-author trailers) and `jj gpush` to push (adds review-ledger and workspace test gates). Keep `working-copy.eol-conversion = "input"`, scope `jj restore` to paths, and omit AI co-author trailers. See `scripts/CLAUDE.md` for clone setup, bypass env vars (emergencies only, never to skip work), and edge cases.
 - **Review ledger**: `jj gpush` and `pre-push` require a recorded review for commits not on `origin/main`. Commit, run `.agents/skills/code-review/SKILL.md` (Standards + Spec in parallel sub-agents, no cargo runs) on `<base>..HEAD`, and record the review once clean. If fixes change the committed diff, re-review the updated diff before recording it (`record-range` keys on the current patch ID):
   ```bash
   scripts/review-gate.sh record-range <base> HEAD "Standards+Spec over <base>..HEAD, findings fixed"
