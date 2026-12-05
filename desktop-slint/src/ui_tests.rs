@@ -25,11 +25,32 @@ fn init_software_renderer() {
     .unwrap();
 }
 
+/// `desktop-slint/ui/build.rs` keeps Slint element debug info (required by
+/// `ElementHandle::find_by_element_type_name`) only when `PROFILE=debug`.
+fn assert_slint_debug_info(enabled: bool) {
+    assert!(
+        enabled,
+        "desktop-slint ui_tests require a debug build (PROFILE=debug keeps Slint element debug info for find_by_element_type_name; run without --release)"
+    );
+}
+
 /// A window with its row models, as `main` builds it.
 fn new_app() -> App {
+    assert_slint_debug_info(cfg!(slint_debug_info));
     let app = App::new().unwrap();
     install_models(&app);
     app
+}
+
+#[test]
+fn ui_tests_require_debug_profile() {
+    assert_slint_debug_info(cfg!(slint_debug_info));
+}
+
+#[test]
+#[should_panic(expected = "desktop-slint ui_tests require a debug build")]
+fn ui_tests_guard_explains_missing_debug_info() {
+    assert_slint_debug_info(false);
 }
 
 /// Applies `state` to `app` as a hop to the event loop would, through a fresh publisher: its rows
