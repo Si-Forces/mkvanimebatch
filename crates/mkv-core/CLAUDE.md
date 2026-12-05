@@ -14,9 +14,8 @@
 ## Concurrency, tool boundary & invariants
 
 - **Concurrency**: `workers` caps in-flight items; the `io_jobs` semaphore gates only `mkvmerge`/`mkvextract` and promotion, letting FLAC→Opus transcoding overlap with other items' muxing (ADR-0011).
-- **External tools** (`media_tool.rs`): route tool execution through `MediaToolRunner` (`SubprocessRunner` in prod, `ScriptedRunner` in tests). Exit code 1 from MKVToolNix is success with warnings; exit code 1 from `ffmpeg` is a failure.
 - **Subtitle precedence**: manual > same-directory external > embedded > nearest-ancestor external > `--assets-dir`; source tier beats language (ADR-0004/0008).
-- **Staging & cancellation**: stage outputs in `TempDir`s inside the destination and move with `promote_file`. Child processes use `kill_on_drop(true)` so dropping cleans up on cancel.
+- **Staging**: stage outputs in `TempDir`s inside the destination and move with `promote_file`.
 - **Font registry** (`fonts.rs`): claim → stage → BLAKE2b dedup → promote/release; `FontClaimsGuard` releases unpromoted claims on drop.
 
 ## CLI & benches

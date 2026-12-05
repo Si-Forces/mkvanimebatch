@@ -7,9 +7,9 @@ Cargo workspace for MKV Anime Batch: media engine (`crates/mkv-core`), thin CLI 
 Read the relevant area doc when working in that subsystem:
 
 - `crates/mkv-core/CLAUDE.md` — batch pipeline, probing, assets, concurrency, `mkv-core` invariants, `mkv-cli`
-- `crates/mkv-desktop-core/CLAUDE.md` — Engine Bridge, actor, View State, telemetry, directory identities
+- `crates/mkv-desktop-core/CLAUDE.md` — Engine Bridge, actor, View State, telemetry
 - `desktop-tauri/CLAUDE.md` — Tauri host, webview UI, Intent ordering, Linux packaging
-- `desktop-slint/CLAUDE.md` — Slint host (`PARITY.md`), debug-only UI tests, edition 1.19
+- `desktop-slint/CLAUDE.md` — Slint host (`PARITY.md`), edition 1.19
 - `scripts/CLAUDE.md` — git hooks, `jj gate` / `jj gpush`, review-gate ledger, home-path guard
 
 Consult as needed:
@@ -20,8 +20,6 @@ Consult as needed:
 ## Workspace invariants
 
 - **In-process core**: desktop hosts run `mkv-core` in-process through `mkv-desktop-core` (no sidecar, ADR-0007). Keep `mkv-desktop-core` free of GUI toolkit deps (`tauri`, `slint`, `winit`, `skia` — checked by CI `cargo tree`, ADR-0016).
-- **Safety & panics**: `unsafe_code = "forbid"` workspace-wide, except generated `desktop-slint/ui` (`deny`; no hand-written code there, ADR-0017). Keep `panic = "unwind"` so item panics stay isolated.
-- **No Node toolchain / no Python**: `desktop-tauri/ui` is plain JS (no `package.json`/bundler); repo scripts use Node 20+ (CI uses 22), not Python (ADR-0010).
 
 ## Commands & testing
 

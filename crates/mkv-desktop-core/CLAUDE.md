@@ -16,7 +16,3 @@ Toolkit-agnostic Desktop Core side of the Engine Bridge (ADR-0016). For host ada
 - **Run/Stop locking**: a Run replies once start settles (resolve, forced scan, preflight, launch), and Stop once teardown finishes. While a start or job holds the batch, both queues and drafts are locked; user scans are refused in both modes while a start is pre-launch, and only in the job's own mode once running.
 - **Run Log**: retains the newest 2000 lines per mode. Each append or clear emits immediately as a `job-log` `LogBatch`; a Run clears its mode's log once its request resolves.
 - **Telemetry & Presentation Heartbeat**: samples via `Sampler` every 1 s busy / 30 s idle, paused while `view_visible` is false. Heartbeat ticks on each whole second of the active batch clock while visible, marking only the job's mode changed.
-
-## Directory identities (strict invariant)
-
-Every directory identity crossing the bridge must use `display_canonical_path` (canonical path with any `\\?\` prefix stripped): `ScanDirectory` resolution (`inspection::canonicalize_directory`), `canonical_dir`, `ModeView.directory`, `JobSnapshot.input_dir`, and `BatchStart.input_dir`. Queue and Run preflight compare directories byte-for-byte with no normalization, so a mismatch silently breaks selection and ordering.
