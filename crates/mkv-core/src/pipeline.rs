@@ -688,7 +688,22 @@ struct StartedBatch {
 /// Why a spawned batch item did not complete.
 enum ItemFailure {
     Cancelled,
-    Failed(String),
+    /// Item failed; `logs` carries any lines produced before the error (for example,
+    /// chapters, cover, or Extracted Fonts promoted when an extract item's subtitle
+    /// promotion failed).
+    Failed {
+        error: String,
+        logs: Vec<LogLine>,
+    },
+}
+
+impl ItemFailure {
+    fn failed(error: impl Into<String>) -> Self {
+        Self::Failed {
+            error: error.into(),
+            logs: Vec::new(),
+        }
+    }
 }
 
 /// Best-effort progress reporting for one item; a full event channel drops the update.
@@ -948,7 +963,7 @@ impl BatchPipeline {
             };
             let (outcome, duration) = joined.unwrap_or_else(|join_err| {
                 let failure = if join_err.is_panic() {
-                    ItemFailure::Failed(format!("worker panicked: {join_err}"))
+                    ItemFailure::failed(format!("worker panicked: {join_err}"))
                 } else {
                     ItemFailure::Cancelled
                 };
@@ -976,11 +991,13 @@ impl BatchPipeline {
                     summary.cancelled = true;
                     self.emit(cancelled_item(item, Some(duration))).await;
                 }
-                Err(ItemFailure::Failed(err)) => {
+                Err(ItemFailure::Failed { error, logs }) => {
                     summary.errors += 1;
+                    self.log_batch(&logs).await;
+                    summary.log.extend(logs);
                     let BatchItemInfo { id, file } = item;
                     let msg = LogLine::error(format!(
-                        "  ERROR: {failure_label} failed for '{file}': {err}"
+                        "  ERROR: {failure_label} failed for '{file}': {error}"
                     ));
                     self.log(msg.clone()).await;
                     summary.log.push(msg);
@@ -990,7 +1007,7 @@ impl BatchPipeline {
                         file,
                         status: ItemOutcome::Error,
                         reason: None,
-                        error: Some(err),
+                        error: Some(error),
                         duration_sec: Some(duration),
                         extra: Default::default(),
                     })
@@ -1099,14 +1116,14 @@ impl BatchPipeline {
                     let cache = if no_cache { None } else { Some(&*cache) };
                     let inspected = match get_or_probe_video(&file_path, cache).await {
                         Ok(meta) => InspectedVideo::new(meta),
-                        Err(err) => return Err(ItemFailure::Failed(err)),
+                        Err(err) => return Err(ItemFailure::failed(err)),
                     };
 
                     let _io_permit = tokio::select! {
                         biased;
                         _ = cancel_token.cancelled() => return Err(ItemFailure::Cancelled),
                         permit = io_semaphore.acquire() => permit
-                            .map_err(|_| ItemFailure::Failed(IO_GOVERNOR_CLOSED.into()))?,
+                            .map_err(|_| ItemFailure::failed(IO_GOVERNOR_CLOSED))?,
                     };
 
                     let on_progress = |pct: f64| progress.report(pct);
@@ -1120,7 +1137,13 @@ impl BatchPipeline {
                             Some(&target_out_dir),
                             Some(&on_progress),
                             &*runner,
-                        ) => res.map(|extracted| extracted.log).map_err(ItemFailure::Failed),
+                        ) => match res {
+                            Ok(extracted) => Ok(extracted.log),
+                            Err(err) => Err(ItemFailure::Failed {
+                                error: err.message,
+                                logs: err.log,
+                            }),
+                        },
                     }
                 }
             },
@@ -1395,7 +1418,7 @@ impl BatchPipeline {
                                 Some(&on_progress),
                                 &io_semaphore,
                                 &*runner,
-                            ) => res.map_err(ItemFailure::Failed),
+                            ) => res.map_err(ItemFailure::failed),
                         }
                     }
                 },
@@ -2211,7 +2234,7 @@ mod tests {
                     progress.report(50.0);
                     match idx {
                         0 => Ok(Vec::new()),
-                        1 => Err(ItemFailure::Failed("bad".into())),
+                        1 => Err(ItemFailure::failed("bad")),
                         _ => Err(ItemFailure::Cancelled),
                     }
                 },
