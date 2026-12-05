@@ -466,7 +466,8 @@ fn validate_destinations(
     for file in files {
         let id = ItemId::of(&file.path, input_dir);
         // Promotion renames into the directory, replacing the entry there, so only the
-        // directory is resolved: an existing output that is a symlink is replaced, not followed.
+        // directory is resolved: an existing output that is a symlink is replaced, not followed
+        // (a Windows junction or directory symlink is refused instead; see `promote_file`).
         let (destination, dir, name) = if remux {
             let output = remux_output_file(file, input_dir, out_dir);
             let dir = output.parent().unwrap_or(Path::new("")).to_path_buf();
