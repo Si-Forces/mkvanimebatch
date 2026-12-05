@@ -903,8 +903,9 @@ fn is_cross_device_rename(err: &std::io::Error) -> bool {
 }
 
 /// True when `meta` (from `symlink_metadata`) represents a directory entry that must not be
-/// moved aside or removed as a file: a directory (or NTFS junction) on every platform, plus a
-/// directory symlink on Windows, where `remove_file` cannot remove it.
+/// moved aside or removed as a file: a directory on every platform, plus a Windows directory
+/// symlink or NTFS junction, which `symlink_metadata` reports as `is_symlink_dir` and
+/// `remove_file` cannot remove.
 fn is_directory_entry(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -945,15 +946,18 @@ fn replace_with_backup(
 }
 
 /// Atomically moves `staged` onto `final_path`, creating the parent directory. An existing
-/// non-directory destination is replaced via a backup-and-rollback rename where the platform's
-/// `rename` refuses to overwrite; directories (including Windows junctions and directory symlinks)
-/// are never moved aside or replaced and return an error.
+/// non-directory destination is replaced via a backup-and-rollback rename when the native
+/// `rename` cannot replace it; directories are never moved aside or replaced and return an
+/// error. Windows junctions and directory symlinks are never moved aside either, though
+/// `std::fs::rename` itself replaces a junction (never its target), as it replaces a Unix
+/// symlink. The directory check runs just before the backup rename, so it does not guard
+/// against another process swapping a directory in between.
 ///
 /// Only a device-boundary failure (see `is_cross_device_rename`) falls back to copying into
-/// a temporary sibling of `final_path` and renaming it into place, and a directory at `final_path`
-/// is rejected before copying. Other rename failures — a missing source, a directory destination,
-/// or a destination locked by an antivirus or indexer — return the rename error rather than
-/// duplicating a multi-gigabyte payload to fail the same way.
+/// a temporary sibling of `final_path` and renaming it into place; a directory at `final_path`
+/// is rejected before copying with `IsADirectory`. Other rename failures — a missing source, a
+/// directory destination, or a destination locked by an antivirus or indexer — return the
+/// rename error rather than duplicating a multi-gigabyte payload to fail the same way.
 ///
 /// Consequence: `rename(2)` needs write permission on *both* parents, so a staged file in a
 /// read-only directory is refused even though a copy could have read it. Callers stage
@@ -970,8 +974,8 @@ pub fn promote_file(staged: &Path, final_path: &Path) -> Result<(), std::io::Err
     };
 
     if !is_cross_device_rename(&rename_err) {
-        // Destination already exists (typical on Windows, where rename refuses to replace):
-        // move a non-directory aside, put `staged` in its place, and roll back if that fails.
+        // The destination may exist and not have been replaced: try moving a non-directory
+        // aside, put `staged` in its place, and roll back if that fails.
         // Not a device boundary: a copy would usually fail the same way, so report the
         // rename error.
         return replace_with_backup(staged, final_path, rename_err);
