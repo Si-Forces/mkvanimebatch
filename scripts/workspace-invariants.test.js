@@ -368,25 +368,36 @@ function checkNoPythonOrNodeToolchain(files) {
 }
 
 const FORBIDDEN_BUILD_HOOK_RE =
-  /\b(?:npm|npx|pnpm|yarn|bun|bunx|vite|webpack|rollup|esbuild|parcel|babel|tsc|python|python3|pip|pip3|uv|poetry)\b/i;
+  /\b(?:node|npm|npx|pnpm|yarn|bun|bunx|vite|webpack|rollup|esbuild|parcel|babel|tsc|py|python|python3|pip|pip3|uv|poetry)\b/i;
 
-function checkTauriBuildConfig(tauriConfJson, confPath = "desktop-tauri/src-tauri/tauri.conf.json") {
-  const conf = JSON.parse(tauriConfJson);
-  const build = conf.build ?? {};
-  for (const hookKey of ["beforeBuildCommand", "beforeDevCommand", "beforeBundleCommand"]) {
-    const raw = build[hookKey];
-    const cmd = typeof raw === "string" ? raw : typeof raw?.script === "string" ? raw.script : "";
-    if (cmd && FORBIDDEN_BUILD_HOOK_RE.test(cmd)) {
-      assert.fail(
-        `${confPath} build.${hookKey} invokes a forbidden bundler/package-manager/Python command (ADR-0010): ${cmd}`,
-      );
+function checkTauriBuildConfigs(tauriConfs) {
+  assert.ok(
+    Object.hasOwn(tauriConfs, "desktop-tauri/src-tauri/tauri.conf.json"),
+    "desktop-tauri/src-tauri/tauri.conf.json must be checked for build hooks (ADR-0010)",
+  );
+  for (const [confPath, tauriConfJson] of Object.entries(tauriConfs)) {
+    const conf = JSON.parse(tauriConfJson);
+    const build = conf.build ?? {};
+    for (const hookKey of ["beforeBuildCommand", "beforeDevCommand", "beforeBundleCommand"]) {
+      const raw = build[hookKey];
+      const cmd = typeof raw === "string" ? raw : typeof raw?.script === "string" ? raw.script : "";
+      if (cmd && FORBIDDEN_BUILD_HOOK_RE.test(cmd)) {
+        assert.fail(
+          `${confPath} build.${hookKey} invokes a forbidden bundler/interpreter/package-manager command (ADR-0010): ${cmd}`,
+        );
+      }
     }
   }
 }
 
 test("M3: repository contains no Python or Node toolchain/bundler files or Tauri build hooks (ADR-0010)", () => {
-  checkNoPythonOrNodeToolchain(repoFiles());
-  checkTauriBuildConfig(readUtf8("desktop-tauri/src-tauri/tauri.conf.json"));
+  const files = repoFiles();
+  checkNoPythonOrNodeToolchain(files);
+  const tauriConfPaths = files.filter((f) =>
+    /^desktop-tauri\/src-tauri\/tauri(?:\.[^/]+)?\.conf\.json$/.test(f),
+  );
+  const tauriConfs = Object.fromEntries(tauriConfPaths.map((f) => [f, readUtf8(f)]));
+  checkTauriBuildConfigs(tauriConfs);
 });
 
 // ── M4: Classic vs ES-module script loading, full JS syntax check & hook sync ─
@@ -613,12 +624,16 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
   ]) {
     assert.throws(() => checkNoPythonOrNodeToolchain([bad]), bad);
   }
-  assert.throws(() =>
-    checkTauriBuildConfig(JSON.stringify({ build: { beforeBuildCommand: "npx esbuild ui/app.js" } })),
-  );
-  assert.throws(() =>
-    checkTauriBuildConfig(JSON.stringify({ build: { beforeDevCommand: { script: "npm run dev" } } })),
-  );
+  const cleanTauriConf = JSON.stringify({ build: { frontendDist: "../ui" } });
+  for (const [confPath, badConf] of [
+    ["desktop-tauri/src-tauri/tauri.conf.json", { build: { beforeBuildCommand: "npx esbuild ui/app.js" } }],
+    ["desktop-tauri/src-tauri/tauri.conf.json", { build: { beforeDevCommand: { script: "npm run dev" } } }],
+    ["desktop-tauri/src-tauri/tauri.conf.json", { build: { beforeBuildCommand: "node scripts/prepare-ui.js" } }],
+    ["desktop-tauri/src-tauri/tauri.linux.conf.json", { build: { beforeBuildCommand: "py -3 build.py" } }],
+  ]) {
+    const confs = { "desktop-tauri/src-tauri/tauri.conf.json": cleanTauriConf, [confPath]: JSON.stringify(badConf) };
+    assert.throws(() => checkTauriBuildConfigs(confs), `${confPath}: ${JSON.stringify(badConf)}`);
+  }
 
   // M4: syntax error (incl. browser-invalid top-level return), spaced HTML attrs, exact hook paths
   assert.throws(() => syntaxCheckJs("bad.js", "export const x = 1;\n", "commonjs"));

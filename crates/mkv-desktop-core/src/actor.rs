@@ -1230,6 +1230,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         // One manifest, shared by every queue that accepts it.
         let result = result.map(Arc::new);
         let mut failure_line = None;
+        let mut missing_identity_line = None;
         let mut answers = Vec::new();
         for waiter in self.in_flight.settle(id) {
             // A start's own scan is never refused.
@@ -1260,23 +1261,35 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 answers.push((waiter.reply, Err(SCAN_REFUSED.into())));
                 continue;
             }
-            let accepted = result.as_ref().is_ok_and(|manifest| {
-                let directory = manifest
-                    .extra
-                    .get("canonical_dir")
-                    .and_then(|dir| dir.as_str())
-                    .filter(|dir| !dir.is_empty())
-                    .map(DirectoryIdentity::from_display_canonical)
-                    .or_else(|| waiter.target.into_resolved());
-                directory.is_some_and(|dir| state.queue.accept(Arc::clone(manifest), dir))
-            });
+            let (accepted, missing_identity) = match result.as_ref() {
+                Ok(manifest) => {
+                    let directory = manifest
+                        .extra
+                        .get("canonical_dir")
+                        .and_then(|dir| dir.as_str())
+                        .filter(|dir| !dir.is_empty())
+                        .map(DirectoryIdentity::from_display_canonical)
+                        .or_else(|| waiter.target.into_resolved());
+                    match directory {
+                        Some(dir) => (state.queue.accept(Arc::clone(manifest), dir), false),
+                        None => (false, manifest.version == MANIFEST_VERSION),
+                    }
+                }
+                Err(_) => (false, false),
+            };
             if accepted {
                 state.scan = ScanView::Idle;
                 self.clear_snapshot(waiter.mode);
             } else {
                 state.queue.fail();
                 state.scan = ScanView::Failed;
-                let line = failure_line.get_or_insert_with(|| scan_failure_line(&result));
+                let line = if missing_identity {
+                    missing_identity_line.get_or_insert_with(|| {
+                        error_line("Scan failed: inspection manifest is missing canonical_dir.")
+                    })
+                } else {
+                    failure_line.get_or_insert_with(|| scan_failure_line(&result))
+                };
                 self.log(waiter.mode, std::slice::from_ref(line));
             }
             self.touch(waiter.mode);

@@ -1208,6 +1208,26 @@ async fn test_a_failed_identity_preserves_verbatim_prefix_and_never_reuses_strip
 }
 
 #[tokio::test(start_paused = true)]
+async fn test_a_raw_scan_whose_manifest_lacks_canonical_dir_fails_with_a_distinct_log_line() {
+    let inspector = FakeInspector::default().with(r"\\?\raw-dir", manifest_of(&["ep1"]));
+    let core = ready(RecordingPublisher::default(), inspector);
+
+    assert_eq!(
+        core.dispatch(scan(REMUX, r"\\?\raw-dir", false)).await,
+        Ok(false)
+    );
+    assert_eq!(core.state().await.unwrap().remux.scan, ScanView::Failed);
+    let log = core.log(REMUX).await.unwrap();
+    assert!(
+        log.lines
+            .iter()
+            .any(|line| line.text.contains("missing canonical_dir")),
+        "expected missing canonical_dir error line, got: {:?}",
+        log.lines
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn test_a_manifest_is_accepted_under_its_canonical_dir_else_the_identity() {
     let mut manifest = manifest_of(&["ep1"]);
     manifest
