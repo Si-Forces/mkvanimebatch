@@ -3,7 +3,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { sparkPoints } from "./presentation.js";
+import * as presentation from "./presentation.js";
+const { sparkPoints } = presentation;
+
+test("presentation.js exports only sparkPoints", () => {
+  assert.deepEqual(Object.keys(presentation), ["sparkPoints"]);
+});
 
 test("sparkline points scale to the box and clamp out-of-range samples", () => {
   assert.equal(sparkPoints([5], 100), "");

@@ -1,0 +1,506 @@
+// Mechanically enforced workspace invariants (M1-M4, M6).
+// Runs in CI `ui-tests`, `pre-push`, and `jj gpush` via `node --test scripts/*.test.js`.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+
+function readUtf8(relPath) {
+  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
+}
+
+function listFilesRecursive(absDir, relPrefix = "") {
+  const results = [];
+  for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+    const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    const abs = path.join(absDir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...listFilesRecursive(abs, rel));
+    } else if (entry.isFile()) {
+      results.push(rel);
+    }
+  }
+  return results.sort();
+}
+
+function stripTomlComment(line) {
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote === '"') {
+      if (ch === "\\") {
+        i++;
+      } else if (ch === '"') {
+        quote = null;
+      }
+    } else if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "#") {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function parseTomlSections(text) {
+  const sections = [];
+  let current = { header: "", lines: [] };
+  sections.push(current);
+  for (const rawLine of text.split(/\r?\n/)) {
+    const clean = stripTomlComment(rawLine).trim();
+    if (!clean) continue;
+    const headerMatch = clean.match(/^\[([^\]]+)\]$/);
+    if (headerMatch) {
+      current = { header: headerMatch[1].trim(), lines: [] };
+      sections.push(current);
+    } else {
+      current.lines.push(clean);
+    }
+  }
+  return sections;
+}
+
+function parseWorkspaceMembers(rootCargoToml) {
+  const sections = parseTomlSections(rootCargoToml);
+  const ws = sections.find((s) => s.header === "workspace");
+  assert.ok(ws, "root Cargo.toml must have a [workspace] section");
+  const joined = ws.lines.join("\n");
+  const m = joined.match(/\bmembers\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(m, "root Cargo.toml [workspace] must list members");
+  const members = [...m[1].matchAll(/"([^"]+)"/g)].map((hit) => hit[1]);
+  assert.ok(members.length > 0, "workspace members list must not be empty");
+  return members;
+}
+
+// Strips Rust line comments, nested block comments, raw strings, normal strings, and char literals.
+function stripRustCommentsAndStrings(src) {
+  let out = "";
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    // Line comment
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < n && src[i] !== "\n") i++;
+      continue;
+    }
+
+    // Nested block comment
+    if (ch === "/" && next === "*") {
+      let depth = 1;
+      i += 2;
+      while (i < n && depth > 0) {
+        if (src[i] === "/" && src[i + 1] === "*") {
+          depth++;
+          i += 2;
+        } else if (src[i] === "*" && src[i + 1] === "/") {
+          depth--;
+          i += 2;
+        } else {
+          if (src[i] === "\n") out += "\n";
+          i++;
+        }
+      }
+      out += " ";
+      continue;
+    }
+
+    // Raw string literal: r"...", r#"..."#, br#"..."#, cr#"..."#
+    if (
+      (ch === "r" && (next === '"' || next === "#")) ||
+      ((ch === "b" || ch === "c") &&
+        next === "r" &&
+        (src[i + 2] === '"' || src[i + 2] === "#"))
+    ) {
+      let j = ch === "r" ? i + 1 : i + 2;
+      let hashes = 0;
+      while (j < n && src[j] === "#") {
+        hashes++;
+        j++;
+      }
+      if (src[j] === '"') {
+        j++;
+        const closer = `"${"#".repeat(hashes)}`;
+        const end = src.indexOf(closer, j);
+        i = end === -1 ? n : end + closer.length;
+        out += '""';
+        continue;
+      }
+    }
+
+    // Standard / byte / C string literal
+    if (
+      ch === '"' ||
+      ((ch === "b" || ch === "c") && next === '"')
+    ) {
+      i += ch === '"' ? 1 : 2;
+      while (i < n) {
+        if (src[i] === "\\") {
+          i += 2;
+        } else if (src[i] === '"') {
+          i++;
+          break;
+        } else {
+          i++;
+        }
+      }
+      out += '""';
+      continue;
+    }
+
+    // Char literal (avoid lifetimes like `'a`)
+    if (ch === "'" && i + 2 < n) {
+      if (next === "\\" && i + 3 < n) {
+        let j = i + 2;
+        while (j < n && src[j] !== "'" && src[j] !== "\n") j++;
+        if (src[j] === "'") {
+          i = j + 1;
+          out += "''";
+          continue;
+        }
+      } else if (src[i + 2] === "'") {
+        i += 3;
+        out += "''";
+        continue;
+      }
+    }
+
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function repoFiles() {
+  const buf = execFileSync(
+    "git",
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    { cwd: ROOT },
+  );
+  return buf
+    .toString("utf8")
+    .split("\0")
+    .filter(Boolean);
+}
+
+// ── M1: unsafe_code lint policy & generated-only desktop-slint/ui ────────────
+
+function checkUnsafeCodePolicy(rootCargoToml, memberManifests) {
+  const rootSections = parseTomlSections(rootCargoToml);
+  const wsRustLints = rootSections.find((s) => s.header === "workspace.lints.rust");
+  assert.ok(
+    wsRustLints && wsRustLints.lines.some((l) => /^unsafe_code\s*=\s*"forbid"$/.test(l)),
+    'root Cargo.toml must set [workspace.lints.rust] unsafe_code = "forbid"',
+  );
+
+  for (const [manifestPath, content] of Object.entries(memberManifests)) {
+    const sections = parseTomlSections(content);
+    if (manifestPath === "desktop-slint/ui/Cargo.toml") {
+      const rustLints = sections.find((s) => s.header === "lints.rust");
+      assert.ok(
+        rustLints && rustLints.lines.some((l) => /^unsafe_code\s*=\s*"deny"$/.test(l)),
+        `${manifestPath} must set [lints.rust] unsafe_code = "deny" (ADR-0017)`,
+      );
+      continue;
+    }
+    const lints = sections.find((s) => s.header === "lints");
+    assert.ok(
+      lints && lints.lines.some((l) => /^workspace\s*=\s*true$/.test(l)),
+      `${manifestPath} must inherit [lints] workspace = true (unsafe_code = "forbid")`,
+    );
+    const override = sections.find(
+      (s) =>
+        s.header === "lints.rust" &&
+        s.lines.some((l) => /^unsafe_code\s*=/.test(l)),
+    );
+    assert.equal(
+      override,
+      undefined,
+      `${manifestPath} must not override workspace unsafe_code = "forbid"`,
+    );
+  }
+}
+
+function checkSlintUiGeneratedOnly(srcFiles, libRsContent) {
+  assert.deepEqual(
+    srcFiles,
+    ["lib.rs"],
+    `desktop-slint/ui/src/ must hold only generated lib.rs, no hand-written files (ADR-0017); found: ${srcFiles.join(", ")}`,
+  );
+  const stripped = stripRustCommentsAndStrings(libRsContent).trim();
+  assert.equal(
+    stripped,
+    "slint::include_modules!();",
+    "desktop-slint/ui/src/lib.rs must contain only slint::include_modules!(); (no hand-written code, ADR-0017)",
+  );
+}
+
+test("M1: workspace enforces unsafe_code = forbid (deny + generated-only in desktop-slint/ui)", () => {
+  const rootCargo = readUtf8("Cargo.toml");
+  const members = parseWorkspaceMembers(rootCargo);
+  const memberManifests = {};
+  for (const member of members) {
+    const manifestPath = `${member}/Cargo.toml`;
+    memberManifests[manifestPath] = readUtf8(manifestPath);
+  }
+  // Ensure no unlisted Cargo.toml escapes workspace lint checks.
+  const allCargoTomls = repoFiles().filter((f) => f === "Cargo.toml" || f.endsWith("/Cargo.toml"));
+  for (const f of allCargoTomls) {
+    if (f !== "Cargo.toml" && !(f in memberManifests)) {
+      memberManifests[f] = readUtf8(f);
+    }
+  }
+  checkUnsafeCodePolicy(rootCargo, memberManifests);
+
+  const slintUiSrcDir = path.join(ROOT, "desktop-slint/ui/src");
+  const srcFiles = listFilesRecursive(slintUiSrcDir);
+  checkSlintUiGeneratedOnly(srcFiles, readUtf8("desktop-slint/ui/src/lib.rs"));
+});
+
+// ── M2: panic = "unwind" across all Cargo profiles ───────────────────────────
+
+function checkPanicUnwindPolicy(manifests) {
+  for (const [manifestPath, content] of Object.entries(manifests)) {
+    const sections = parseTomlSections(content);
+    for (const section of sections) {
+      const inProfile = section.header === "profile" || section.header.startsWith("profile.");
+      for (const line of section.lines) {
+        const m = inProfile
+          ? line.match(/\bpanic\s*=\s*["']([^"']+)["']/)
+          : line.match(/\bprofile\.[A-Za-z0-9_-]+\.panic\s*=\s*["']([^"']+)["']/);
+        if (m && m[1] !== "unwind") {
+          assert.fail(
+            `${manifestPath} sets panic = "${m[1]}"; keep panic = "unwind" so engine workers and the desktop bridge isolate item panics as JoinErrors`,
+          );
+        }
+      }
+    }
+  }
+}
+
+test('M2: all Cargo profiles keep panic = "unwind" for item panic isolation', () => {
+  const allCargoTomls = repoFiles().filter((f) => f === "Cargo.toml" || f.endsWith("/Cargo.toml"));
+  const manifests = Object.fromEntries(allCargoTomls.map((f) => [f, readUtf8(f)]));
+  checkPanicUnwindPolicy(manifests);
+});
+
+// ── M3: No Python / no Node toolchain or JS bundler (ADR-0010) ───────────────
+
+const FORBIDDEN_FILENAMES = new Set([
+  "package.json",
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "tsconfig.json",
+  "pyproject.toml",
+  "requirements.txt",
+  "setup.py",
+  "setup.cfg",
+  "pipfile",
+  "pipfile.lock",
+  "poetry.lock",
+  "uv.lock",
+]);
+
+const FORBIDDEN_PATTERNS = [
+  /\.pyi?$/i,
+  /^requirements[-.].+\.txt$/i,
+  /^(vite|webpack|rollup|babel|parcel)\.config\./i,
+  /^\.babelrc/i,
+  /^esbuild\.(config\.|mjs$|cjs$|js$)/i,
+];
+
+function checkNoPythonOrNodeToolchain(files) {
+  const violations = [];
+  for (const file of files) {
+    const base = path.basename(file);
+    const lower = base.toLowerCase();
+    if (
+      FORBIDDEN_FILENAMES.has(lower) ||
+      FORBIDDEN_PATTERNS.some((re) => re.test(base))
+    ) {
+      violations.push(file);
+    }
+  }
+  assert.deepEqual(
+    violations,
+    [],
+    `ADR-0010 forbids Python and Node toolchains/bundlers in this repo; found: ${violations.join(", ")}`,
+  );
+}
+
+test("M3: repository contains no Python or Node toolchain/bundler files (ADR-0010)", () => {
+  checkNoPythonOrNodeToolchain(repoFiles());
+});
+
+// ── M4: Classic vs ES-module script loading, full JS syntax check & hook sync ─
+
+function extractClassicUiScripts(indexHtml) {
+  const classic = [];
+  const tags = indexHtml.match(/<script\b[^>]*>/gi) ?? [];
+  for (const tag of tags) {
+    const srcMatch = tag.match(/\bsrc=["']([^"']+)["']/i);
+    if (!srcMatch) continue;
+    const isModule = /\btype=["']module["']/i.test(tag);
+    if (!isModule) {
+      classic.push(srcMatch[1].replace(/^\.\//, ""));
+    }
+  }
+  return classic.sort();
+}
+
+function extractHookClassicBasenames(scriptText, scriptName) {
+  const m = scriptText.match(/case\s+"\$f"\s+in\s+([^\n)]+)\)\s+input_type=commonjs\s*;;/);
+  assert.ok(m, `${scriptName} must classify classic scripts with input_type=commonjs`);
+  const patterns = m[1]
+    .split("|")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return patterns
+    .map((p) => p.replace(/^\*\//, ""))
+    .sort();
+}
+
+function syntaxCheckJs(relPath, content, inputType) {
+  const res = spawnSync(
+    process.execPath,
+    ["--check", `--input-type=${inputType}`],
+    { input: content, encoding: "utf8" },
+  );
+  assert.equal(
+    res.status,
+    0,
+    `node --check --input-type=${inputType} failed for ${relPath}:\n${res.stderr}`,
+  );
+}
+
+test("M4: all UI and script JS files pass node --check in their actual script mode and hooks match index.html", () => {
+  const classicScripts = extractClassicUiScripts(readUtf8("desktop-tauri/ui/index.html"));
+  assert.ok(classicScripts.length > 0, "expected classic <script> tags in desktop-tauri/ui/index.html");
+
+  for (const hookPath of ["scripts/hooks/pre-commit", "scripts/jj-gate.sh"]) {
+    const hookClassic = extractHookClassicBasenames(readUtf8(hookPath), hookPath);
+    assert.deepEqual(
+      hookClassic,
+      classicScripts,
+      `${hookPath} commonjs case must match classic <script> tags in desktop-tauri/ui/index.html`,
+    );
+  }
+
+  const classicSet = new Set(classicScripts.map((s) => `desktop-tauri/ui/${s}`));
+  const uiJs = listFilesRecursive(path.join(ROOT, "desktop-tauri/ui"), "desktop-tauri/ui").filter((f) =>
+    f.endsWith(".js"),
+  );
+  const scriptJs = listFilesRecursive(path.join(ROOT, "scripts"), "scripts").filter((f) =>
+    f.endsWith(".js"),
+  );
+
+  for (const relPath of [...uiJs, ...scriptJs]) {
+    const inputType = classicSet.has(relPath) ? "commonjs" : "module";
+    syntaxCheckJs(relPath, readUtf8(relPath), inputType);
+  }
+});
+
+// ── M6: mkv-core routes all external tools through MediaToolRunner + kill_on_drop ─
+
+function checkMkvCoreMediaToolBoundary(coreSrcFiles) {
+  const directSpawns = [];
+  for (const [relPath, content] of Object.entries(coreSrcFiles)) {
+    const stripped = stripRustCommentsAndStrings(content);
+    if (relPath === "media_tool.rs") {
+      assert.match(
+        stripped,
+        /\bkill_on_drop\s*\(\s*true\s*\)/,
+        "crates/mkv-core/src/media_tool.rs must set kill_on_drop(true) so cancelling drops child processes",
+      );
+      continue;
+    }
+    if (/\bCommand\s*::\s*new\b/.test(stripped) || /\bprocess\s*::\s*Command\b/.test(stripped)) {
+      directSpawns.push(relPath);
+    }
+  }
+  assert.deepEqual(
+    directSpawns,
+    [],
+    `crates/mkv-core/src/ must route external tool spawning through MediaToolRunner (media_tool.rs); found direct Command usage in: ${directSpawns.join(", ")}`,
+  );
+}
+
+test("M6: crates/mkv-core/src spawns external tools only via MediaToolRunner with kill_on_drop(true)", () => {
+  const srcDir = path.join(ROOT, "crates/mkv-core/src");
+  const rsFiles = listFilesRecursive(srcDir).filter((f) => f.endsWith(".rs"));
+  const contents = Object.fromEntries(
+    rsFiles.map((f) => [f, readUtf8(`crates/mkv-core/src/${f}`)]),
+  );
+  checkMkvCoreMediaToolBoundary(contents);
+});
+
+// ── Self-checks: verify every guard above bites on deliberate violations ─────
+
+test("self-check: every workspace invariant guard rejects a deliberate violation", () => {
+  // M1: missing [lints] workspace = true, wrong desktop-slint/ui lint, hand-written code
+  const validRoot = '[workspace.lints.rust]\nunsafe_code = "forbid"\n';
+  assert.throws(() =>
+    checkUnsafeCodePolicy(validRoot, { "crates/mkv-core/Cargo.toml": '[package]\nname = "mkv-core"\n' }),
+  );
+  assert.throws(() =>
+    checkUnsafeCodePolicy(validRoot, {
+      "crates/mkv-core/Cargo.toml": '[lints]\nworkspace = true\n[lints.rust]\nunsafe_code = "allow"\n',
+    }),
+  );
+  assert.throws(() =>
+    checkUnsafeCodePolicy(validRoot, {
+      "desktop-slint/ui/Cargo.toml": '[lints.rust]\nunsafe_code = "allow"\n',
+    }),
+  );
+  assert.throws(() => checkSlintUiGeneratedOnly(["lib.rs", "extra.rs"], "slint::include_modules!();"));
+  assert.throws(() => checkSlintUiGeneratedOnly(["lib.rs"], "slint::include_modules!();\npub fn hand() {}\n"));
+
+  // M2: panic = "abort" (table and dotted key)
+  assert.throws(() =>
+    checkPanicUnwindPolicy({ "Cargo.toml": '[profile.release]\npanic = "abort"\n' }),
+  );
+  assert.throws(() =>
+    checkPanicUnwindPolicy({ "Cargo.toml": 'profile.release.panic = "abort"\n' }),
+  );
+
+  // M3: Python & Node toolchain files
+  for (const bad of ["scripts/helper.py", "desktop-tauri/ui/package.json", "vite.config.js", "pyproject.toml"]) {
+    assert.throws(() => checkNoPythonOrNodeToolchain([bad]), bad);
+  }
+
+  // M4: syntax error & classic-script mismatch
+  assert.throws(() => syntaxCheckJs("bad.js", "export const x = 1;\n", "commonjs"));
+  assert.throws(() => syntaxCheckJs("bad.js", "const = ;\n", "module"));
+  assert.deepEqual(
+    extractClassicUiScripts('<script src="./a.js"></script><script type="module" src="b.js"></script>'),
+    ["a.js"],
+  );
+
+  // M6: direct Command::new outside media_tool.rs, missing kill_on_drop(true)
+  assert.throws(() =>
+    checkMkvCoreMediaToolBoundary({
+      "media_tool.rs": "cmd.kill_on_drop(true);",
+      "remux.rs": 'let _ = tokio::process::Command::new("ffmpeg");',
+    }),
+  );
+  assert.throws(() =>
+    checkMkvCoreMediaToolBoundary({
+      "media_tool.rs": 'let _ = tokio::process::Command::new("ffmpeg");',
+    }),
+  );
+});
