@@ -384,7 +384,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     state.remux.title = "Bench".into();
     state.remux.empty = None;
     state.remux.manifest_rev = 1;
-    state.remux.directory = Some("/media/anime".into());
+    state.remux.directory = Some(mkv_desktop_core::DirectoryIdentity::from_display_canonical(
+        "/media/anime",
+    ));
     state.remux.library = library(state.remux.directory.as_deref(), &rows);
     state.remux.filters = filter_counts(&rows);
     state.remux.rows = Arc::new(rows);

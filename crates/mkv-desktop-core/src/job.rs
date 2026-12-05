@@ -11,7 +11,11 @@ use mkv_core::pipeline::{
 };
 use mkv_core::request::EffectiveSettings;
 use serde::Serialize;
+use std::borrow::Borrow;
+use std::fmt;
 use std::future::Future;
+use std::ops::Deref;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -38,7 +42,7 @@ pub struct JobDone {
 pub struct JobStarted {
     pub job_id: u64,
     pub mode: &'static str,
-    pub input_dir: String,
+    pub input_dir: DirectoryIdentity,
     pub effective_settings: EffectiveSettings,
 }
 
@@ -67,7 +71,7 @@ pub trait JobSink: Send + Sync + 'static {
 /// What a job runs with and is identified by when it starts.
 pub struct JobConfig {
     pub mode: &'static str,
-    pub input_dir: String,
+    pub input_dir: DirectoryIdentity,
     pub effective_settings: EffectiveSettings,
     pub cancel_token: CancellationToken,
 }
@@ -467,6 +471,88 @@ async fn forward_logs(sink: &impl JobSink, mut log_rx: LogReceiver, flush_every:
     }
 }
 
+/// The display form of a canonical directory path, with any Windows verbatim prefix
+/// (`\\?\`, `\\?\UNC\`) stripped (ADR-0016).
+///
+/// Queue and Run preflight compare Directory Identities byte for byte without normalizing.
+/// Every constructor passes through [`display_canonical_path`], so an unstripped verbatim
+/// prefix is unrepresentable across the Engine Bridge, and no implicit `From<String>` or
+/// `From<&str>` exists so raw user-typed paths cannot slip into identity slots unnoticed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
+pub struct DirectoryIdentity(String);
+
+impl DirectoryIdentity {
+    /// Wraps a canonical filesystem path in its display-canonical Directory Identity.
+    pub fn from_canonical_path(path: &Path) -> Self {
+        Self(display_canonical_path(&path.to_string_lossy()))
+    }
+
+    /// Normalizes a boundary string (such as a manifest's `canonical_dir` or an already
+    /// canonicalized path) through [`display_canonical_path`].
+    pub fn from_display_canonical(path: impl AsRef<str>) -> Self {
+        Self(display_canonical_path(path.as_ref()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl Deref for DirectoryIdentity {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<str> for DirectoryIdentity {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for DirectoryIdentity {
+    fn as_ref(&self) -> &Path {
+        Path::new(&self.0)
+    }
+}
+
+impl Borrow<str> for DirectoryIdentity {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for DirectoryIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl PartialEq<str> for DirectoryIdentity {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for DirectoryIdentity {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<String> for DirectoryIdentity {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
 /// Strips the Windows verbatim prefix (`\\?\`, `\\?\UNC\`) that `canonicalize`
 /// adds, so every path the UI compares uses the same display form.
 pub fn display_canonical_path(path: &str) -> String {
@@ -679,7 +765,7 @@ mod tests {
     {
         let config = JobConfig {
             mode: "remux",
-            input_dir: "/anime".into(),
+            input_dir: DirectoryIdentity::from_display_canonical("/anime"),
             effective_settings: effective_settings(),
             cancel_token,
         };
@@ -1329,6 +1415,23 @@ mod tests {
             r"\\server\share\Show"
         );
         assert_eq!(display_canonical_path("/home/user/show"), "/home/user/show");
+    }
+
+    #[test]
+    fn directory_identity_strips_verbatim_prefixes_and_serializes_transparently() {
+        let drive = DirectoryIdentity::from_display_canonical(r"\\?\C:\Anime\Show");
+        assert_eq!(drive, r"C:\Anime\Show");
+        assert_eq!(
+            serde_json::to_value(&drive).unwrap(),
+            serde_json::json!(r"C:\Anime\Show")
+        );
+
+        let unc = DirectoryIdentity::from_canonical_path(Path::new(r"\\?\UNC\server\share\Show"));
+        assert_eq!(unc, r"\\server\share\Show");
+
+        let posix = DirectoryIdentity::from_canonical_path(Path::new("/anime/show"));
+        assert_eq!(posix.as_str(), "/anime/show");
+        assert!(!posix.starts_with(r"\\?\"));
     }
 
     #[test]

@@ -419,14 +419,19 @@ pub(crate) mod tests {
     struct Scanning;
 
     impl Inspector for Scanning {
-        async fn identity(&self, path: String) -> Result<String, String> {
-            Ok(path)
+        async fn identity(
+            &self,
+            path: String,
+        ) -> Result<mkv_desktop_core::DirectoryIdentity, String> {
+            Ok(mkv_desktop_core::DirectoryIdentity::from_display_canonical(
+                path,
+            ))
         }
 
         fn inspect(
             &self,
             _: u64,
-            _: String,
+            _: mkv_desktop_core::DirectoryIdentity,
             _: bool,
         ) -> impl Future<Output = Result<InspectionManifest, String>> + Send + use<> {
             std::future::pending()

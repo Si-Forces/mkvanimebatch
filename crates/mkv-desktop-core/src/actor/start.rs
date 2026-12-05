@@ -775,7 +775,7 @@ mod tests {
         assert_eq!(
             state.remux.scan,
             ScanView::Scanning {
-                directory: "/anime".into()
+                directory: crate::job::DirectoryIdentity::from_display_canonical("/anime")
             }
         );
         assert_eq!(state.remux.rows, rows);
@@ -875,7 +875,7 @@ mod tests {
         assert_eq!(
             core.state().await.unwrap().extract.scan,
             ScanView::Scanning {
-                directory: "/anime".into()
+                directory: crate::job::DirectoryIdentity::from_display_canonical("/anime")
             }
         );
         assert_eq!(newer.await.unwrap(), Ok(true));

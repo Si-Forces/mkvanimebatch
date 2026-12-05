@@ -155,6 +155,7 @@ mod tests {
     };
     use mkv_desktop_core::queue::Row;
     use mkv_desktop_core::snapshot::{BatchStatus, ItemStatus};
+    use mkv_desktop_core::DirectoryIdentity;
     use serde_json::json;
 
     fn row(id: &str) -> Row {
@@ -203,7 +204,7 @@ mod tests {
             mode: "remux".into(),
             status: BatchStatus::Running,
             active: true,
-            input_dir: "/anime".into(),
+            input_dir: DirectoryIdentity::from_display_canonical("/anime"),
             effective_settings: EffectiveSettings::defaults(),
         }
     }
@@ -435,9 +436,9 @@ mod tests {
         // A scan, a start, a job's progress and its end, as the actor publishes them.
         let empty = ViewState::new(Some(EffectiveSettings::defaults()));
         let mut scanning = next(&empty);
-        scanning.remux.directory = Some("/anime".into());
+        scanning.remux.directory = Some(DirectoryIdentity::from_display_canonical("/anime"));
         scanning.remux.scan = ScanView::Scanning {
-            directory: "/anime".into(),
+            directory: DirectoryIdentity::from_display_canonical("/anime"),
         };
         scanning.remux.empty = None;
         let mut scanned = next(&scanning);

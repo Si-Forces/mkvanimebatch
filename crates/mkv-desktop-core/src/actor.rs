@@ -19,7 +19,7 @@ use crate::inspection::{EngineInspector, InFlight, Inspector};
 use crate::inspector::{
     inspected_row, inspector_view, subtitle_assignment, InspectorView, SubtitleFields,
 };
-use crate::job::{JobDone, JobSink, JobStarted, JobState};
+use crate::job::{DirectoryIdentity, JobDone, JobSink, JobStarted, JobState};
 use crate::log::{error_line, LogBatch, LogView, RunLog};
 use crate::presentation::{
     batch, batch_clock, chips, controls, count_text, empty_list, filter_counts, library,
@@ -222,7 +222,7 @@ pub struct JobView {
     /// Whether the job still runs: from its start until its `job-done`, or until
     /// its sink is dropped without one.
     pub active: bool,
-    pub input_dir: String,
+    pub input_dir: DirectoryIdentity,
     pub effective_settings: EffectiveSettings,
 }
 
@@ -230,7 +230,7 @@ pub struct JobView {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ModeView {
     /// The Directory Identity the queue shows, if any.
-    pub directory: Option<String>,
+    pub directory: Option<DirectoryIdentity>,
     pub scan: ScanView,
     /// Changes whenever the manifest behind `rows` is replaced.
     pub manifest_rev: u64,
@@ -303,7 +303,7 @@ pub enum ScanView {
     #[default]
     Idle,
     Scanning {
-        directory: String,
+        directory: DirectoryIdentity,
     },
     /// The last scan failed; the rows are those from before it.
     Failed,
@@ -322,11 +322,11 @@ enum Msg {
     GetState(oneshot::Sender<ViewState>),
     GetLog(PipelineMode, oneshot::Sender<LogView>),
     Dispatch(Intent, Reply),
-    /// A scan's path resolved to `directory` (as typed when it has no identity).
+    /// A scan's path resolved to `directory` (display-normalized as typed when it has no identity).
     Resolved {
         mode: PipelineMode,
         request: u64,
-        directory: String,
+        directory: DirectoryIdentity,
         force: bool,
         no_cache: bool,
         reply: ScanReply,
@@ -535,24 +535,25 @@ impl ModeState {
         let batch = job.and_then(|(job, started_at)| batch(job, started_at, now));
         let queue = &self.queue;
         let directory = queue.directory();
+        let directory_str = directory.map(DirectoryIdentity::as_str);
         ModeView {
-            directory: directory.map(str::to_string),
+            directory: directory.cloned(),
             scan: self.scan.clone(),
             manifest_rev: queue.manifest_rev(),
             vanished_selected_ids: queue.vanished_selected_ids().to_vec(),
             assignments: queue.assignments().clone(),
             draft: self.draft.clone(),
             outcome: self.outcome,
-            title: list_title(directory),
-            crumbs: list_crumbs(directory),
+            title: list_title(directory_str),
+            crumbs: list_crumbs(directory_str),
             count_text: count_text(&self.scan, &rows, batch.as_ref()),
             clock: batch_clock(batch.as_ref()),
             progress: progress_segments(&rows, batch.as_ref()),
             filters: filter_counts(&rows),
             selected_count: rows.iter().filter(|row| row.selected).count(),
             total_count: rows.len(),
-            library: library(directory, &rows),
-            empty: empty_list(directory, &self.scan, &rows),
+            library: library(directory_str, &rows),
+            empty: empty_list(directory_str, &self.scan, &rows),
             rows: Arc::new(rows),
             // Laid over the view on each publication: they follow the draft and the batch's holder.
             inspector: None,
@@ -565,7 +566,7 @@ impl ModeState {
 struct Waiter {
     mode: PipelineMode,
     token: u64,
-    directory: String,
+    directory: DirectoryIdentity,
     reply: ScanReply,
 }
 
@@ -1116,7 +1117,10 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         let inbox = self.inbox.clone();
         self.runtime.spawn(async move {
             // A path with no identity is inspected as typed, and the inspection reports why.
-            let directory = inspector.identity(path.clone()).await.unwrap_or(path);
+            let directory = inspector
+                .identity(path.clone())
+                .await
+                .unwrap_or_else(|_| DirectoryIdentity::from_display_canonical(&path));
             if let Some(inbox) = inbox.upgrade() {
                 let _ = inbox.send(Msg::Resolved {
                     mode,
@@ -1136,7 +1140,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         &mut self,
         mode: PipelineMode,
         request: u64,
-        directory: String,
+        directory: DirectoryIdentity,
         force: bool,
         no_cache: bool,
         reply: ScanReply,
@@ -1257,7 +1261,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                     .get("canonical_dir")
                     .and_then(|dir| dir.as_str())
                     .filter(|dir| !dir.is_empty())
-                    .map_or(waiter.directory, str::to_string);
+                    .map_or(waiter.directory, DirectoryIdentity::from_display_canonical);
                 state.queue.accept(Arc::clone(manifest), directory)
             });
             if accepted {

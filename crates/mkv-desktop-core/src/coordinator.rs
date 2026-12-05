@@ -3,6 +3,7 @@
 //! the forced scan that followed it, into the batch the job runs. The Desktop Core actor drives
 //! both; neither does any I/O.
 
+use crate::job::DirectoryIdentity;
 use crate::queue::{is_same_directory, Queue};
 use mkv_core::pipeline::PipelineMode;
 use mkv_core::request::TrackAssignment;
@@ -82,7 +83,7 @@ impl JobCoordinator {
 /// The queue of a mode as a Run found it, before its forced scan.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Captured {
-    pub directory: Option<String>,
+    pub directory: Option<DirectoryIdentity>,
     /// The Queue Selection, in queue order.
     pub selected: Vec<String>,
     pub vanished: Vec<String>,
@@ -92,7 +93,7 @@ pub struct Captured {
 impl Captured {
     pub fn of(queue: &Queue) -> Self {
         Self {
-            directory: queue.directory().map(str::to_string),
+            directory: queue.directory().cloned(),
             selected: queue
                 .selected_ids()
                 .into_iter()
@@ -117,7 +118,7 @@ pub struct Batch {
 /// when a selected item vanished, now or in an earlier rescan, or reappeared during the scan;
 /// another directory runs what the scan selected, which is all of it.
 pub fn preflight(mode: PipelineMode, captured: &Captured, queue: &Queue) -> Result<Batch, String> {
-    let same = is_same_directory(captured.directory.as_deref(), queue.directory());
+    let same = is_same_directory(captured.directory.as_ref(), queue.directory());
     let selected: Vec<String> = if same {
         captured.selected.clone()
     } else {
@@ -316,7 +317,10 @@ mod tests {
     /// A queue that accepted `ids` as the inspection of `directory`.
     fn scanned(directory: &str, ids: &[&str]) -> Queue {
         let mut queue = Queue::default();
-        assert!(queue.accept(manifest_of(ids), directory.into()));
+        assert!(queue.accept(
+            manifest_of(ids),
+            DirectoryIdentity::from_display_canonical(directory),
+        ));
         queue
     }
 
@@ -399,7 +403,10 @@ mod tests {
         let before = scanned("/anime", &["ep1", "ep2"]);
         let captured = Captured::of(&before);
         let mut after = before;
-        assert!(after.accept(manifest_of(&["ep1"]), "/anime".into()));
+        assert!(after.accept(
+            manifest_of(&["ep1"]),
+            DirectoryIdentity::from_display_canonical("/anime"),
+        ));
         let error = preflight(PipelineMode::Remux, &captured, &after).unwrap_err();
         assert_eq!(
             error,
@@ -410,7 +417,10 @@ mod tests {
     #[test]
     fn test_a_selection_that_vanished_in_an_earlier_rescan_is_refused() {
         let mut queue = scanned("/anime", &["ep1", "ep2"]);
-        assert!(queue.accept(manifest_of(&["ep1"]), "/anime".into()));
+        assert!(queue.accept(
+            manifest_of(&["ep1"]),
+            DirectoryIdentity::from_display_canonical("/anime"),
+        ));
         assert_eq!(queue.vanished_selected_ids(), ["ep2"]);
         let error = preflight(PipelineMode::Remux, &Captured::of(&queue), &queue).unwrap_err();
         assert!(
@@ -422,9 +432,15 @@ mod tests {
     #[test]
     fn test_a_vanished_selection_that_reappears_during_the_scan_is_refused() {
         let mut queue = scanned("/anime", &["ep1", "ep2"]);
-        assert!(queue.accept(manifest_of(&["ep1"]), "/anime".into()));
+        assert!(queue.accept(
+            manifest_of(&["ep1"]),
+            DirectoryIdentity::from_display_canonical("/anime"),
+        ));
         let captured = Captured::of(&queue);
-        assert!(queue.accept(manifest_of(&["ep1", "ep2"]), "/anime".into()));
+        assert!(queue.accept(
+            manifest_of(&["ep1", "ep2"]),
+            DirectoryIdentity::from_display_canonical("/anime"),
+        ));
         let error = preflight(PipelineMode::Remux, &captured, &queue).unwrap_err();
         assert_eq!(
             error,

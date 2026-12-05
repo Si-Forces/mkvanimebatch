@@ -127,7 +127,7 @@ pub(super) fn started(job_id: u64) -> JobStarted {
     JobStarted {
         job_id,
         mode: "remux",
-        input_dir: "/anime".into(),
+        input_dir: DirectoryIdentity::from_display_canonical("/anime"),
         effective_settings: effective_settings(),
     }
 }
@@ -475,7 +475,7 @@ async fn test_a_later_job_replaces_the_snapshot_and_stale_events_are_dropped() {
     second.started(&JobStarted {
         job_id: 2,
         mode: "extract",
-        input_dir: "/other".into(),
+        input_dir: DirectoryIdentity::from_display_canonical("/other"),
         effective_settings: EffectiveSettings::defaults(),
     });
     // A late event of the first job does not touch the second's snapshot.
@@ -496,9 +496,9 @@ async fn test_a_later_job_replaces_the_snapshot_and_stale_events_are_dropped() {
 #[test]
 fn test_view_state_wire_shape() {
     let mut remux = ModeView {
-        directory: Some("/anime".into()),
+        directory: Some(DirectoryIdentity::from_display_canonical("/anime")),
         scan: ScanView::Scanning {
-            directory: "/anime".into(),
+            directory: DirectoryIdentity::from_display_canonical("/anime"),
         },
         manifest_rev: 2,
         rows: Arc::new(vec![Row {
@@ -611,7 +611,7 @@ fn test_view_state_wire_shape() {
             mode: "remux".into(),
             status: BatchStatus::Running,
             active: true,
-            input_dir: "/anime".into(),
+            input_dir: DirectoryIdentity::from_display_canonical("/anime"),
             effective_settings: effective_settings(),
         }),
         defaults: Some(EffectiveSettings::defaults()),
@@ -1062,7 +1062,7 @@ impl FakeInspector {
 }
 
 impl Inspector for FakeInspector {
-    async fn identity(&self, path: String) -> Result<String, String> {
+    async fn identity(&self, path: String) -> Result<DirectoryIdentity, String> {
         if path == "/slow" {
             tokio::time::sleep(SLOW).await;
         }
@@ -1070,13 +1070,13 @@ impl Inspector for FakeInspector {
             return Err("Invalid directory path: missing".into());
         }
         let trimmed = path.trim_end_matches("/.").trim_end_matches('/');
-        Ok(trimmed.to_string())
+        Ok(DirectoryIdentity::from_display_canonical(trimmed))
     }
 
     fn inspect(
         &self,
         id: u64,
-        identity: String,
+        identity: DirectoryIdentity,
         no_cache: bool,
     ) -> impl Future<Output = Result<InspectionManifest, String>> + Send + use<> {
         self.ids.lock().unwrap().push(id);
@@ -1084,7 +1084,7 @@ impl Inspector for FakeInspector {
         self.inspected
             .lock()
             .unwrap()
-            .push((identity.clone(), no_cache));
+            .push((identity.as_str().to_string(), no_cache));
         let manifests = Arc::clone(&self.manifests);
         async move {
             tokio::time::sleep(INSPECTION).await;
@@ -1095,7 +1095,7 @@ impl Inspector for FakeInspector {
             if identity == "/superseded" {
                 return Err(INSPECTION_SUPERSEDED.into());
             }
-            let manifest = manifests.lock().unwrap().get(&identity).cloned();
+            let manifest = manifests.lock().unwrap().get(identity.as_str()).cloned();
             manifest.ok_or_else(|| format!("cannot inspect {identity}"))
         }
     }
@@ -1154,7 +1154,7 @@ async fn test_a_scan_shows_scanning_then_accepts_the_inspection_of_the_identity(
     assert_eq!(
         state.remux.scan,
         ScanView::Scanning {
-            directory: "/anime".into()
+            directory: DirectoryIdentity::from_display_canonical("/anime")
         }
     );
     assert_eq!(state.remux.count_text, "Scanning…");
@@ -2102,7 +2102,7 @@ impl Launcher for FakeLauncher {
         sink.started(&JobStarted {
             job_id,
             mode,
-            input_dir: request.input_dir.to_string_lossy().into_owned(),
+            input_dir: DirectoryIdentity::from_canonical_path(&request.input_dir),
             effective_settings: effective_settings(),
         });
         script.launched.push(request);

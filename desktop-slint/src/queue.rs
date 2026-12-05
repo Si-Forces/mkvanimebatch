@@ -12,6 +12,7 @@ use mkv_desktop_core::actor::{ModeView, ScanView};
 use mkv_desktop_core::presentation::{Bucket, LibraryEntry, Tone, NOT_IN_BATCH};
 use mkv_desktop_core::queue::Row;
 use mkv_desktop_core::snapshot::ItemStatus;
+use mkv_desktop_core::DirectoryIdentity;
 use slint::SharedString;
 use std::sync::Arc;
 
@@ -296,7 +297,7 @@ pub(crate) fn map_counts(view: &ModeView) -> QueueCounts {
 /// A mode's mapped rows and their Directory Identity.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Rows {
-    pub(crate) directory: Option<String>,
+    pub(crate) directory: Option<DirectoryIdentity>,
     pub(crate) rows: Arc<Vec<QueueRow>>,
 }
 
@@ -558,7 +559,7 @@ mod tests {
 
     fn rows(directory: &str, ids: &[&str]) -> Rows {
         Rows {
-            directory: Some(directory.into()),
+            directory: Some(DirectoryIdentity::from_display_canonical(directory)),
             rows: Arc::new(map_rows(
                 &ids.iter()
                     .map(|id| row(id, ".", Some(Bucket::Todo)))
@@ -802,7 +803,7 @@ mod tests {
 
         view.empty = None;
         view.scan = ScanView::Scanning {
-            directory: "/media/Show".into(),
+            directory: DirectoryIdentity::from_display_canonical("/media/Show"),
         };
         let head = map_head(&view, QueueFilter::All, false);
         assert!(head.card_shown && head.card_spinner);
@@ -811,7 +812,7 @@ mod tests {
         view.rows = Arc::new(vec![row("a", ".", Some(Bucket::Todo))]);
         view.filters.all = 1;
         view.filters.todo = 1;
-        view.directory = Some("/media/Show".into());
+        view.directory = Some(DirectoryIdentity::from_display_canonical("/media/Show"));
         assert!(!map_head(&view, QueueFilter::All, true).card_shown);
         assert!(map_head(&view, QueueFilter::All, false).card_shown);
 
@@ -824,7 +825,7 @@ mod tests {
         // The filter shows none of the kept rows, but the card replaces them, so it says nothing.
         assert!(!head.filter_empty);
         view.scan = ScanView::Scanning {
-            directory: "/media/Other".into(),
+            directory: DirectoryIdentity::from_display_canonical("/media/Other"),
         };
         assert!(!map_head(&view, QueueFilter::Failed, true).filter_empty);
         // With the rows shown, it says so.
@@ -839,7 +840,7 @@ mod tests {
     fn a_retry_after_a_failed_scan_shows_the_scanning_card() {
         let mut view = ViewState::new(None).remux;
         view.rows = Arc::new(vec![row("a", ".", Some(Bucket::Todo))]);
-        view.directory = Some("/media/Show".into());
+        view.directory = Some(DirectoryIdentity::from_display_canonical("/media/Show"));
         view.empty = None;
         let mut list = ModeList::new(Mode::Remux);
         let mut shown = |scan| {
@@ -848,7 +849,7 @@ mod tests {
             list.take().head.map(|head| head.card_shown)
         };
         let rescan = || ScanView::Scanning {
-            directory: "/media/Show".into(),
+            directory: DirectoryIdentity::from_display_canonical("/media/Show"),
         };
         assert_eq!(shown(ScanView::Idle), Some(false));
         assert_eq!(shown(rescan()), Some(false));
@@ -859,7 +860,7 @@ mod tests {
     #[test]
     fn a_mode_list_patches_against_what_the_model_holds() {
         let mut view = ViewState::new(None).remux;
-        view.directory = Some("/media/Show".into());
+        view.directory = Some(DirectoryIdentity::from_display_canonical("/media/Show"));
         view.rows = Arc::new(vec![
             row("a", ".", Some(Bucket::Todo)),
             row("b", ".", Some(Bucket::Done)),
@@ -955,7 +956,7 @@ mod tests {
 
         // The same row ids in another directory still replace the model.
         let old = view.clone();
-        view.directory = Some("/media/Other".into());
+        view.directory = Some(DirectoryIdentity::from_display_canonical("/media/Other"));
         let mapped = map(&list, &view);
         assert!(mapped.is_some());
         list.put(view, mapped);
@@ -972,7 +973,7 @@ mod tests {
     fn a_card_scrolls_to_the_top_once() {
         let mut view = ViewState::new(None).remux;
         view.rows = Arc::new(vec![row("a", ".", Some(Bucket::Todo))]);
-        view.directory = Some("/a".into());
+        view.directory = Some(DirectoryIdentity::from_display_canonical("/a"));
         view.empty = None;
         let mut list = ModeList::new(Mode::Remux);
         list.put(view.clone(), None);
@@ -996,7 +997,7 @@ mod tests {
             row("a", ".", Some(Bucket::Todo)),
             row("b", "S2", Some(Bucket::Todo)),
         ]);
-        view.directory = Some("/a".into());
+        view.directory = Some(DirectoryIdentity::from_display_canonical("/a"));
         view.empty = None;
         let mut list = ModeList::new(Mode::Remux);
         list.put(view.clone(), None);
@@ -1019,14 +1020,14 @@ mod tests {
         let scanning = |list: &mut ModeList, view: &ModeView| {
             let mut card = view.clone();
             card.scan = ScanView::Scanning {
-                directory: "/c".into(),
+                directory: DirectoryIdentity::from_display_canonical("/c"),
             };
             list.put(card, None);
         };
         assert_eq!(revealed(&scanning), None);
         let other_folder = |list: &mut ModeList, view: &ModeView| {
             let mut other = view.clone();
-            other.directory = Some("/b".into());
+            other.directory = Some(DirectoryIdentity::from_display_canonical("/b"));
             let rows = map_rows(&other.rows, &[], QueueFilter::All, list.mapped_rows());
             list.put(other, Some((QueueFilter::All, rows)));
         };

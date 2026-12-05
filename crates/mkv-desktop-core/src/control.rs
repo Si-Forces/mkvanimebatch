@@ -4,7 +4,7 @@
 //! launches and stops a job; `EngineLauncher` does it with these, and tests script a fake.
 
 use crate::actor::ActorSink;
-use crate::job::{display_canonical_path, wait_until, JobConfig, JobSink, JobState};
+use crate::job::{wait_until, DirectoryIdentity, JobConfig, JobSink, JobState};
 use mkv_core::pipeline::{CancellationToken, PipelineConfig, PipelineMode};
 use mkv_core::request::{BatchRequest, EffectiveSettings};
 use mkv_core::scan::PersistentInspectCache;
@@ -383,7 +383,7 @@ pub fn launch(
     request: BatchRequest,
 ) -> Result<u64, String> {
     let mut pipeline_config = resolve_canonical(request)?;
-    let input_dir = display_canonical_path(&pipeline_config.input_dir.to_string_lossy());
+    let input_dir = DirectoryIdentity::from_canonical_path(&pipeline_config.input_dir);
 
     let mode = mode_name(pipeline_config.mode);
     let cancel_token = CancellationToken::new();
@@ -1083,7 +1083,7 @@ mod tests {
             .find(|event| event["type"] == "batch_start")
             .expect("a batch must emit BatchStart");
         let emitted_input_dir = start["input_dir"].as_str().unwrap();
-        assert_eq!(emitted_input_dir, snapshot_input_dir);
+        assert_eq!(emitted_input_dir, snapshot_input_dir.as_str());
         assert!(
             !emitted_input_dir.starts_with(r"\\?\"),
             "BatchStart.input_dir leaked a verbatim prefix: {emitted_input_dir}"

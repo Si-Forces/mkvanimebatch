@@ -16,3 +16,5 @@ pub mod queue;
 pub mod snapshot;
 pub mod telemetry;
 mod text;
+
+pub use job::DirectoryIdentity;
