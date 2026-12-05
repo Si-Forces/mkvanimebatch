@@ -1120,7 +1120,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             let directory = inspector
                 .identity(path.clone())
                 .await
-                .unwrap_or_else(|_| DirectoryIdentity::from_display_canonical(&path));
+                .unwrap_or_else(|_| DirectoryIdentity::fallback_unnormalized(&path));
             if let Some(inbox) = inbox.upgrade() {
                 let _ = inbox.send(Msg::Resolved {
                     mode,

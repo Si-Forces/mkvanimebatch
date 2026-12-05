@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 
@@ -17,10 +18,14 @@ function listFilesRecursive(absDir, relPrefix = "") {
   for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
     const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
     const abs = path.join(absDir, entry.name);
-    if (entry.isDirectory()) {
+    if (entry.isSymbolicLink()) {
+      assert.fail(`unexpected symlink in checked source tree: ${rel}`);
+    } else if (entry.isDirectory()) {
       results.push(...listFilesRecursive(abs, rel));
     } else if (entry.isFile()) {
       results.push(rel);
+    } else {
+      assert.fail(`unexpected non-regular entry in checked source tree: ${rel}`);
     }
   }
   return results.sort();
@@ -277,7 +282,8 @@ function checkPanicUnwindPolicy(manifests) {
       for (const line of section.lines) {
         const m = inProfile
           ? line.match(/\bpanic\s*=\s*["']([^"']+)["']/)
-          : line.match(/\bprofile\.[A-Za-z0-9_-]+\.panic\s*=\s*["']([^"']+)["']/);
+          : line.match(/\bprofile\.[A-Za-z0-9_-]+\.panic\s*=\s*["']([^"']+)["']/) ||
+            line.match(/\bprofile\.[A-Za-z0-9_-]+\s*=\s*\{[^}]*\bpanic\s*=\s*["']([^"']+)["']/);
         if (m && m[1] !== "unwind") {
           assert.fail(
             `${manifestPath} sets panic = "${m[1]}"; keep panic = "unwind" so engine workers and the desktop bridge isolate item panics as JoinErrors`,
@@ -289,8 +295,14 @@ function checkPanicUnwindPolicy(manifests) {
 }
 
 test('M2: all Cargo profiles keep panic = "unwind" for item panic isolation', () => {
-  const allCargoTomls = repoFiles().filter((f) => f === "Cargo.toml" || f.endsWith("/Cargo.toml"));
-  const manifests = Object.fromEntries(allCargoTomls.map((f) => [f, readUtf8(f)]));
+  const cargoConfigs = repoFiles().filter(
+    (f) =>
+      f === "Cargo.toml" ||
+      f.endsWith("/Cargo.toml") ||
+      f === ".cargo/config.toml" ||
+      f === ".cargo/config",
+  );
+  const manifests = Object.fromEntries(cargoConfigs.map((f) => [f, readUtf8(f)]));
   checkPanicUnwindPolicy(manifests);
 });
 
@@ -388,18 +400,25 @@ function syntaxCheckJs(relPath, content, inputType) {
   );
 }
 
-test("M4: all UI and script JS files pass node --check in their actual script mode and hooks match index.html", () => {
-  const classicScripts = extractClassicUiScripts(readUtf8("desktop-tauri/ui/index.html"));
-  assert.ok(classicScripts.length > 0, "expected classic <script> tags in desktop-tauri/ui/index.html");
-
-  for (const hookPath of ["scripts/hooks/pre-commit", "scripts/jj-gate.sh"]) {
-    const hookClassic = extractHookClassicBasenames(readUtf8(hookPath), hookPath);
+function checkHookClassicSync(classicScripts, hookTexts) {
+  for (const [hookPath, scriptText] of Object.entries(hookTexts)) {
+    const hookClassic = extractHookClassicBasenames(scriptText, hookPath);
     assert.deepEqual(
       hookClassic,
       classicScripts,
       `${hookPath} commonjs case must match classic <script> tags in desktop-tauri/ui/index.html`,
     );
   }
+}
+
+test("M4: all UI and script JS files pass node --check in their actual script mode and hooks match index.html", () => {
+  const classicScripts = extractClassicUiScripts(readUtf8("desktop-tauri/ui/index.html"));
+  assert.ok(classicScripts.length > 0, "expected classic <script> tags in desktop-tauri/ui/index.html");
+
+  checkHookClassicSync(classicScripts, {
+    "scripts/hooks/pre-commit": readUtf8("scripts/hooks/pre-commit"),
+    "scripts/jj-gate.sh": readUtf8("scripts/jj-gate.sh"),
+  });
 
   const classicSet = new Set(classicScripts.map((s) => `desktop-tauri/ui/${s}`));
   const uiJs = listFilesRecursive(path.join(ROOT, "desktop-tauri/ui"), "desktop-tauri/ui").filter((f) =>
@@ -418,14 +437,20 @@ test("M4: all UI and script JS files pass node --check in their actual script mo
 // ── M6: mkv-core routes all external tools through MediaToolRunner + kill_on_drop ─
 
 function checkMkvCoreMediaToolBoundary(coreSrcFiles) {
+  assert.ok(
+    Object.hasOwn(coreSrcFiles, "media_tool.rs"),
+    "crates/mkv-core/src/media_tool.rs must exist to enforce MediaToolRunner kill_on_drop(true)",
+  );
   const directSpawns = [];
   for (const [relPath, content] of Object.entries(coreSrcFiles)) {
     const stripped = stripRustCommentsAndStrings(content);
     if (relPath === "media_tool.rs") {
+      const cfgTestIdx = stripped.search(/#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/);
+      const prodCode = cfgTestIdx === -1 ? stripped : stripped.slice(0, cfgTestIdx);
       assert.match(
-        stripped,
+        prodCode,
         /\bkill_on_drop\s*\(\s*true\s*\)/,
-        "crates/mkv-core/src/media_tool.rs must set kill_on_drop(true) so cancelling drops child processes",
+        "crates/mkv-core/src/media_tool.rs must set kill_on_drop(true) in production code so cancelling drops child processes",
       );
       continue;
     }
@@ -452,8 +477,34 @@ test("M6: crates/mkv-core/src spawns external tools only via MediaToolRunner wit
 // ── Self-checks: verify every guard above bites on deliberate violations ─────
 
 test("self-check: every workspace invariant guard rejects a deliberate violation", () => {
-  // M1: missing [lints] workspace = true, wrong desktop-slint/ui lint, hand-written code
+  // Fail-closed directory walker: reject symlinks inside checked source trees
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mkv-invariants-"));
+  try {
+    const realFile = path.join(tmpDir, "real.rs");
+    fs.writeFileSync(realFile, "fn main() {}\n");
+    let createdSymlink = true;
+    try {
+      fs.symlinkSync(realFile, path.join(tmpDir, "linked.rs"));
+    } catch (err) {
+      if (process.platform === "win32" && err.code === "EPERM") {
+        createdSymlink = false;
+      } else {
+        throw err;
+      }
+    }
+    if (createdSymlink) {
+      assert.throws(() => listFilesRecursive(tmpDir), /unexpected symlink/);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // M1: root workspace lint, member [lints] workspace = true, desktop-slint/ui deny, generated-only
   const validRoot = '[workspace.lints.rust]\nunsafe_code = "forbid"\n';
+  assert.throws(() => checkUnsafeCodePolicy("[workspace]\n", {}));
+  assert.throws(() =>
+    checkUnsafeCodePolicy('[workspace.lints.rust]\nunsafe_code = "deny"\n', {}),
+  );
   assert.throws(() =>
     checkUnsafeCodePolicy(validRoot, { "crates/mkv-core/Cargo.toml": '[package]\nname = "mkv-core"\n' }),
   );
@@ -470,37 +521,89 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
   assert.throws(() => checkSlintUiGeneratedOnly(["lib.rs", "extra.rs"], "slint::include_modules!();"));
   assert.throws(() => checkSlintUiGeneratedOnly(["lib.rs"], "slint::include_modules!();\npub fn hand() {}\n"));
 
-  // M2: panic = "abort" (table and dotted key)
-  assert.throws(() =>
-    checkPanicUnwindPolicy({ "Cargo.toml": '[profile.release]\npanic = "abort"\n' }),
-  );
-  assert.throws(() =>
-    checkPanicUnwindPolicy({ "Cargo.toml": 'profile.release.panic = "abort"\n' }),
+  // M2: panic = "abort" across table, nested [profile], dotted key, inline table, and .cargo/config.toml
+  for (const [manifest, body] of [
+    ["Cargo.toml", '[profile.release]\npanic = "abort"\n'],
+    ["Cargo.toml", '[profile]\nrelease.panic = "abort"\n'],
+    ["Cargo.toml", '[profile]\nrelease = { panic = "abort" }\n'],
+    ["Cargo.toml", 'profile.release.panic = "abort"\n'],
+    ["Cargo.toml", 'profile.release = { panic = "abort" }\n'],
+    [".cargo/config.toml", '[profile.release]\npanic = "abort"\n'],
+  ]) {
+    assert.throws(() => checkPanicUnwindPolicy({ [manifest]: body }), `${manifest}: ${body}`);
+  }
+  assert.doesNotThrow(() =>
+    checkPanicUnwindPolicy({
+      "Cargo.toml": '[profile.release]\npanic = "unwind"\n[profile]\ndev.panic = "unwind"\n',
+    }),
   );
 
-  // M3: Python & Node toolchain files
-  for (const bad of ["scripts/helper.py", "desktop-tauri/ui/package.json", "vite.config.js", "pyproject.toml"]) {
+  // M3: every Python & Node toolchain filename/pattern branch
+  for (const bad of [
+    "scripts/helper.py",
+    "desktop-tauri/ui/package.json",
+    "vite.config.js",
+    "pyproject.toml",
+    "requirements-dev.txt",
+    ".babelrc.json",
+    "esbuild.config.mjs",
+  ]) {
     assert.throws(() => checkNoPythonOrNodeToolchain([bad]), bad);
   }
 
-  // M4: syntax error & classic-script mismatch
+  // M4: syntax error, inline <script> ignored, hook parser, and hook-vs-index mismatch
   assert.throws(() => syntaxCheckJs("bad.js", "export const x = 1;\n", "commonjs"));
   assert.throws(() => syntaxCheckJs("bad.js", "const = ;\n", "module"));
   assert.deepEqual(
-    extractClassicUiScripts('<script src="./a.js"></script><script type="module" src="b.js"></script>'),
+    extractClassicUiScripts(
+      '<script>inline()</script><script src="./a.js"></script><script type="module" src="b.js"></script>',
+    ),
     ["a.js"],
   );
+  assert.deepEqual(
+    extractHookClassicBasenames('case "$f" in */a.js|*/b.js) input_type=commonjs ;;', "hook"),
+    ["a.js", "b.js"],
+  );
+  assert.throws(() => extractHookClassicBasenames("echo no-case-here\n", "hook"));
+  assert.throws(() =>
+    checkHookClassicSync(["a.js", "b.js"], {
+      hook: 'case "$f" in */a.js) input_type=commonjs ;;',
+    }),
+  );
 
-  // M6: direct Command::new outside media_tool.rs, missing kill_on_drop(true)
+  // M6: stripRustCommentsAndStrings branches + both Command::new & process::Command + missing/test-only media_tool.rs
+  const stripped = stripRustCommentsAndStrings(
+    [
+      '// Command::new("line")',
+      '/* outer /* Command::new("nested") */ still comment */',
+      'let s = "escaped \\" Command::new(\\"str\\")";',
+      'let r = r#"Command::new("raw")"#;',
+      "let c = '\"'; let b = '\\\\'; fn f<'a>(x: &'a str) -> &'a str { x }",
+    ].join("\n"),
+  );
+  assert.ok(!stripped.includes("Command::new"), `comments/strings leaked: ${stripped}`);
+  assert.match(stripped, /fn f<'a>\(x: &'a str\)/);
+
   assert.throws(() =>
     checkMkvCoreMediaToolBoundary({
-      "media_tool.rs": "cmd.kill_on_drop(true);",
-      "remux.rs": 'let _ = tokio::process::Command::new("ffmpeg");',
+      "remux.rs": "fn ok() {}",
     }),
   );
   assert.throws(() =>
     checkMkvCoreMediaToolBoundary({
-      "media_tool.rs": 'let _ = tokio::process::Command::new("ffmpeg");',
+      "media_tool.rs": "cmd.kill_on_drop(true);",
+      "remux.rs": 'let _ = Command::new("ffmpeg");',
+    }),
+  );
+  assert.throws(() =>
+    checkMkvCoreMediaToolBoundary({
+      "media_tool.rs": "cmd.kill_on_drop(true);",
+      "remux.rs": "use std::process::Command;",
+    }),
+  );
+  assert.throws(() =>
+    checkMkvCoreMediaToolBoundary({
+      "media_tool.rs": 'fn run() {}\n#[cfg(test)]\nmod tests { fn t() { cmd.kill_on_drop(true); } }',
     }),
   );
 });

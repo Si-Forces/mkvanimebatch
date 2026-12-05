@@ -494,6 +494,12 @@ impl DirectoryIdentity {
         Self(display_canonical_path(path.as_ref()))
     }
 
+    /// Wraps a raw user-typed path when canonicalization fails, so the inspector still
+    /// runs on it and surfaces the underlying filesystem error to the user.
+    pub(crate) fn fallback_unnormalized(path: &str) -> Self {
+        Self(display_canonical_path(path))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -535,18 +541,21 @@ impl fmt::Display for DirectoryIdentity {
     }
 }
 
+#[cfg(test)]
 impl PartialEq<str> for DirectoryIdentity {
     fn eq(&self, other: &str) -> bool {
         self.0 == other
     }
 }
 
+#[cfg(test)]
 impl PartialEq<&str> for DirectoryIdentity {
     fn eq(&self, other: &&str) -> bool {
         self.0 == *other
     }
 }
 
+#[cfg(test)]
 impl PartialEq<String> for DirectoryIdentity {
     fn eq(&self, other: &String) -> bool {
         self.0 == *other

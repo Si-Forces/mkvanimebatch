@@ -5,6 +5,7 @@
 - **Pre-probe checks** (`pipeline.rs`): selected-items filter, assignment-target validation (remux), and `validate_destinations` run before `BatchStart` and probing (no colliding outputs; remux forbids output inside input outside `Output/` and overwriting a discovered source after following symlinks).
 - **Asset/chapter ordering** (`assets.rs`): remux prepares per-directory asset resolution before probing so unselected videos needed by leftover chapter claims get probed before `claim_release_chapters`.
 - **Concurrency** (ADR-0011): `workers` caps in-flight items; the `io_jobs` semaphore gates only `mkvmerge`/`mkvextract` and promotion so FLAC→Opus transcoding overlaps with other items' muxing.
+- **External tool exit codes**: exit code 1 from MKVToolNix is success with warnings; exit code 1 from ffmpeg is a failure.
 - **Subtitle precedence** (ADR-0004/0008): manual > same-directory external > embedded > nearest-ancestor external > `--assets-dir`; source tier beats language.
 - **Staging & fonts**: stage outputs in `TempDir`s inside the destination and move with `promote_file`. `FontClaimsGuard` (`fonts.rs`) releases unpromoted BLAKE2b-deduped claims on drop.
 
