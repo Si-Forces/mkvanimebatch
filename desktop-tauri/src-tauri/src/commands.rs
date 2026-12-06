@@ -87,7 +87,7 @@ mod tests {
         let state = tauri::async_runtime::block_on(get_state(app.state())).unwrap();
         let directory = state.extract.directory.unwrap();
         assert_eq!(
-            std::fs::canonicalize(directory).unwrap(),
+            std::fs::canonicalize(directory.as_str()).unwrap(),
             std::fs::canonicalize(tmp.path()).unwrap()
         );
         assert!(state.extract.rows.is_empty());

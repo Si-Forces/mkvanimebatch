@@ -3,6 +3,7 @@
 //! supervisor keeps one as its private settlement ledger and the Desktop Core actor keeps the
 //! published one, both built by the same `JobSnapshot::apply` over the same events.
 
+use crate::job::DirectoryIdentity;
 use mkv_core::item_id::ItemId;
 use mkv_core::pipeline::{ItemOutcome, JobEvent, CANCELLED_REASON, EVENT_VERSION};
 use mkv_core::request::EffectiveSettings;
@@ -85,7 +86,7 @@ pub struct JobSnapshot {
     pub job_id: u64,
     pub mode: String,
     pub status: BatchStatus,
-    pub input_dir: String,
+    pub input_dir: DirectoryIdentity,
     /// What the job runs with, fixed when it starts.
     pub effective_settings: EffectiveSettings,
     pub ordered_item_ids: Vec<String>,
@@ -97,7 +98,7 @@ impl JobSnapshot {
     pub fn begin(
         job_id: u64,
         mode: &str,
-        input_dir: String,
+        input_dir: DirectoryIdentity,
         effective_settings: EffectiveSettings,
     ) -> Self {
         Self {
@@ -322,6 +323,7 @@ fn terminal_status(success: bool, cancelled: bool, has_failed_items: bool) -> Ba
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use super::JobSnapshot;
+    use crate::job::DirectoryIdentity;
     use mkv_core::item_id::ItemId;
     use mkv_core::pipeline::{BatchItemInfo, ItemOutcome, JobEvent};
     use mkv_core::request::EffectiveSettings;
@@ -340,7 +342,12 @@ pub mod test_support {
 
     /// The snapshot of remux job `job_id` of `/anime` as it starts, with `effective_settings`.
     pub fn begun(job_id: u64) -> JobSnapshot {
-        JobSnapshot::begin(job_id, "remux", "/anime".into(), effective_settings())
+        JobSnapshot::begin(
+            job_id,
+            "remux",
+            DirectoryIdentity::from_display_canonical("/anime"),
+            effective_settings(),
+        )
     }
 
     /// A `BatchStart` listing `ids` in engine order; each item's file is `<id>.mkv`.

@@ -430,8 +430,13 @@ pub(crate) mod tests {
     pub(crate) struct Episodes;
 
     impl Inspector for Episodes {
-        async fn identity(&self, path: String) -> Result<String, String> {
-            Ok(path)
+        async fn identity(
+            &self,
+            path: String,
+        ) -> Result<mkv_desktop_core::DirectoryIdentity, String> {
+            Ok(mkv_desktop_core::DirectoryIdentity::from_display_canonical(
+                path,
+            ))
         }
 
         fn inspect(
@@ -474,7 +479,10 @@ pub(crate) mod tests {
     }
 
     impl Inspector for HeldClear {
-        async fn identity(&self, path: String) -> Result<String, String> {
+        async fn identity(
+            &self,
+            path: String,
+        ) -> Result<mkv_desktop_core::DirectoryIdentity, String> {
             Episodes.identity(path).await
         }
 

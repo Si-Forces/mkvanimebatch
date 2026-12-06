@@ -419,8 +419,13 @@ pub(crate) mod tests {
     struct Scanning;
 
     impl Inspector for Scanning {
-        async fn identity(&self, path: String) -> Result<String, String> {
-            Ok(path)
+        async fn identity(
+            &self,
+            path: String,
+        ) -> Result<mkv_desktop_core::DirectoryIdentity, String> {
+            Ok(mkv_desktop_core::DirectoryIdentity::from_display_canonical(
+                path,
+            ))
         }
 
         fn inspect(

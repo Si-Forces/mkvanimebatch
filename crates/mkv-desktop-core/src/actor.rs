@@ -15,11 +15,11 @@ use crate::control::{
 };
 use crate::coordinator::{JobCoordinator, Phase};
 use crate::draft::{DraftChanges, SettingsDraft, StepField};
-use crate::inspection::{EngineInspector, InFlight, Inspector};
+use crate::inspection::{EngineInspector, InFlight, Inspector, ScanTarget};
 use crate::inspector::{
     inspected_row, inspector_view, subtitle_assignment, InspectorView, SubtitleFields,
 };
-use crate::job::{JobDone, JobSink, JobStarted, JobState};
+use crate::job::{DirectoryIdentity, JobDone, JobSink, JobStarted, JobState};
 use crate::log::{error_line, LogBatch, LogView, RunLog};
 use crate::presentation::{
     batch, batch_clock, chips, controls, count_text, empty_list, filter_counts, library,
@@ -222,7 +222,7 @@ pub struct JobView {
     /// Whether the job still runs: from its start until its `job-done`, or until
     /// its sink is dropped without one.
     pub active: bool,
-    pub input_dir: String,
+    pub input_dir: DirectoryIdentity,
     pub effective_settings: EffectiveSettings,
 }
 
@@ -230,7 +230,7 @@ pub struct JobView {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ModeView {
     /// The Directory Identity the queue shows, if any.
-    pub directory: Option<String>,
+    pub directory: Option<DirectoryIdentity>,
     pub scan: ScanView,
     /// Changes whenever the manifest behind `rows` is replaced.
     pub manifest_rev: u64,
@@ -322,11 +322,11 @@ enum Msg {
     GetState(oneshot::Sender<ViewState>),
     GetLog(PipelineMode, oneshot::Sender<LogView>),
     Dispatch(Intent, Reply),
-    /// A scan's path resolved to `directory` (as typed when it has no identity).
+    /// A scan's path resolved to `target` (raw as typed when it has no identity).
     Resolved {
         mode: PipelineMode,
         request: u64,
-        directory: String,
+        target: ScanTarget,
         force: bool,
         no_cache: bool,
         reply: ScanReply,
@@ -535,24 +535,25 @@ impl ModeState {
         let batch = job.and_then(|(job, started_at)| batch(job, started_at, now));
         let queue = &self.queue;
         let directory = queue.directory();
+        let directory_str = directory.map(DirectoryIdentity::as_str);
         ModeView {
-            directory: directory.map(str::to_string),
+            directory: directory.cloned(),
             scan: self.scan.clone(),
             manifest_rev: queue.manifest_rev(),
             vanished_selected_ids: queue.vanished_selected_ids().to_vec(),
             assignments: queue.assignments().clone(),
             draft: self.draft.clone(),
             outcome: self.outcome,
-            title: list_title(directory),
-            crumbs: list_crumbs(directory),
+            title: list_title(directory_str),
+            crumbs: list_crumbs(directory_str),
             count_text: count_text(&self.scan, &rows, batch.as_ref()),
             clock: batch_clock(batch.as_ref()),
             progress: progress_segments(&rows, batch.as_ref()),
             filters: filter_counts(&rows),
             selected_count: rows.iter().filter(|row| row.selected).count(),
             total_count: rows.len(),
-            library: library(directory, &rows),
-            empty: empty_list(directory, &self.scan, &rows),
+            library: library(directory_str, &rows),
+            empty: empty_list(directory_str, &self.scan, &rows),
             rows: Arc::new(rows),
             // Laid over the view on each publication: they follow the draft and the batch's holder.
             inspector: None,
@@ -565,7 +566,7 @@ impl ModeState {
 struct Waiter {
     mode: PipelineMode,
     token: u64,
-    directory: String,
+    target: ScanTarget,
     reply: ScanReply,
 }
 
@@ -769,11 +770,11 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             Msg::Resolved {
                 mode,
                 request,
-                directory,
+                target,
                 force,
                 no_cache,
                 reply,
-            } => self.resolved(mode, request, directory, force, no_cache, reply),
+            } => self.resolved(mode, request, target, force, no_cache, reply),
             Msg::Inspected { id, result } => self.inspected(id, result),
             Msg::JobStarted(job) => {
                 if let Some(start) = self
@@ -1115,13 +1116,17 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         let inspector = Arc::clone(&self.inspector);
         let inbox = self.inbox.clone();
         self.runtime.spawn(async move {
-            // A path with no identity is inspected as typed, and the inspection reports why.
-            let directory = inspector.identity(path.clone()).await.unwrap_or(path);
+            // A path with no identity is inspected as typed, untouched, so the inspection reports
+            // the error on the exact input and never reuses another directory's queue.
+            let target = inspector
+                .identity(path.clone())
+                .await
+                .map_or_else(|_| ScanTarget::Raw(path), ScanTarget::Resolved);
             if let Some(inbox) = inbox.upgrade() {
                 let _ = inbox.send(Msg::Resolved {
                     mode,
                     request,
-                    directory,
+                    target,
                     force,
                     no_cache,
                     reply,
@@ -1130,13 +1135,13 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         });
     }
 
-    /// Continues a scan whose path resolved: reuses the manifest held for `directory` unless
-    /// `force`, else inspects it, sharing an inspection already in flight for the same key.
+    /// Continues a scan whose path resolved: reuses the manifest held for a resolved identity
+    /// unless `force`, else inspects it, sharing an inspection already in flight for the same key.
     fn resolved(
         &mut self,
         mode: PipelineMode,
         request: u64,
-        directory: String,
+        target: ScanTarget,
         force: bool,
         no_cache: bool,
         reply: ScanReply,
@@ -1171,7 +1176,11 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         }
         let state = self.mode(mode);
         state.token += 1;
-        if !force && state.queue.reuse(&directory) {
+        if !force
+            && target
+                .resolved()
+                .is_some_and(|directory| state.queue.reuse(directory))
+        {
             state.scan = ScanView::Idle;
             self.touch(mode);
             self.clear_snapshot(mode);
@@ -1179,21 +1188,21 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         }
         let token = state.token;
         state.scan = ScanView::Scanning {
-            directory: directory.clone(),
+            directory: target.as_str().to_string(),
         };
         self.touch(mode);
         let waiter = Waiter {
             mode,
             token,
-            directory: directory.clone(),
+            target: target.clone(),
             reply,
         };
-        let key = (directory.clone(), no_cache);
+        let key = (target.clone(), no_cache);
         let Some(id) = self.in_flight.join(key, force, waiter) else {
             return;
         };
         // Scheduled here, on the actor, so it is pending before the start's Stop can name it.
-        let inspection = self.inspector.inspect(id, directory, no_cache);
+        let inspection = self.inspector.inspect(id, target.into_string(), no_cache);
         // What the start's Stop cancels.
         if let Some(start) = preflight.and_then(|attempt| self.current(attempt)) {
             start.inspection = Some(id);
@@ -1221,6 +1230,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         // One manifest, shared by every queue that accepts it.
         let result = result.map(Arc::new);
         let mut failure_line = None;
+        let mut missing_identity_line = None;
         let mut answers = Vec::new();
         for waiter in self.in_flight.settle(id) {
             // A start's own scan is never refused.
@@ -1251,22 +1261,35 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 answers.push((waiter.reply, Err(SCAN_REFUSED.into())));
                 continue;
             }
-            let accepted = result.as_ref().is_ok_and(|manifest| {
-                let directory = manifest
-                    .extra
-                    .get("canonical_dir")
-                    .and_then(|dir| dir.as_str())
-                    .filter(|dir| !dir.is_empty())
-                    .map_or(waiter.directory, str::to_string);
-                state.queue.accept(Arc::clone(manifest), directory)
-            });
+            let (accepted, missing_identity) = match result.as_ref() {
+                Ok(manifest) => {
+                    let directory = manifest
+                        .extra
+                        .get("canonical_dir")
+                        .and_then(|dir| dir.as_str())
+                        .map(DirectoryIdentity::from_display_canonical)
+                        .filter(|dir| !dir.is_empty())
+                        .or_else(|| waiter.target.into_resolved());
+                    match directory {
+                        Some(dir) => (state.queue.accept(Arc::clone(manifest), dir), false),
+                        None => (false, manifest.version == MANIFEST_VERSION),
+                    }
+                }
+                Err(_) => (false, false),
+            };
             if accepted {
                 state.scan = ScanView::Idle;
                 self.clear_snapshot(waiter.mode);
             } else {
                 state.queue.fail();
                 state.scan = ScanView::Failed;
-                let line = failure_line.get_or_insert_with(|| scan_failure_line(&result));
+                let line = if missing_identity {
+                    missing_identity_line.get_or_insert_with(|| {
+                        error_line("Scan failed: inspection manifest is missing canonical_dir.")
+                    })
+                } else {
+                    failure_line.get_or_insert_with(|| scan_failure_line(&result))
+                };
                 self.log(waiter.mode, std::slice::from_ref(line));
             }
             self.touch(waiter.mode);

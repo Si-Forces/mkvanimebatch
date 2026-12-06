@@ -127,7 +127,7 @@ pub(super) fn started(job_id: u64) -> JobStarted {
     JobStarted {
         job_id,
         mode: "remux",
-        input_dir: "/anime".into(),
+        input_dir: DirectoryIdentity::from_display_canonical("/anime"),
         effective_settings: effective_settings(),
     }
 }
@@ -475,7 +475,7 @@ async fn test_a_later_job_replaces_the_snapshot_and_stale_events_are_dropped() {
     second.started(&JobStarted {
         job_id: 2,
         mode: "extract",
-        input_dir: "/other".into(),
+        input_dir: DirectoryIdentity::from_display_canonical("/other"),
         effective_settings: EffectiveSettings::defaults(),
     });
     // A late event of the first job does not touch the second's snapshot.
@@ -496,7 +496,7 @@ async fn test_a_later_job_replaces_the_snapshot_and_stale_events_are_dropped() {
 #[test]
 fn test_view_state_wire_shape() {
     let mut remux = ModeView {
-        directory: Some("/anime".into()),
+        directory: Some(DirectoryIdentity::from_display_canonical("/anime")),
         scan: ScanView::Scanning {
             directory: "/anime".into(),
         },
@@ -611,7 +611,7 @@ fn test_view_state_wire_shape() {
             mode: "remux".into(),
             status: BatchStatus::Running,
             active: true,
-            input_dir: "/anime".into(),
+            input_dir: DirectoryIdentity::from_display_canonical("/anime"),
             effective_settings: effective_settings(),
         }),
         defaults: Some(EffectiveSettings::defaults()),
@@ -1062,21 +1062,21 @@ impl FakeInspector {
 }
 
 impl Inspector for FakeInspector {
-    async fn identity(&self, path: String) -> Result<String, String> {
+    async fn identity(&self, path: String) -> Result<DirectoryIdentity, String> {
         if path == "/slow" {
             tokio::time::sleep(SLOW).await;
         }
-        if path.starts_with("/gone") {
+        if path.starts_with("/gone") || path.starts_with(r"\\?\") {
             return Err("Invalid directory path: missing".into());
         }
         let trimmed = path.trim_end_matches("/.").trim_end_matches('/');
-        Ok(trimmed.to_string())
+        Ok(DirectoryIdentity::from_display_canonical(trimmed))
     }
 
     fn inspect(
         &self,
         id: u64,
-        identity: String,
+        path: String,
         no_cache: bool,
     ) -> impl Future<Output = Result<InspectionManifest, String>> + Send + use<> {
         self.ids.lock().unwrap().push(id);
@@ -1084,19 +1084,19 @@ impl Inspector for FakeInspector {
         self.inspected
             .lock()
             .unwrap()
-            .push((identity.clone(), no_cache));
+            .push((path.clone(), no_cache));
         let manifests = Arc::clone(&self.manifests);
         async move {
             tokio::time::sleep(INSPECTION).await;
-            assert!(identity != "/panic", "inspector panicked");
-            if identity == "/cancelled" {
+            assert!(path != "/panic", "inspector panicked");
+            if path == "/cancelled" {
                 return Err(INSPECTION_CANCELLED.into());
             }
-            if identity == "/superseded" {
+            if path == "/superseded" {
                 return Err(INSPECTION_SUPERSEDED.into());
             }
-            let manifest = manifests.lock().unwrap().get(&identity).cloned();
-            manifest.ok_or_else(|| format!("cannot inspect {identity}"))
+            let manifest = manifests.lock().unwrap().get(&path).cloned();
+            manifest.ok_or_else(|| format!("cannot inspect {path}"))
         }
     }
 
@@ -1182,6 +1182,100 @@ async fn test_a_scan_shows_scanning_then_accepts_the_inspection_of_the_identity(
 }
 
 #[tokio::test(start_paused = true)]
+async fn test_a_failed_identity_preserves_verbatim_prefix_and_never_reuses_stripped_directory() {
+    let inspector = FakeInspector::default().with("desktop-tauri", manifest_of(&["ep1"]));
+    let core = ready(RecordingPublisher::default(), inspector.clone());
+
+    assert_eq!(
+        core.dispatch(scan(REMUX, "desktop-tauri", false)).await,
+        Ok(true)
+    );
+    // Resolution fails for a verbatim-prefixed path on non-Windows: keep the raw input verbatim
+    // for inspection and never reuse the stripped directory's queue.
+    assert_eq!(
+        core.dispatch(scan(REMUX, r"\\?\desktop-tauri", false))
+            .await,
+        Ok(false)
+    );
+    assert_eq!(core.state().await.unwrap().remux.scan, ScanView::Failed);
+    assert_eq!(
+        inspector.inspected(),
+        [
+            ("desktop-tauri".to_string(), false),
+            (r"\\?\desktop-tauri".to_string(), false),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_a_rescan_of_a_vanished_directory_inspects_again_instead_of_reusing_the_queue() {
+    let mut manifest = manifest_of(&["ep1"]);
+    manifest
+        .extra
+        .insert("canonical_dir".into(), "/gone/anime".into());
+    let inspector = FakeInspector::default().with("/anime", manifest);
+    let core = ready(RecordingPublisher::default(), inspector.clone());
+
+    assert_eq!(core.dispatch(scan(REMUX, "/anime", false)).await, Ok(true));
+    // The held queue's directory no longer resolves: the unforced rescan inspects the typed path
+    // and fails rather than showing the stale rows as current.
+    assert_eq!(
+        core.dispatch(scan(REMUX, "/gone/anime", false)).await,
+        Ok(false)
+    );
+    assert_eq!(core.state().await.unwrap().remux.scan, ScanView::Failed);
+    assert_eq!(
+        inspector.inspected(),
+        [
+            ("/anime".to_string(), false),
+            ("/gone/anime".to_string(), false),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_a_raw_scan_whose_manifest_lacks_canonical_dir_fails_with_a_distinct_log_line() {
+    let inspector = FakeInspector::default().with(r"\\?\raw-dir", manifest_of(&["ep1"]));
+    let core = ready(RecordingPublisher::default(), inspector);
+
+    assert_eq!(
+        core.dispatch(scan(REMUX, r"\\?\raw-dir", false)).await,
+        Ok(false)
+    );
+    assert_eq!(core.state().await.unwrap().remux.scan, ScanView::Failed);
+    let log = core.log(REMUX).await.unwrap();
+    assert!(
+        log.lines
+            .iter()
+            .any(|line| line.text.contains("missing canonical_dir")),
+        "expected missing canonical_dir error line, got: {:?}",
+        log.lines
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_a_raw_scan_with_a_mismatched_manifest_version_reports_version_failure() {
+    let mut manifest = manifest_of(&["ep1"]);
+    manifest.version = MANIFEST_VERSION + 1;
+    let inspector = FakeInspector::default().with(r"\\?\raw-dir", manifest);
+    let core = ready(RecordingPublisher::default(), inspector);
+
+    assert_eq!(
+        core.dispatch(scan(REMUX, r"\\?\raw-dir", false)).await,
+        Ok(false)
+    );
+    assert_eq!(core.state().await.unwrap().remux.scan, ScanView::Failed);
+    let log = core.log(REMUX).await.unwrap();
+    assert!(
+        log.lines.iter().any(|line| line
+            .text
+            .contains("unsupported inspection manifest version")),
+        "expected unsupported manifest version error line, got: {:?}",
+        log.lines
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn test_a_manifest_is_accepted_under_its_canonical_dir_else_the_identity() {
     let mut manifest = manifest_of(&["ep1"]);
     manifest
@@ -1201,6 +1295,22 @@ async fn test_a_manifest_is_accepted_under_its_canonical_dir_else_the_identity()
     );
     let state = core.state().await.unwrap();
     assert_eq!(state.extract.directory.as_deref(), Some("/plain"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_a_canonical_dir_that_strips_to_nothing_falls_back_to_the_identity() {
+    let mut manifest = manifest_of(&["ep1"]);
+    manifest
+        .extra
+        .insert("canonical_dir".into(), r"\\?\".into());
+    let core = ready(
+        RecordingPublisher::default(),
+        FakeInspector::default().with("/anime", manifest),
+    );
+
+    assert_eq!(core.dispatch(scan(REMUX, "/anime", false)).await, Ok(true));
+    let state = core.state().await.unwrap();
+    assert_eq!(state.remux.directory.as_deref(), Some("/anime"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -2102,7 +2212,7 @@ impl Launcher for FakeLauncher {
         sink.started(&JobStarted {
             job_id,
             mode,
-            input_dir: request.input_dir.to_string_lossy().into_owned(),
+            input_dir: DirectoryIdentity::from_canonical_path(&request.input_dir),
             effective_settings: effective_settings(),
         });
         script.launched.push(request);

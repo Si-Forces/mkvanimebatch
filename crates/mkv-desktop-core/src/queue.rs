@@ -4,6 +4,7 @@
 //! compared byte for byte: the Engine Bridge produces every one in display-canonical form and
 //! nothing here normalizes a path.
 
+use crate::job::DirectoryIdentity;
 use crate::presentation::{
     bucket, failed_meta, inspected_meta, job_only_meta, status_label, status_title, status_tone,
     Bucket, ReleaseSubtitles, Tone, NO_SUBTITLES,
@@ -21,7 +22,7 @@ pub(crate) const MANIFEST_VERSION: u64 = 2;
 
 /// True when both Directory Identities name the same directory: byte-for-byte equal and not
 /// empty. A missing identity is never the same, even as another missing one.
-pub fn is_same_directory(a: Option<&str>, b: Option<&str>) -> bool {
+pub fn is_same_directory(a: Option<&DirectoryIdentity>, b: Option<&DirectoryIdentity>) -> bool {
     matches!((a, b), (Some(a), Some(b)) if !a.is_empty() && a == b)
 }
 
@@ -144,10 +145,10 @@ pub struct Queue {
     /// accepted the same inspection.
     manifest: Option<Arc<InspectionManifest>>,
     /// The Directory Identity the queue shows. It outlives a failed scan.
-    directory: Option<String>,
+    directory: Option<DirectoryIdentity>,
     /// The Directory Identity `manifest` is an inspection of: `None` after a failed scan, so the
     /// next scan of the directory inspects it again.
-    last_scanned: Option<String>,
+    last_scanned: Option<DirectoryIdentity>,
     /// Item ID -> its index in `manifest.items`.
     index: HashMap<String, usize>,
     selected: HashSet<String>,
@@ -168,8 +169,8 @@ pub struct Queue {
 }
 
 impl Queue {
-    pub fn directory(&self) -> Option<&str> {
-        self.directory.as_deref()
+    pub fn directory(&self) -> Option<&DirectoryIdentity> {
+        self.directory.as_ref()
     }
 
     pub fn manifest_rev(&self) -> u64 {
@@ -230,13 +231,13 @@ impl Queue {
     pub fn accept(
         &mut self,
         manifest: impl Into<Arc<InspectionManifest>>,
-        directory: String,
+        directory: DirectoryIdentity,
     ) -> bool {
         let manifest = manifest.into();
         if manifest.version != MANIFEST_VERSION {
             return false;
         }
-        let preserve = is_same_directory(self.directory.as_deref(), Some(&directory));
+        let preserve = is_same_directory(self.directory.as_ref(), Some(&directory));
         self.populate(manifest, preserve);
         self.directory = Some(directory.clone());
         self.last_scanned = Some(directory);
@@ -245,8 +246,8 @@ impl Queue {
 
     /// Inspection Reuse: re-accepts the manifest already held when it is an inspection of
     /// `directory`, keeping the selection. Returns false when it is not.
-    pub fn reuse(&mut self, directory: &str) -> bool {
-        if !is_same_directory(self.last_scanned.as_deref(), Some(directory)) {
+    pub fn reuse(&mut self, directory: &DirectoryIdentity) -> bool {
+        if !is_same_directory(self.last_scanned.as_ref(), Some(directory)) {
             return false;
         }
         let Some(manifest) = self.manifest.take() else {
@@ -608,10 +609,14 @@ mod tests {
     use crate::snapshot::test_support::{batch_complete, batch_start, begun, item_complete};
     use mkv_core::request::AssignmentKind;
 
+    fn dir(path: &str) -> DirectoryIdentity {
+        DirectoryIdentity::from_display_canonical(path)
+    }
+
     /// A queue that accepted `ids` as the inspection of `/anime`.
     fn queue_of(ids: &[&str]) -> Queue {
         let mut queue = Queue::default();
-        assert!(queue.accept(manifest_of(ids), "/anime".into()));
+        assert!(queue.accept(manifest_of(ids), dir("/anime")));
         queue
     }
 
@@ -655,7 +660,7 @@ mod tests {
         }
         manifest.items[1].inspection_error = Some("mkvmerge inspection timed out".into());
         let mut queue = Queue::default();
-        assert!(queue.accept(manifest, "/anime".into()));
+        assert!(queue.accept(manifest, dir("/anime")));
 
         let rows = rows(&mut queue, None);
         // Duplicate basenames in different directories stay two items.
@@ -676,7 +681,10 @@ mod tests {
             && row.in_manifest
             && row.status == ItemStatus::Queued
             && !row.participant));
-        assert_eq!(queue.directory(), Some("/anime"));
+        assert_eq!(
+            queue.directory().map(DirectoryIdentity::as_str),
+            Some("/anime")
+        );
         assert_eq!(queue.manifest_rev(), 1);
     }
 
@@ -685,9 +693,12 @@ mod tests {
         let mut queue = queue_of(&["ep1"]);
         let mut manifest = manifest_of(&["ep2"]);
         manifest.version = 1;
-        assert!(!queue.accept(manifest, "/other".into()));
+        assert!(!queue.accept(manifest, dir("/other")));
         assert_eq!(shown(&mut queue), ["ep1"]);
-        assert_eq!(queue.directory(), Some("/anime"));
+        assert_eq!(
+            queue.directory().map(DirectoryIdentity::as_str),
+            Some("/anime")
+        );
     }
 
     #[test]
@@ -722,7 +733,7 @@ mod tests {
         queue.set_selected("ep1", false);
         queue.reorder("ep2", Direction::Up);
 
-        assert!(queue.accept(manifest_of(&["ep1", "new", "ep2"]), "/anime".into()));
+        assert!(queue.accept(manifest_of(&["ep1", "new", "ep2"]), dir("/anime")));
         assert_eq!(shown(&mut queue), ["ep2", "ep1-", "new-"]);
         assert_eq!(queue.manifest_rev(), 2);
     }
@@ -734,20 +745,25 @@ mod tests {
         queue.reorder("ep2", Direction::Up);
         queue.assign(subtitle("ep2", "/subs/ep2.ass"));
 
-        assert!(queue.accept(manifest_of(&["ep1", "ep2"]), "/other".into()));
+        assert!(queue.accept(manifest_of(&["ep1", "ep2"]), dir("/other")));
         assert_eq!(shown(&mut queue), ["ep1", "ep2"]);
         assert!(queue.assignments().is_empty());
-        assert_eq!(queue.directory(), Some("/other"));
+        assert_eq!(
+            queue.directory().map(DirectoryIdentity::as_str),
+            Some("/other")
+        );
     }
 
     #[test]
     fn test_directory_identities_compare_byte_for_byte() {
-        assert!(is_same_directory(Some("/anime/show"), Some("/anime/show")));
-        assert!(is_same_directory(
-            Some(r"C:\Anime\Show"),
-            Some(r"C:\Anime\Show")
-        ));
-        // Nothing normalizes: the bridge resolves every spelling to one identity first.
+        let show = dir("/anime/show");
+        let win = dir(r"C:\Anime\Show");
+        assert!(is_same_directory(Some(&show), Some(&show)));
+        assert!(is_same_directory(Some(&win), Some(&win)));
+        // Verbatim prefixes are stripped at construction, so they match their display form.
+        let verbatim = dir(r"\\?\C:\Anime\Show");
+        assert!(is_same_directory(Some(&win), Some(&verbatim)));
+        // Nothing else normalizes: the bridge resolves every spelling to one identity first.
         for (a, b) in [
             ("/anime/show", "/anime/show/"),
             ("/anime/show", "/anime/x/../show"),
@@ -757,15 +773,16 @@ mod tests {
             ("", "/anime/show"),
             ("", ""),
         ] {
-            assert!(!is_same_directory(Some(a), Some(b)), "{a} vs {b}");
+            let (a_id, b_id) = (dir(a), dir(b));
+            assert!(!is_same_directory(Some(&a_id), Some(&b_id)), "{a} vs {b}");
         }
-        assert!(!is_same_directory(None, Some("/anime/show")));
+        assert!(!is_same_directory(None, Some(&show)));
         assert!(!is_same_directory(None, None));
 
         // A trailing slash is another directory to the queue, so the selection starts over.
         let mut queue = queue_of(&["ep1", "ep2"]);
         queue.set_selected("ep1", false);
-        queue.accept(manifest_of(&["ep1", "ep2"]), "/anime/".into());
+        queue.accept(manifest_of(&["ep1", "ep2"]), dir("/anime/"));
         assert_eq!(shown(&mut queue), ["ep1", "ep2"]);
     }
 
@@ -773,10 +790,10 @@ mod tests {
     fn test_a_rescan_remembers_vanished_selected_ids_until_the_selection_changes() {
         let mut queue = queue_of(&["ep1", "ep2", "ep3"]);
         queue.set_selected("ep3", false);
-        queue.accept(manifest_of(&["ep1"]), "/anime".into());
+        queue.accept(manifest_of(&["ep1"]), dir("/anime"));
         assert_eq!(queue.vanished_selected_ids(), ["ep2"]);
 
-        queue.accept(manifest_of(&["ep1"]), "/anime".into());
+        queue.accept(manifest_of(&["ep1"]), dir("/anime"));
         assert_eq!(queue.vanished_selected_ids(), ["ep2"]);
 
         queue.set_selected("ep1", true);
@@ -784,7 +801,7 @@ mod tests {
 
         for selected in [true, false] {
             let mut queue = queue_of(&["ep1", "ep2"]);
-            queue.accept(manifest_of(&["ep1"]), "/anime".into());
+            queue.accept(manifest_of(&["ep1"]), dir("/anime"));
             queue.set_all_selected(selected);
             assert!(queue.vanished_selected_ids().is_empty());
         }
@@ -794,11 +811,11 @@ mod tests {
     fn test_a_vanished_selected_id_that_reappears_is_selected_in_its_old_place() {
         let mut queue = queue_of(&["ep1", "ep2", "ep3"]);
         queue.reorder("ep2", Direction::Up);
-        queue.accept(manifest_of(&["ep1", "ep3"]), "/anime".into());
+        queue.accept(manifest_of(&["ep1", "ep3"]), dir("/anime"));
         assert_eq!(shown(&mut queue), ["ep1", "ep3"]);
         assert_eq!(queue.vanished_selected_ids(), ["ep2"]);
 
-        queue.accept(manifest_of(&["ep1", "ep2", "ep3"]), "/anime".into());
+        queue.accept(manifest_of(&["ep1", "ep2", "ep3"]), dir("/anime"));
         assert_eq!(shown(&mut queue), ["ep2", "ep1", "ep3"]);
         assert!(queue.vanished_selected_ids().is_empty());
     }
@@ -807,12 +824,15 @@ mod tests {
     fn test_an_empty_rescan_keeps_the_vanished_selection_for_the_next_one() {
         let mut queue = queue_of(&["ep1", "ep2"]);
         queue.set_selected("ep2", false);
-        queue.accept(manifest_of(&[]), "/anime".into());
+        queue.accept(manifest_of(&[]), dir("/anime"));
         assert!(rows(&mut queue, None).is_empty());
         assert_eq!(queue.vanished_selected_ids(), ["ep1"]);
-        assert_eq!(queue.directory(), Some("/anime"));
+        assert_eq!(
+            queue.directory().map(DirectoryIdentity::as_str),
+            Some("/anime")
+        );
 
-        queue.accept(manifest_of(&["ep2", "ep1"]), "/anime".into());
+        queue.accept(manifest_of(&["ep2", "ep1"]), dir("/anime"));
         assert_eq!(shown(&mut queue), ["ep1", "ep2-"]);
     }
 
@@ -826,7 +846,7 @@ mod tests {
 
         queue.accept(
             manifest_of(&["Season 01/ep1.mkv", "Season 01/ep2.mkv"]),
-            "/anime".into(),
+            dir("/anime"),
         );
         assert_eq!(
             queue.assignments().values().collect::<Vec<_>>(),
@@ -836,7 +856,7 @@ mod tests {
         assert!(!queue.clear_assignment("Season 01/ep1.mkv"));
 
         queue.assign(subtitle("Season 01/ep2.mkv", "/subs/ep2.ass"));
-        queue.accept(manifest_of(&[]), "/anime".into());
+        queue.accept(manifest_of(&[]), dir("/anime"));
         assert!(queue.assignments().is_empty());
     }
 
@@ -844,20 +864,20 @@ mod tests {
     fn test_reuse_reaccepts_the_held_manifest_only_for_its_directory() {
         let mut queue = queue_of(&["ep1", "ep2"]);
         queue.set_selected("ep2", false);
-        assert!(!queue.reuse("/other"));
-        assert!(queue.reuse("/anime"));
+        assert!(!queue.reuse(&dir("/other")));
+        assert!(queue.reuse(&dir("/anime")));
         assert_eq!(shown(&mut queue), ["ep1", "ep2-"]);
         assert_eq!(queue.manifest_rev(), 2);
 
         // A failed scan keeps the rows but not the reuse.
         queue.fail();
-        assert!(!queue.reuse("/anime"));
+        assert!(!queue.reuse(&dir("/anime")));
         assert_eq!(shown(&mut queue), ["ep1", "ep2-"]);
 
         queue.reset();
         assert!(rows(&mut queue, None).is_empty());
         assert_eq!(queue.directory(), None);
-        assert!(!queue.reuse("/anime"));
+        assert!(!queue.reuse(&dir("/anime")));
         assert_eq!(queue.manifest_rev(), 3);
     }
 
@@ -908,7 +928,7 @@ mod tests {
         for id in &ids {
             job.apply(&item_complete(id, 1.0));
         }
-        queue.accept(manifest_of(&ids), "/anime".into());
+        queue.accept(manifest_of(&ids), dir("/anime"));
 
         let rows = rows(&mut queue, Some(&job));
         assert_eq!(rows.len(), 10_000);
@@ -957,7 +977,7 @@ mod tests {
             item.metadata.has_flac = Some(true);
         }
         let mut queue = Queue::default();
-        queue.accept(manifest.clone(), "/anime".into());
+        queue.accept(manifest.clone(), dir("/anime"));
         let now = Instant::now();
         let meta =
             |queue: &mut Queue, inputs: &MetaInputs| queue.rows(None, inputs, now)[0].meta.clone();
@@ -991,7 +1011,7 @@ mod tests {
         assert!(!queue.clear_assignment("ep2"));
         meta(&mut queue, &remux("256k", "/assets"));
         assert_eq!(queue.base.builds, 5);
-        queue.accept(manifest, "/anime".into());
+        queue.accept(manifest, dir("/anime"));
         meta(&mut queue, &remux("256k", "/assets"));
         assert_eq!(queue.base.builds, 6);
     }
@@ -1014,7 +1034,7 @@ mod tests {
             (".".into(), vec!["root.ass".into()]),
             (String::new(), vec!["root.ass".into()]),
         ]);
-        queue.accept(manifest, "/anime".into());
+        queue.accept(manifest, dir("/anime"));
         assert_eq!(queue.release_candidates("."), ["root.ass"]);
         assert_eq!(
             queue.release_candidates("Season 1"),
@@ -1027,7 +1047,7 @@ mod tests {
         // A folder with no episodes offers no candidates, whatever its manifest lists.
         let mut empty = manifest_of(&[]);
         empty.subtitle_candidates = BTreeMap::from([(".".into(), vec!["root.ass".into()])]);
-        queue.accept(empty, "/anime".into());
+        queue.accept(empty, dir("/anime"));
         assert!(queue.release_candidates(".").is_empty());
         queue.reset();
         assert!(queue.release_candidates(".").is_empty());
@@ -1049,7 +1069,7 @@ mod tests {
             (String::new(), vec!["root.ass".into()]),
         ]);
         let mut queue = Queue::default();
-        queue.accept(manifest.clone(), "/anime".into());
+        queue.accept(manifest.clone(), dir("/anime"));
         // Extract rows sum nothing up, and neither does a view before the remux rows.
         queue.rows(None, &MetaInputs::default(), Instant::now());
         assert_eq!(queue.base.subs_built, 0);
@@ -1072,7 +1092,7 @@ mod tests {
 
         // A new manifest sums its releases up again.
         manifest.subtitle_candidates.remove("Season 1");
-        queue.accept(manifest, "/anime".into());
+        queue.accept(manifest, dir("/anime"));
         assert_eq!(queue.release_subtitles("Season 1"), &NO_SUBTITLES);
         queue.rows(None, &remux("256k", "/assets"), Instant::now());
         assert_eq!(queue.base.subs_built, 5);
@@ -1085,7 +1105,7 @@ mod tests {
         // A folder with no episodes sums up no candidates, whatever its manifest lists.
         let mut empty = manifest_of(&[]);
         empty.subtitle_candidates = BTreeMap::from([(".".into(), vec!["root.ass".into()])]);
-        queue.accept(empty, "/anime".into());
+        queue.accept(empty, dir("/anime"));
         queue.rows(None, &remux("256k", "/assets"), Instant::now());
         assert_eq!(queue.release_subtitles("."), &NO_SUBTITLES);
         // The reset emptied the cache, counts included.
@@ -1116,7 +1136,7 @@ mod tests {
             (String::new(), candidates(&["root.ass"])),
         ]);
         let mut queue = Queue::default();
-        queue.accept(manifest, "/anime".into());
+        queue.accept(manifest, dir("/anime"));
         let now = Instant::now();
         let metas = |queue: &mut Queue, inputs: &MetaInputs| -> Vec<String> {
             queue

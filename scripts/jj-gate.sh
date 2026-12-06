@@ -88,7 +88,7 @@ check_messages() {
   return "$fail"
 }
 
-# Keep the path globs, the theme-init.js rule and the test commands in sync with
+# Keep the path globs, the classic-script rule and the test commands in sync with
 # scripts/hooks/pre-commit and scripts/hooks/pre-push: both copies must gate the same files.
 check() {
   local f fail=0 rust=0 input_type baseline checked conflicts
@@ -123,8 +123,8 @@ check() {
   fi
 
   for f in "${js[@]}"; do
-    # theme-init.js must stay a classic script (CSP, see its header); the rest are modules.
-    case "$f" in */theme-init.js) input_type=commonjs ;; *) input_type=module ;; esac
+    # theme-init.js and os-detect.js load as classic scripts in index.html; the rest are modules.
+    case "$f" in desktop-tauri/ui/os-detect.js | desktop-tauri/ui/theme-init.js) input_type=commonjs ;; *) input_type=module ;; esac
     node --check --input-type="$input_type" < "$f" ||
       { echo "❌ [jj-gate] node --check failed: $f" >&2; fail=1; }
   done
