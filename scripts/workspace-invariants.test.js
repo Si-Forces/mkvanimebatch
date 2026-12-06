@@ -237,7 +237,7 @@ function checkUnsafeCodePolicy(rootCargoToml, memberManifests) {
   }
 }
 
-function checkSlintUiGeneratedOnly(rsFiles, libRsContent) {
+function checkSlintUiGeneratedOnly(rsFiles, libRsContent, buildRsContent) {
   assert.deepEqual(
     rsFiles,
     ["build.rs", "src/lib.rs"],
@@ -248,6 +248,11 @@ function checkSlintUiGeneratedOnly(rsFiles, libRsContent) {
     stripped,
     "slint::include_modules!();",
     "desktop-slint/ui/src/lib.rs must contain only slint::include_modules!(); (no hand-written code, ADR-0017)",
+  );
+  const strippedBuild = stripRustCommentsAndStrings(buildRsContent);
+  assert.ok(
+    !/\bunsafe\b/.test(strippedBuild) && !/\ballow\s*\([^)]*\bunsafe_code\b/.test(strippedBuild),
+    "desktop-slint/ui/build.rs must not contain unsafe code or allow(unsafe_code) (ADR-0017)",
   );
 }
 
@@ -270,7 +275,11 @@ test("M1: workspace enforces unsafe_code = forbid (deny + generated-only in desk
 
   const slintUiDir = path.join(ROOT, "desktop-slint/ui");
   const rsFiles = listFilesRecursive(slintUiDir).filter((f) => f.endsWith(".rs"));
-  checkSlintUiGeneratedOnly(rsFiles, readUtf8("desktop-slint/ui/src/lib.rs"));
+  checkSlintUiGeneratedOnly(
+    rsFiles,
+    readUtf8("desktop-slint/ui/src/lib.rs"),
+    readUtf8("desktop-slint/ui/build.rs"),
+  );
 });
 
 // ── M2: panic = "unwind" across all Cargo profiles ───────────────────────────
@@ -306,14 +315,20 @@ function checkPanicUnwindPolicy(manifests) {
   }
 }
 
-test('M2: all Cargo profiles keep panic = "unwind" for item panic isolation', () => {
-  const cargoConfigs = repoFiles().filter(
+function collectCargoConfigPaths(files) {
+  return files.filter(
     (f) =>
       f === "Cargo.toml" ||
       f.endsWith("/Cargo.toml") ||
       f === ".cargo/config.toml" ||
-      f === ".cargo/config",
+      f === ".cargo/config" ||
+      f.endsWith("/.cargo/config.toml") ||
+      f.endsWith("/.cargo/config"),
   );
+}
+
+test('M2: all Cargo profiles keep panic = "unwind" for item panic isolation', () => {
+  const cargoConfigs = collectCargoConfigPaths(repoFiles());
   const manifests = Object.fromEntries(cargoConfigs.map((f) => [f, readUtf8(f)]));
   checkPanicUnwindPolicy(manifests);
 });
@@ -596,17 +611,50 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
       "desktop-slint/ui/Cargo.toml": '[lints.rust]\nunsafe_code = "allow"\n',
     }),
   );
+  const cleanBuildRs = "fn main() {}\n";
   assert.throws(() =>
-    checkSlintUiGeneratedOnly(["build.rs", "examples/hand.rs", "src/lib.rs"], "slint::include_modules!();"),
+    checkSlintUiGeneratedOnly(["build.rs", "examples/hand.rs", "src/lib.rs"], "slint::include_modules!();", cleanBuildRs),
   );
   assert.throws(() =>
-    checkSlintUiGeneratedOnly(["build.rs", "src/lib.rs", "tests/hand.rs"], "slint::include_modules!();"),
+    checkSlintUiGeneratedOnly(["build.rs", "src/lib.rs", "tests/hand.rs"], "slint::include_modules!();", cleanBuildRs),
   );
   assert.throws(() =>
-    checkSlintUiGeneratedOnly(["build.rs", "src/lib.rs"], "slint::include_modules!();\npub fn hand() {}\n"),
+    checkSlintUiGeneratedOnly(["build.rs", "src/lib.rs"], "slint::include_modules!();\npub fn hand() {}\n", cleanBuildRs),
+  );
+  assert.throws(
+    () => checkSlintUiGeneratedOnly(["build.rs", "src/lib.rs"], "slint::include_modules!();", "fn main() { unsafe {} }\n"),
+    /build\.rs must not contain unsafe/,
+  );
+  assert.throws(
+    () =>
+      checkSlintUiGeneratedOnly(
+        ["build.rs", "src/lib.rs"],
+        "slint::include_modules!();",
+        "#![allow(unsafe_code)]\nfn main() {}\n",
+      ),
+    /build\.rs must not contain unsafe/,
   );
 
-  // M2: panic = "abort" across table, quoted keys, nested [profile], dotted key, inline table, and .cargo/config.toml
+  // M2: panic = "abort" across table, quoted keys, nested [profile], dotted key, inline table, and .cargo/config(.toml)
+  assert.deepEqual(
+    collectCargoConfigPaths([
+      "Cargo.toml",
+      "crates/mkv-core/Cargo.toml",
+      ".cargo/config.toml",
+      ".cargo/config",
+      "desktop-tauri/.cargo/config.toml",
+      "desktop-tauri/.cargo/config",
+      "README.md",
+    ]),
+    [
+      "Cargo.toml",
+      "crates/mkv-core/Cargo.toml",
+      ".cargo/config.toml",
+      ".cargo/config",
+      "desktop-tauri/.cargo/config.toml",
+      "desktop-tauri/.cargo/config",
+    ],
+  );
   for (const [manifest, body] of [
     ["Cargo.toml", '[profile.release]\npanic = "abort"\n'],
     ["Cargo.toml", '[profile.release]\n"panic" = "abort"\n'],
@@ -638,14 +686,22 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
     assert.throws(() => checkNoPythonOrNodeToolchain([bad]), bad);
   }
   const cleanTauriConf = JSON.stringify({ build: { frontendDist: "../ui" } });
+  assert.throws(
+    () => checkTauriBuildConfigs({ "desktop-tauri/src-tauri/tauri.linux.conf.json": cleanTauriConf }),
+    /tauri\.conf\.json must be checked/,
+  );
   for (const [confPath, badConf] of [
     ["desktop-tauri/src-tauri/tauri.conf.json", { build: { beforeBuildCommand: "npx esbuild ui/app.js" } }],
     ["desktop-tauri/src-tauri/tauri.conf.json", { build: { beforeDevCommand: { script: "npm run dev" } } }],
+    ["desktop-tauri/src-tauri/tauri.conf.json", { build: { beforeBundleCommand: "yarn bundle" } }],
     ["desktop-tauri/src-tauri/tauri.conf.json", { build: { beforeBuildCommand: "node scripts/prepare-ui.js" } }],
     ["desktop-tauri/src-tauri/tauri.linux.conf.json", { build: { beforeBuildCommand: "py -3 build.py" } }],
   ]) {
     const confs = { "desktop-tauri/src-tauri/tauri.conf.json": cleanTauriConf, [confPath]: JSON.stringify(badConf) };
-    assert.throws(() => checkTauriBuildConfigs(confs), `${confPath}: ${JSON.stringify(badConf)}`);
+    assert.throws(
+      () => checkTauriBuildConfigs(confs),
+      /forbidden bundler\/interpreter\/package-manager command/,
+    );
   }
   for (const unchecked of [
     "desktop-tauri/src-tauri/tauri.windows.conf.json5",
@@ -661,9 +717,9 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
       () =>
         checkTauriBuildConfigs({
           "desktop-tauri/src-tauri/tauri.conf.json": cleanTauriConf,
-          [unchecked]: '{ build: { beforeBuildCommand: "node --version" } }',
+          [unchecked]: cleanTauriConf,
         }),
-      unchecked,
+      /unchecked Tauri config format/,
     );
   }
 

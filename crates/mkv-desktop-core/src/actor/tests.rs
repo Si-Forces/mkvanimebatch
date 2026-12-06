@@ -1228,6 +1228,28 @@ async fn test_a_raw_scan_whose_manifest_lacks_canonical_dir_fails_with_a_distinc
 }
 
 #[tokio::test(start_paused = true)]
+async fn test_a_raw_scan_with_a_mismatched_manifest_version_reports_version_failure() {
+    let mut manifest = manifest_of(&["ep1"]);
+    manifest.version = MANIFEST_VERSION + 1;
+    let inspector = FakeInspector::default().with(r"\\?\raw-dir", manifest);
+    let core = ready(RecordingPublisher::default(), inspector);
+
+    assert_eq!(
+        core.dispatch(scan(REMUX, r"\\?\raw-dir", false)).await,
+        Ok(false)
+    );
+    assert_eq!(core.state().await.unwrap().remux.scan, ScanView::Failed);
+    let log = core.log(REMUX).await.unwrap();
+    assert!(
+        log.lines.iter().any(|line| line
+            .text
+            .contains("unsupported inspection manifest version")),
+        "expected unsupported manifest version error line, got: {:?}",
+        log.lines
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn test_a_manifest_is_accepted_under_its_canonical_dir_else_the_identity() {
     let mut manifest = manifest_of(&["ep1"]);
     manifest
