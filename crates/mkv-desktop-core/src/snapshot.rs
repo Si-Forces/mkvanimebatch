@@ -186,23 +186,25 @@ impl JobSnapshot {
                 duration_sec,
                 ..
             } => {
-                if let Some(item) = self.items.get_mut(id.as_str()) {
-                    if !item.status.is_terminal() {
-                        item.file = file.clone();
-                        item.status = (*status).into();
-                        item.outcome = Some(*status);
-                        // An outcome without a duration falls back to how long the item ran
-                        // since the bridge saw it start, on the monotonic clock.
-                        item.duration_sec = duration_sec.or_else(|| {
-                            item.started_at.map(|started_at| {
-                                now.saturating_duration_since(started_at).as_secs_f64()
-                            })
-                        });
-                        // Only the reason the event carries: a default is a label the row shows
-                        // (`presentation::row_reason`), not a stored value.
-                        item.reason = reason.clone();
-                        item.error = error.clone();
-                    }
+                if let Some(item) = self
+                    .items
+                    .get_mut(id.as_str())
+                    .filter(|item| !item.status.is_terminal())
+                {
+                    item.file = file.clone();
+                    item.status = (*status).into();
+                    item.outcome = Some(*status);
+                    // An outcome without a duration falls back to how long the item ran
+                    // since the bridge saw it start, on the monotonic clock.
+                    item.duration_sec = duration_sec.or_else(|| {
+                        item.started_at.map(|started_at| {
+                            now.saturating_duration_since(started_at).as_secs_f64()
+                        })
+                    });
+                    // Only the reason the event carries: a default is a label the row shows
+                    // (`presentation::row_reason`), not a stored value.
+                    item.reason = reason.clone();
+                    item.error = error.clone();
                 }
             }
             JobEvent::BatchComplete {
