@@ -477,9 +477,12 @@ function stripHtmlComments(html) {
   return html.replace(/<!--[\s\S]*?-->/g, "");
 }
 
+// A tag's attribute text up to its closing '>', skipping any '>' inside quoted values.
+const TAG_ATTRS = String.raw`((?:[^>"']|"[^"]*"|'[^']*')*)`;
+
 function parseUiScriptTags(html) {
   const scripts = [];
-  for (const m of html.matchAll(/<script\b([^>]*)>/gi)) {
+  for (const m of html.matchAll(new RegExp(String.raw`<script\b${TAG_ATTRS}>`, "gi"))) {
     const attrs = parseHtmlAttrs(m[1]);
     const src = attrs.get("src");
     if (!src) continue;
@@ -525,7 +528,7 @@ function checkThemeInitPrePaint(indexHtml) {
   );
 
   let firstStylesheetPos = -1;
-  for (const m of head.matchAll(/<link\b([^>]*)>/gi)) {
+  for (const m of head.matchAll(new RegExp(String.raw`<link\b${TAG_ATTRS}>`, "gi"))) {
     const attrs = parseHtmlAttrs(m[1]);
     const rels = (attrs.get("rel") ?? "").toLowerCase().split(/\s+/);
     if (rels.includes("stylesheet")) {
@@ -924,6 +927,21 @@ test("self-check: M4 guard rejects syntax errors, theme-init.js placement, and h
       "async attribute",
       '<head><script async src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
       /must not use async/,
+    ],
+    [
+      "async after a quoted '>'",
+      '<head><script src="./theme-init.js" data-label=">" async></script><link rel="stylesheet" href="style.css" /></head>',
+      /must not use async/,
+    ],
+    [
+      "stylesheet rel after a quoted '>'",
+      "<head><link href='a>b.css' rel=\"stylesheet\" /><script src=\"./theme-init.js\"></script></head>",
+      /before the stylesheet/,
+    ],
+    [
+      "other head script only",
+      '<head><script src="./os-detect.js"></script><link rel="stylesheet" href="style.css" /></head>',
+      /must load theme-init\.js synchronously/,
     ],
     [
       "nomodule attribute",
