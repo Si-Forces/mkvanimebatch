@@ -11,6 +11,7 @@ use mkv_core::request::TrackAssignment;
 use mkv_desktop_core::actor::ModeView;
 use mkv_desktop_core::inspector::{Choice, InspectorView, LadderRung};
 use mkv_desktop_core::presentation::LibraryEntry;
+use mkv_desktop_core::DirectoryIdentity;
 use slint::{ModelRc, SharedString, VecModel};
 
 /// The assignment select's last entry, which opens the subtitle file dialog: the view's own
@@ -219,14 +220,14 @@ pub(crate) fn map_subtitles(view: &InspectorView) -> Subtitles {
 /// typed fields keep what is typed (app.js `lastAssignKey`): the folder too, so the same id in
 /// another folder is another episode.
 type FormKey = (
-    Option<String>,
+    Option<DirectoryIdentity>,
     String,
     Vec<LadderRung>,
     Vec<Choice>,
     Option<TrackAssignment>,
 );
 
-fn form_key(directory: &Option<String>, view: &InspectorView) -> FormKey {
+fn form_key(directory: &Option<DirectoryIdentity>, view: &InspectorView) -> FormKey {
     (
         directory.clone(),
         view.id.clone(),
@@ -255,7 +256,7 @@ pub(crate) struct InspectorUpdate {
 pub(crate) struct InspectorList {
     library: Option<Vec<LibraryEntry>>,
     /// The folder and the Inspector last staged.
-    inspector: Option<(Option<String>, Option<InspectorView>)>,
+    inspector: Option<(Option<DirectoryIdentity>, Option<InspectorView>)>,
     key: Option<FormKey>,
     /// Whether the form key changed since the last take.
     form: bool,
@@ -282,7 +283,7 @@ impl InspectorList {
         self.key = key;
         self.staged = Some(InspectorUpdate {
             view: view.inspector.clone(),
-            directory: view.directory.clone().unwrap_or_default(),
+            directory: view.directory.as_deref().unwrap_or_default().to_string(),
             subtitles: view
                 .inspector
                 .as_ref()

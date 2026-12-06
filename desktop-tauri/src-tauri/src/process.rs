@@ -46,7 +46,7 @@ mod tests {
         cleanup_owned_processes_with_timeout, stop_job_inner, StopTarget,
     };
     use mkv_desktop_core::job::test_support::RecordingSink;
-    use mkv_desktop_core::job::JobConfig;
+    use mkv_desktop_core::job::{DirectoryIdentity, JobConfig};
     use mkv_desktop_core::snapshot::test_support::effective_settings;
     use std::time::{Duration, Instant};
 
@@ -95,7 +95,7 @@ mod tests {
         let (log_tx, log_rx) = mkv_core::pipeline::create_log_channel(8);
         let config = JobConfig {
             mode: "remux",
-            input_dir: "/anime".into(),
+            input_dir: DirectoryIdentity::from_display_canonical("/anime"),
             effective_settings: effective_settings(),
             cancel_token: token.clone(),
         };

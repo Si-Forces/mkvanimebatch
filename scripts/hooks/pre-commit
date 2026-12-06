@@ -53,8 +53,8 @@ fi
 # so a replace ref on it cannot either.
 for f in "${staged_js[@]}"; do
   git cat-file -e ":$f" 2> /dev/null || continue # staged deletion
-  # theme-init.js must stay a classic script (CSP, see its header); the rest are modules.
-  case "$f" in */theme-init.js) input_type=commonjs ;; *) input_type=module ;; esac
+  # theme-init.js and os-detect.js load as classic scripts in index.html; the rest are modules.
+  case "$f" in desktop-tauri/ui/os-detect.js | desktop-tauri/ui/theme-init.js) input_type=commonjs ;; *) input_type=module ;; esac
   git --no-replace-objects show ":$f" | node --check --input-type="$input_type" ||
     { echo "❌ [pre-commit] node --check failed: $f" >&2; fail=1; }
 done

@@ -1296,7 +1296,7 @@ mod tests {
         let job = ended.job.unwrap();
         assert_eq!(job.mode, "extract");
         assert_eq!(
-            std::fs::canonicalize(&job.input_dir).unwrap(),
+            std::fs::canonicalize(job.input_dir.as_str()).unwrap(),
             std::fs::canonicalize(tmp.path()).unwrap()
         );
     }

@@ -9,6 +9,7 @@ use mkv_desktop_core::actor::{Publisher, ScanView, ViewState};
 use mkv_desktop_core::presentation::{self, Bucket, Tone};
 use mkv_desktop_core::queue::Row;
 use mkv_desktop_core::snapshot::ItemStatus;
+use mkv_desktop_core::DirectoryIdentity;
 use slint::{Color, ComponentHandle, Model};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -24,11 +25,32 @@ fn init_software_renderer() {
     .unwrap();
 }
 
+/// `desktop-slint/ui/build.rs` keeps Slint element debug info (required by
+/// `ElementHandle::find_by_element_type_name`) only when `PROFILE=debug`.
+fn assert_slint_debug_info(enabled: bool) {
+    assert!(
+        enabled,
+        "desktop-slint ui_tests require a debug build (PROFILE=debug keeps Slint element debug info for find_by_element_type_name; run without --release)"
+    );
+}
+
 /// A window with its row models, as `main` builds it.
 fn new_app() -> App {
+    assert_slint_debug_info(cfg!(slint_debug_info));
     let app = App::new().unwrap();
     install_models(&app);
     app
+}
+
+#[test]
+fn ui_tests_require_debug_profile() {
+    assert_slint_debug_info(cfg!(slint_debug_info));
+}
+
+#[test]
+#[should_panic(expected = "desktop-slint ui_tests require a debug build")]
+fn ui_tests_guard_explains_missing_debug_info() {
+    assert_slint_debug_info(false);
 }
 
 /// Applies `state` to `app` as a hop to the event loop would, through a fresh publisher: its rows
@@ -675,7 +697,7 @@ fn a_kept_model_takes_each_publication_in_place() {
     let publisher = SlintPublisher::new(&app);
     let mut state = ViewState::new(None);
     state.remux.rows = Arc::new(vec![row("a"), row("b"), row("c")]);
-    state.remux.directory = Some("/media/Show".into());
+    state.remux.directory = Some(DirectoryIdentity::from_display_canonical("/media/Show"));
     state.remux.manifest_rev = 1;
     state.remux.empty = None;
     publisher.show(&state);
@@ -977,7 +999,9 @@ fn each_mode_keeps_its_scroll_and_a_new_folder_starts_at_the_top() {
         view.rows = rows(prefix);
         view.manifest_rev = 1;
         view.empty = None;
-        view.directory = Some(format!("/{prefix}"));
+        view.directory = Some(DirectoryIdentity::from_display_canonical(format!(
+            "/{prefix}"
+        )));
     }
     publisher.show(&state);
     app.show().unwrap();
@@ -1008,7 +1032,7 @@ fn each_mode_keeps_its_scroll_and_a_new_folder_starts_at_the_top() {
     state.remux.scan = ScanView::Idle;
     state.remux.rows = rows("c");
     state.remux.manifest_rev = 2;
-    state.remux.directory = Some("/c".into());
+    state.remux.directory = Some(DirectoryIdentity::from_display_canonical("/c"));
     publisher.show(&state);
     assert_eq!(y("c05"), top);
     // The other mode's offset is its own.
@@ -1024,7 +1048,7 @@ fn each_mode_keeps_its_scroll_and_a_new_folder_starts_at_the_top() {
     state.seq = 4;
     state.remux.rows = rows("d");
     state.remux.manifest_rev = 3;
-    state.remux.directory = Some("/d".into());
+    state.remux.directory = Some(DirectoryIdentity::from_display_canonical("/d"));
     publisher.show_coalesced(&[&scanning, &state]);
     assert_eq!(y("d05"), top);
     assert_eq!(app.get_extract_scroll(), -52.0);
@@ -1035,7 +1059,7 @@ fn each_mode_keeps_its_scroll_and_a_new_folder_starts_at_the_top() {
     state.seq = 5;
     state.remux.rows = rows("e");
     state.remux.manifest_rev = 4;
-    state.remux.directory = Some("/e".into());
+    state.remux.directory = Some(DirectoryIdentity::from_display_canonical("/e"));
     publisher.show(&state);
     assert_eq!(y("e05"), top);
     app.hide().unwrap();
@@ -1055,7 +1079,7 @@ fn three_releases() -> ViewState {
     state.remux.rows = Arc::new(rows);
     state.remux.manifest_rev = 1;
     state.remux.empty = None;
-    state.remux.directory = Some("/media/Show".into());
+    state.remux.directory = Some(DirectoryIdentity::from_display_canonical("/media/Show"));
     state
 }
 
@@ -1172,7 +1196,7 @@ fn rows_after_a_hidden_list_or_a_card_start_at_the_top() {
     let mut other = three_releases();
     other.seq = 1;
     other.remux.manifest_rev = 2;
-    other.remux.directory = Some("/media/Other".into());
+    other.remux.directory = Some(DirectoryIdentity::from_display_canonical("/media/Other"));
     publisher.show(&other);
     frame(&app);
     // The chip clicked, then its rows mapped, as the host does.
@@ -2043,7 +2067,7 @@ fn typed_subtitle_text_stays_with_its_folders_episode() {
         offset_ms: None,
     });
     let mut state = ViewState::new(None);
-    state.remux.directory = Some("/media/A".into());
+    state.remux.directory = Some(DirectoryIdentity::from_display_canonical("/media/A"));
     state.remux.rows = Arc::new(vec![row("Season 1/ep1.mkv")]);
     state.remux.empty = None;
     state.remux.inspector = Some(assigned);
@@ -2059,7 +2083,7 @@ fn typed_subtitle_text_stays_with_its_folders_episode() {
     assert_eq!(app.get_sub_title(), "Signs", "kept on its own episode");
 
     state.seq = 1;
-    state.remux.directory = Some("/media/B".into());
+    state.remux.directory = Some(DirectoryIdentity::from_display_canonical("/media/B"));
     publisher.show(&state);
     let fields = |app: &App| {
         (
@@ -5139,7 +5163,7 @@ fn the_current_release_header_stays_pinned_at_the_top_of_the_list() {
     let mut renamed = three_releases();
     renamed.remux.library = presentation::library(Some("/media/Other"), &renamed.remux.rows);
     renamed.remux.manifest_rev = 2;
-    renamed.remux.directory = Some("/media/Other".into());
+    renamed.remux.directory = Some(DirectoryIdentity::from_display_canonical("/media/Other"));
     // A later state: the publisher drops one no newer than the last.
     renamed.seq = 1;
     publisher.show(&renamed);
@@ -5205,7 +5229,7 @@ fn the_current_release_header_stays_pinned_at_the_top_of_the_list() {
     one.remux.library = presentation::library(Some("/media/Other"), &rows);
     one.remux.rows = Arc::new(rows);
     one.remux.manifest_rev = 2;
-    one.remux.directory = Some("/media/Other".into());
+    one.remux.directory = Some(DirectoryIdentity::from_display_canonical("/media/Other"));
     SlintPublisher::new(&app).show(&one);
     frame(&app);
     app.set_remux_scroll(-500.0);
