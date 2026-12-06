@@ -1,6 +1,6 @@
 # CODING_STANDARDS.md
 
-Judgement-call rules for reviewers, such as the code-review skill's Standards axis. Mechanical rules belong in `jj gate` and CI, not here. Each rule cites the defect a review missed.
+Judgement-call rules for reviewers, such as the code-review skill's Standards axis. Mechanical rules belong in `jj gate` and CI, not here. Each rule cites the defect a review missed, or the repeated direction it encodes when no incident was filed.
 
 ## Filesystem paths
 
@@ -10,6 +10,13 @@ Judgement-call rules for reviewers, such as the code-review skill's Standards ax
 ## Tests
 
 - **Every guard bites.** Each check, bound or branch the diff adds has a test that fails when that guard is removed. The implementer proves it by deleting or inverting each guard once and watching a test fail, and may run `scripts/mutants-diff.sh` on non-trivial Rust guards for operator and boundary slips a hand check misses (when run, note any surviving mutants in the PR notes). A clean mutation run alone proves nothing about a guard: cargo-mutants applies a fixed set of mutations and does not remove every guard. Flag a guard with no test reaching it (and, if a mutation run was reported, any survivor with no stated reason). _#174's notes validation and #181's Tracks/Attachments bounds: every test still passed with the guard deleted._
+
+## Slop, scope and currency
+
+- **Keep units small and shallow.** A function, closure chain or test body does one job and reads top to bottom without indented run-off. When it grows, extract the named step instead of appending another block or nesting another `match`/`if let`. Depth, not line length, is the tell: flag any block nested more than two levels below the function body, because a guard that deep is a guard a reviewer skips. Line length is rustfmt's job. _No issue: older AI models (Python era, pre-ADR-0010) kept bloating diffs this way despite repeated reminders; written down 2026-12-06._
+- **No speculative surface (YAGNI).** The diff adds only the parameters, config keys, enum variants and error kinds a current caller uses. No "might need later" flags, no type parameter added for hypothetical variation (a generic a current caller needs for a closure or iterator type is fine), no trait method with neither a production caller nor a test that exercises it through the seam, no fallback arm a typed error no longer needs. Future work is an issue, not shipped dead code. _No issue: older AI models (Python era, pre-ADR-0010) kept bloating diffs this way despite repeated reminders; written down 2026-12-06._
+- **DRY where the meaning repeats.** Extract shared logic on the second occurrence that has the same meaning, into the crate that owns the meaning, even when the callers live in different crates (ADR-0016: `seconds_to_ms` in `mkv-core`, shared by the CLI and Desktop Core). Leave look-alike code alone only when the copies evolve for different reasons; merging those is the speculative abstraction the rule above rejects. _No issue: older AI models (Python era, pre-ADR-0010) kept bloating diffs this way despite repeated reminders; written down 2026-12-06._
+- **Current Rust, current deps.** New and copied code uses the idioms of the toolchain CI installs (`stable`) and the edition in the root `Cargo.toml`, not the ones in the tutorial it came from: `let ... else` instead of a `match` or `if let` that only binds or returns early, plain `use` instead of `extern crate`, and `OnceLock`/`LazyLock` instead of `Arc<Mutex<Option<T>>>` for a value initialized once and then only read. A new dependency takes its current supported release; a pin already in the tree is bumped as one coordinated change with every pin it must match (ADR-0017 is the Slint example: the `=1.19.0` crates, and the `skia-bindings` `no-compile` pin CI checks against `Cargo.lock`), never by pasting an old example's version into one crate. _No issue: older AI models (Python era, pre-ADR-0010) kept shipping tutorial-era idioms and old pins despite repeated reminders; written down 2026-12-06._
 
 ## Spec
 
