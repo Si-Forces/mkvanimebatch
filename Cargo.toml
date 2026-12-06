@@ -40,6 +40,7 @@ unused_extern_crates = "warn"
 
 [workspace.lints.clippy]
 manual_let_else = "warn"
+excessive_nesting = "warn"
 
 [profile.dev]
 incremental = true

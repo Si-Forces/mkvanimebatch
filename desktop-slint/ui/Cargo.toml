@@ -17,6 +17,7 @@ unused_extern_crates = "warn"
 
 [lints.clippy]
 manual_let_else = "warn"
+excessive_nesting = "warn"
 
 # The same Slint version and features as the host: both come from the workspace (root Cargo.toml).
 [build-dependencies]
