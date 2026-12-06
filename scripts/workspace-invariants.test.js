@@ -8,7 +8,21 @@ import path from "node:path";
 import vm from "node:vm";
 import { execFileSync, spawnSync } from "node:child_process";
 
-const ROOT = path.resolve(import.meta.dirname, "..");
+function resolveRepoRoot(entryArg, metaFilename, metaDirname) {
+  if (entryArg) {
+    const resolvedEntry = path.resolve(entryArg);
+    try {
+      if (fs.realpathSync(resolvedEntry) === fs.realpathSync(metaFilename)) {
+        return path.resolve(path.dirname(resolvedEntry), "..");
+      }
+    } catch {
+      // Fall back to import.meta.dirname when process.argv[1] is not a file path.
+    }
+  }
+  return path.resolve(metaDirname, "..");
+}
+
+const ROOT = resolveRepoRoot(process.argv[1], import.meta.filename, import.meta.dirname);
 
 function readUtf8(relPath) {
   return fs.readFileSync(path.join(ROOT, relPath), "utf8");
@@ -279,6 +293,13 @@ function checkSlintUiGeneratedOnly(rsFiles, libRsContent, buildRsContent) {
 }
 
 test("M1: workspace enforces unsafe_code = forbid (deny + generated-only in desktop-slint/ui)", () => {
+  const rsFiles = listCheckedTree(ROOT, "desktop-slint/ui").filter((f) => f.endsWith(".rs"));
+  checkSlintUiGeneratedOnly(
+    rsFiles,
+    readUtf8("desktop-slint/ui/src/lib.rs"),
+    readUtf8("desktop-slint/ui/build.rs"),
+  );
+
   const rootCargo = readUtf8("Cargo.toml");
   const manifestPaths = collectCrateManifestPaths(repoFiles());
   assert.ok(manifestPaths.length > 0, "expected crate Cargo.toml manifests in repository");
@@ -286,13 +307,6 @@ test("M1: workspace enforces unsafe_code = forbid (deny + generated-only in desk
     manifestPaths.map((manifestPath) => [manifestPath, readUtf8(manifestPath)]),
   );
   checkUnsafeCodePolicy(rootCargo, memberManifests);
-
-  const rsFiles = listCheckedTree(ROOT, "desktop-slint/ui").filter((f) => f.endsWith(".rs"));
-  checkSlintUiGeneratedOnly(
-    rsFiles,
-    readUtf8("desktop-slint/ui/src/lib.rs"),
-    readUtf8("desktop-slint/ui/build.rs"),
-  );
 });
 
 // ── M2: panic = "unwind" across all Cargo profiles ───────────────────────────
@@ -502,6 +516,10 @@ function checkThemeInitPrePaint(indexHtml) {
     );
     assert.ok(!attrs.has("defer"), "theme-init.js must not use defer (must run before paint)");
     assert.ok(!attrs.has("async"), "theme-init.js must not use async (must run before paint)");
+    assert.ok(
+      !attrs.has("nomodule"),
+      "theme-init.js must not use nomodule (skipped by modern webviews)",
+    );
     themeInitPos = m.index;
     break;
   }
@@ -577,6 +595,13 @@ function checkHookClassicSync(classicScripts, hookTexts) {
 }
 
 test("M4: all UI and script JS files pass node --check in their actual script mode and hooks match index.html", () => {
+  const uiJs = listCheckedTree(ROOT, "desktop-tauri/ui", "desktop-tauri/ui").filter((f) =>
+    f.endsWith(".js"),
+  );
+  const scriptJs = listCheckedTree(ROOT, "scripts", "scripts").filter((f) =>
+    f.endsWith(".js"),
+  );
+
   const indexHtml = readUtf8("desktop-tauri/ui/index.html");
   checkThemeInitPrePaint(indexHtml);
   const classicScripts = extractClassicUiScripts(indexHtml);
@@ -588,13 +613,6 @@ test("M4: all UI and script JS files pass node --check in their actual script mo
   });
 
   const classicSet = new Set(classicScripts);
-  const uiJs = listCheckedTree(ROOT, "desktop-tauri/ui", "desktop-tauri/ui").filter((f) =>
-    f.endsWith(".js"),
-  );
-  const scriptJs = listCheckedTree(ROOT, "scripts", "scripts").filter((f) =>
-    f.endsWith(".js"),
-  );
-
   for (const relPath of [...uiJs, ...scriptJs]) {
     const inputType = classicSet.has(relPath) ? "commonjs" : "module";
     syntaxCheckJs(relPath, readUtf8(relPath), inputType);
@@ -656,11 +674,14 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
     fs.writeFileSync(realFile, "fn main() {}\n");
     const childTree = path.join(tmpDir, "child-tree");
     fs.mkdirSync(childTree);
+    const invokingRepo = path.join(tmpDir, "invoking-repo");
+    fs.mkdirSync(invokingRepo);
     let createdSymlink = true;
     try {
       fs.symlinkSync(realFile, path.join(childTree, "linked.rs"));
       fs.symlinkSync(realDir, path.join(tmpDir, "linked-src"), "dir");
       fs.symlinkSync(path.join(tmpDir, "real-pkg"), path.join(tmpDir, "linked-pkg"), "dir");
+      fs.symlinkSync(realDir, path.join(invokingRepo, "scripts"), "dir");
     } catch (err) {
       if (process.platform === "win32" && err.code === "EPERM") {
         createdSymlink = false;
@@ -673,6 +694,17 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
       assert.throws(() => listFilesRecursive(path.join(tmpDir, "linked-src")), /unexpected symlink/);
       assert.throws(() => listCheckedTree(tmpDir, "linked-src"), /unexpected symlink/);
       assert.throws(() => listCheckedTree(tmpDir, "linked-pkg/src"), /unexpected symlink/);
+      const linkedRoot = resolveRepoRoot(
+        path.join(invokingRepo, "scripts", "lib.rs"),
+        realFile,
+        realDir,
+      );
+      assert.equal(linkedRoot, invokingRepo);
+      assert.throws(() => listCheckedTree(linkedRoot, "scripts", "scripts"), /unexpected symlink/);
+      assert.equal(
+        resolveRepoRoot(path.join(tmpDir, "missing.js"), realFile, realDir),
+        path.join(tmpDir, "real-pkg"),
+      );
     }
     assert.throws(() => listFilesRecursive(realFile), /expected directory/);
     assert.throws(() => listCheckedTree(tmpDir, "real-pkg/src/lib.rs"), /expected directory/);
@@ -682,16 +714,15 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
   }
 
   // M1: manifest discovery (incl. unlisted crates & glob workspaces), root lint, member inherit, desktop-slint/ui deny, generated-only
-  assert.deepEqual(
-    collectCrateManifestPaths([
-      "Cargo.toml",
-      "crates/mkv-core/Cargo.toml",
-      "extra/unlisted/Cargo.toml",
-      "README.md",
-    ]),
-    ["crates/mkv-core/Cargo.toml", "extra/unlisted/Cargo.toml"],
-  );
-  const validRoot = '[workspace]\nmembers = ["crates/*"]\n[workspace.lints.rust]\nunsafe_code = "forbid"\n';
+  const globFixtureFiles = {
+    "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n[workspace.lints.rust]\nunsafe_code = "forbid"\n',
+    "crates/mkv-core/Cargo.toml": "[lints]\nworkspace = true\n",
+    "extra/unlisted/Cargo.toml": '[package]\nname = "unlisted"\n',
+    "README.md": "# docs\n",
+  };
+  const discoveredManifests = collectCrateManifestPaths(Object.keys(globFixtureFiles));
+  assert.deepEqual(discoveredManifests, ["crates/mkv-core/Cargo.toml", "extra/unlisted/Cargo.toml"]);
+  const validRoot = globFixtureFiles["Cargo.toml"];
   assert.throws(() => checkUnsafeCodePolicy("[workspace]\n", {}));
   assert.throws(() =>
     checkUnsafeCodePolicy('[workspace.lints.rust]\nunsafe_code = "deny"\n', {}),
@@ -699,11 +730,13 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
   assert.throws(() =>
     checkUnsafeCodePolicy(validRoot, { "crates/mkv-core/Cargo.toml": '[package]\nname = "mkv-core"\n' }),
   );
-  assert.throws(() =>
-    checkUnsafeCodePolicy(validRoot, {
-      "crates/mkv-core/Cargo.toml": "[lints]\nworkspace = true\n",
-      "extra/unlisted/Cargo.toml": '[package]\nname = "unlisted"\n',
-    }),
+  assert.throws(
+    () =>
+      checkUnsafeCodePolicy(
+        validRoot,
+        Object.fromEntries(discoveredManifests.map((f) => [f, globFixtureFiles[f]])),
+      ),
+    /extra\/unlisted\/Cargo\.toml/,
   );
   assert.throws(() =>
     checkUnsafeCodePolicy(validRoot, {
@@ -871,6 +904,10 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
     [
       "async attribute",
       '<head><script async src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
+    ],
+    [
+      "nomodule attribute",
+      '<head><script nomodule src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
     ],
     [
       "module type",
