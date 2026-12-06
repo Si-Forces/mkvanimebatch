@@ -1298,6 +1298,22 @@ async fn test_a_manifest_is_accepted_under_its_canonical_dir_else_the_identity()
 }
 
 #[tokio::test(start_paused = true)]
+async fn test_a_canonical_dir_that_strips_to_nothing_falls_back_to_the_identity() {
+    let mut manifest = manifest_of(&["ep1"]);
+    manifest
+        .extra
+        .insert("canonical_dir".into(), r"\\?\".into());
+    let core = ready(
+        RecordingPublisher::default(),
+        FakeInspector::default().with("/anime", manifest),
+    );
+
+    assert_eq!(core.dispatch(scan(REMUX, "/anime", false)).await, Ok(true));
+    let state = core.state().await.unwrap();
+    assert_eq!(state.remux.directory.as_deref(), Some("/anime"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn test_a_rescan_reuses_the_held_inspection_unless_forced() {
     let (core, _publisher, inspector) = scanning_core();
     assert_eq!(core.dispatch(scan(REMUX, "/anime", false)).await, Ok(true));

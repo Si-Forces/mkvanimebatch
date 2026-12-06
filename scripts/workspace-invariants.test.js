@@ -196,7 +196,7 @@ function repoFiles() {
   return buf
     .toString("utf8")
     .split("\0")
-    .filter((f) => f && fs.existsSync(path.join(ROOT, f)));
+    .filter((f) => f && fs.lstatSync(path.join(ROOT, f), { throwIfNoEntry: false }));
 }
 
 // ── M1: unsafe_code lint policy & generated-only desktop-slint/ui ────────────
@@ -534,7 +534,7 @@ function checkMkvCoreMediaToolBoundary(coreSrcFiles) {
   for (const [relPath, content] of Object.entries(coreSrcFiles)) {
     const stripped = stripRustCommentsAndStrings(content);
     if (relPath === "media_tool.rs") {
-      const cfgTestIdx = stripped.search(/#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*mod\b/);
+      const cfgTestIdx = stripped.search(/#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\](?:\s*#\s*\[[^\]]*\])*\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\b/);
       const prodCode = cfgTestIdx === -1 ? stripped : stripped.slice(0, cfgTestIdx);
       assert.match(
         prodCode,
@@ -798,6 +798,12 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
   assert.throws(() =>
     checkMkvCoreMediaToolBoundary({
       "media_tool.rs": 'fn run() {}\n#[cfg(test)]\nmod tests { fn t() { cmd.kill_on_drop(true); } }',
+    }),
+  );
+  assert.throws(() =>
+    checkMkvCoreMediaToolBoundary({
+      "media_tool.rs":
+        'fn run() {}\n#[cfg(test)]\n#[allow(dead_code)]\npub(crate) mod tests { fn t() { cmd.kill_on_drop(true); } }',
     }),
   );
   // A cfg(test) item above the runner does not hide its production kill_on_drop.
