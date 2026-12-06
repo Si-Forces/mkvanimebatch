@@ -226,17 +226,7 @@ mod tests {
                 "base" => {}
                 "remux" | "extract" => {
                     let mode = state.get_mut(key).unwrap().as_object_mut().unwrap();
-                    for (field, value) in value.as_object().unwrap() {
-                        if field == "row_changes" {
-                            let rows = mode["rows"].as_array_mut().unwrap();
-                            for change in value.as_array().unwrap() {
-                                let index = change[0].as_u64().unwrap() as usize;
-                                rows[index] = change[1].clone();
-                            }
-                        } else {
-                            mode.insert(field.clone(), value.clone());
-                        }
-                    }
+                    merge_mode(mode, value);
                 }
                 _ => {
                     state.insert(key.clone(), value.clone());
@@ -244,6 +234,22 @@ mod tests {
             }
         }
         Value::Object(state)
+    }
+
+    /// Applies a mode's patch the way `merge` describes: each key replaces the mode's, and
+    /// `row_changes` writes each row at its index.
+    fn merge_mode(mode: &mut Map<String, Value>, patch: &Value) {
+        for (field, value) in patch.as_object().unwrap() {
+            if field == "row_changes" {
+                let rows = mode["rows"].as_array_mut().unwrap();
+                for change in value.as_array().unwrap() {
+                    let index = change[0].as_u64().unwrap() as usize;
+                    rows[index] = change[1].clone();
+                }
+            } else {
+                mode.insert(field.clone(), value.clone());
+            }
+        }
     }
 
     #[test]
