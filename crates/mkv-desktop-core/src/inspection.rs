@@ -36,7 +36,8 @@ pub trait Inspector: Send + Sync + 'static {
     /// else belongs in the future. An inspection cancelled once it started answers exactly
     /// `INSPECTION_SUPERSEDED` when a newer inspection cancelled or refused it, else exactly
     /// `INSPECTION_CANCELLED` (both in `mkv_desktop_core::control`): the Run Log names the cancel
-    /// from those two and logs any other error as a failed scan.
+    /// from those two and logs any other error as a failed scan. The actor queues a manifest under
+    /// its `canonical_dir`; when the path had no identity, a manifest without one is rejected.
     fn inspect(
         &self,
         id: u64,

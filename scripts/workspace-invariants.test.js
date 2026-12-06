@@ -62,7 +62,7 @@ function parseTomlSections(text) {
   for (const rawLine of text.split(/\r?\n/)) {
     const clean = stripTomlComment(rawLine).trim();
     if (!clean) continue;
-    const headerMatch = clean.match(/^\[([^\]]+)\]$/);
+    const headerMatch = clean.match(/^\[\[?([^\]]+)\]\]?$/);
     if (headerMatch) {
       current = { header: headerMatch[1].trim(), lines: [] };
       sections.push(current);
@@ -167,7 +167,7 @@ function stripRustCommentsAndStrings(src) {
     // Char literal (avoid lifetimes like `'a`)
     if (ch === "'" && i + 2 < n) {
       if (next === "\\" && i + 3 < n) {
-        let j = i + 2;
+        let j = i + 3;
         while (j < n && src[j] !== "'" && src[j] !== "\n") j++;
         if (src[j] === "'") {
           i = j + 1;
@@ -196,7 +196,7 @@ function repoFiles() {
   return buf
     .toString("utf8")
     .split("\0")
-    .filter(Boolean);
+    .filter((f) => f && fs.existsSync(path.join(ROOT, f)));
 }
 
 // ── M1: unsafe_code lint policy & generated-only desktop-slint/ui ────────────
@@ -534,7 +534,7 @@ function checkMkvCoreMediaToolBoundary(coreSrcFiles) {
   for (const [relPath, content] of Object.entries(coreSrcFiles)) {
     const stripped = stripRustCommentsAndStrings(content);
     if (relPath === "media_tool.rs") {
-      const cfgTestIdx = stripped.search(/#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/);
+      const cfgTestIdx = stripped.search(/#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*mod\b/);
       const prodCode = cfgTestIdx === -1 ? stripped : stripped.slice(0, cfgTestIdx);
       assert.match(
         prodCode,
@@ -672,6 +672,12 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
       "Cargo.toml": '[profile.release]\npanic = "unwind"\n[profile]\ndev.panic = "unwind"\n',
     }),
   );
+  // A [[array-of-tables]] header ends the profile table above it.
+  assert.doesNotThrow(() =>
+    checkPanicUnwindPolicy({
+      "Cargo.toml": '[profile.release]\nlto = true\n[[bench]]\nname = "b"\npanic = "abort"\n',
+    }),
+  );
 
   // M3: every Python & Node toolchain filename/pattern branch + Tauri build hooks
   for (const bad of [
@@ -756,9 +762,14 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
       'let s = "escaped \\" Command::new(\\"str\\")";',
       'let r = r#"Command::new("raw")"#;',
       "let c = '\"'; let b = '\\\\'; fn f<'a>(x: &'a str) -> &'a str { x }",
+      "let q = matches!(c, '\\''|'\"'); Command::new(\"after-escaped-quote\")",
     ].join("\n"),
   );
-  assert.ok(!stripped.includes("Command::new"), `comments/strings leaked: ${stripped}`);
+  assert.equal(
+    stripped.match(/Command::new/g)?.length,
+    1,
+    `comments/strings leaked, or code after '\\'' swallowed: ${stripped}`,
+  );
   assert.match(stripped, /fn f<'a>\(x: &'a str\)/);
 
   assert.throws(() =>
@@ -789,4 +800,8 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
       "media_tool.rs": 'fn run() {}\n#[cfg(test)]\nmod tests { fn t() { cmd.kill_on_drop(true); } }',
     }),
   );
+  // A cfg(test) item above the runner does not hide its production kill_on_drop.
+  checkMkvCoreMediaToolBoundary({
+    "media_tool.rs": "#[cfg(test)]\nuse x::y;\nfn run() { cmd.kill_on_drop(true); }",
+  });
 });

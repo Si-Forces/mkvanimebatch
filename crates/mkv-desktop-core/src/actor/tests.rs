@@ -1208,6 +1208,32 @@ async fn test_a_failed_identity_preserves_verbatim_prefix_and_never_reuses_strip
 }
 
 #[tokio::test(start_paused = true)]
+async fn test_a_rescan_of_a_vanished_directory_inspects_again_instead_of_reusing_the_queue() {
+    let mut manifest = manifest_of(&["ep1"]);
+    manifest
+        .extra
+        .insert("canonical_dir".into(), "/gone/anime".into());
+    let inspector = FakeInspector::default().with("/anime", manifest);
+    let core = ready(RecordingPublisher::default(), inspector.clone());
+
+    assert_eq!(core.dispatch(scan(REMUX, "/anime", false)).await, Ok(true));
+    // The held queue's directory no longer resolves: the unforced rescan inspects the typed path
+    // and fails rather than showing the stale rows as current.
+    assert_eq!(
+        core.dispatch(scan(REMUX, "/gone/anime", false)).await,
+        Ok(false)
+    );
+    assert_eq!(core.state().await.unwrap().remux.scan, ScanView::Failed);
+    assert_eq!(
+        inspector.inspected(),
+        [
+            ("/anime".to_string(), false),
+            ("/gone/anime".to_string(), false),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn test_a_raw_scan_whose_manifest_lacks_canonical_dir_fails_with_a_distinct_log_line() {
     let inspector = FakeInspector::default().with(r"\\?\raw-dir", manifest_of(&["ep1"]));
     let core = ready(RecordingPublisher::default(), inspector);

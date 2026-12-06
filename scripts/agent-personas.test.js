@@ -1,5 +1,5 @@
-// The code-reviewer persona exists once for Claude Code and once for Codex (AGENTS.md, "Agent
-// personas & skills"). Their bodies must not drift apart, and the limits each persona's text
+// The code-reviewer persona exists once for Claude Code and once for Codex
+// (.claude/agents/code-reviewer.md, .codex/agents/code-reviewer.toml). Their bodies must not drift apart, and the limits each persona's text
 // sets are its only guard, so they must stay.
 import test from "node:test";
 import assert from "node:assert/strict";

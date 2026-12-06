@@ -19,7 +19,7 @@ scripts/review-gate.sh status
 
 - Keys commits by `git patch-id` (survives unchanged rebases/amends) and ignores local replace refs and grafts.
 - The push check (`pre-push` / `jj gpush`) skips commits already on `origin/main` (squash merges change patch-ids).
-- Under jj, record `<base>..HEAD` after committing (`review-gate.sh` is plain git and cannot resolve `@-`).
+- Under jj, record `<base>..HEAD` after committing, with `<base>` = `git merge-base origin/main HEAD` (`review-gate.sh` is plain git and cannot resolve `@-`).
 
 ## Jujutsu (`jj`)
 

@@ -1267,8 +1267,8 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                         .extra
                         .get("canonical_dir")
                         .and_then(|dir| dir.as_str())
-                        .filter(|dir| !dir.is_empty())
                         .map(DirectoryIdentity::from_display_canonical)
+                        .filter(|dir| !dir.is_empty())
                         .or_else(|| waiter.target.into_resolved());
                     match directory {
                         Some(dir) => (state.queue.accept(Arc::clone(manifest), dir), false),

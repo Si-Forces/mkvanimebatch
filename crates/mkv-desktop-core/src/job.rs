@@ -474,9 +474,11 @@ async fn forward_logs(sink: &impl JobSink, mut log_rx: LogReceiver, flush_every:
 /// (`\\?\`, `\\?\UNC\`) stripped (ADR-0016).
 ///
 /// Queue and Run preflight compare Directory Identities byte for byte without normalizing.
-/// Every constructor passes through [`display_canonical_path`], so an unstripped verbatim
-/// prefix is unrepresentable across the Engine Bridge, and no implicit `From<String>` or
-/// `From<&str>` exists so raw user-typed paths cannot slip into identity slots unnoticed.
+/// Every constructor passes through [`display_canonical_path`], so an identity slot never holds
+/// an unstripped verbatim prefix, and no implicit `From<String>` or `From<&str>` exists so raw
+/// user-typed paths cannot slip into identity slots unnoticed. The type cannot check that a
+/// string is canonical: build one only from `canonicalize` output or a manifest's `canonical_dir`.
+/// (`ScanView::Scanning` shows the typed path, verbatim, while an unresolved scan runs.)
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct DirectoryIdentity(String);
