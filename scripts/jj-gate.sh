@@ -101,7 +101,7 @@ check() {
 
   for f in "${changed[@]}"; do
     case "$f" in
-      *.rs | Cargo.toml | */Cargo.toml | Cargo.lock | desktop-slint/ui/*) rust=1 ;; # .slint and fonts compile into the crate
+      *.rs | Cargo.toml | */Cargo.toml | Cargo.lock | clippy.toml | desktop-slint/ui/*) rust=1 ;; # .slint and fonts compile into the crate; clippy.toml sets lints
       desktop-tauri/ui/*.js | scripts/*.js) [ -f "$f" ] && js+=("$f") ;; # skip deletions
     esac
   done

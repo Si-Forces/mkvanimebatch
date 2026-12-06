@@ -1,0 +1,3 @@
+# Pairs with clippy::manual_let_else in [workspace.lints]: also flag a `match` on any enum
+# that binds on one arm and diverges on the other, not only on Option and Result.
+matches-for-let-else = "AllTypes"

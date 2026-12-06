@@ -143,6 +143,64 @@ test("pre-commit compares the working tree with staged Rust blobs as stored, not
   assert.match(r.out, /Rust\/Cargo files differ from the index/);
 });
 
+// clippy.toml sets which lints clippy enforces: a change to it alone must run clippy, and a
+// commit must not be linted against a clippy.toml other than the staged one.
+const cargoStub = name => {
+  const bin = path.join(tmp, `${name}-bin`);
+  const log = path.join(tmp, `${name}-cargo`);
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "cargo"), '#!/usr/bin/env bash\nprintf "cargo %s\\n" "$*" >> "$CARGO_LOG"\n');
+  fs.chmodSync(path.join(bin, "cargo"), 0o755);
+  const calls = () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n") : [];
+  return { env: { PATH: bin + path.delimiter + process.env.PATH, CARGO_LOG: log }, calls };
+};
+
+test("pre-commit runs clippy for a clippy.toml-only change", () => {
+  const { dir, git, commit } = gitRepo("clippy-config-only");
+  commit("clean\n");
+  git("config", "core.hooksPath", path.dirname(script));
+  fs.writeFileSync(path.join(dir, "clippy.toml"), "excessive-nesting-threshold = 6\n");
+  git("add", "clippy.toml");
+  const cargo = cargoStub("clippy-config-only");
+  const r = sh(dir, "git", ["commit", "-q", "-m", "config"], cargo.env);
+  assert.equal(r.status, 0, r.out);
+  assert.ok(cargo.calls().some(call => call.startsWith("cargo clippy")), r.out);
+});
+
+test("pre-commit refuses a staged Rust change while clippy.toml differs from the index", () => {
+  for (const kind of ["unstaged", "untracked", "hidden"]) {
+    const { dir, git, commit } = gitRepo(`clippy-config-${kind}`);
+    if (kind === "untracked") commit("clean\n");
+    else commit("excessive-nesting-threshold = 6\n", "clippy.toml");
+    git("config", "core.hooksPath", path.dirname(script));
+    if (kind === "hidden") git("update-index", "--skip-worktree", "clippy.toml");
+    fs.writeFileSync(path.join(dir, "clippy.toml"), "excessive-nesting-threshold = 7\n");
+    fs.writeFileSync(path.join(dir, "a.rs"), "fn a() {}\n");
+    git("add", "a.rs");
+    const cargo = cargoStub(`clippy-config-${kind}`);
+    const r = sh(dir, "git", ["commit", "-q", "-m", "rust"], cargo.env);
+    assert.equal(r.status, 1, `${kind}: ${r.out}`);
+    assert.match(r.out, /Rust\/Cargo files differ from the index/);
+    assert.deepEqual(cargo.calls(), [], kind);
+  }
+});
+
+test("jj gate runs clippy for a clippy.toml-only change", { skip: !hasJj && "jj is not installed" }, () => {
+  const { dir, git, commit } = gitRepo("jj-clippy-config");
+  copyScripts(dir, ["scripts/jj-gate.sh", "scripts/hooks/home-path.sh", "scripts/hooks/commit-msg"]);
+  const base = commit("clean\n");
+  git("update-ref", "refs/remotes/origin/main", base);
+  const config = path.join(tmp, "jj-clippy-config.toml");
+  fs.writeFileSync(config, '[user]\nname="t"\nemail="t@example.com"\n[revset-aliases]\n"trunk()"="main@origin"\n');
+  const initialized = sh(dir, "jj", ["git", "init", "--colocate"], { JJ_CONFIG: config });
+  assert.equal(initialized.status, 0, initialized.out);
+  fs.writeFileSync(path.join(dir, "clippy.toml"), "excessive-nesting-threshold = 6\n");
+  const cargo = cargoStub("jj-clippy-config");
+  const r = sh(dir, "bash", ["scripts/jj-gate.sh", "check"], { JJ_CONFIG: config, ...cargo.env });
+  assert.equal(r.status, 0, r.out);
+  assert.ok(cargo.calls().some(call => call.startsWith("cargo clippy")), r.out);
+});
+
 test("pre-commit checks a staged leak before a dirty Rust tree stops it", () => {
   const { dir, git } = gitRepo("dirty");
   git("config", "core.hooksPath", path.dirname(script));

@@ -36,6 +36,10 @@ i-slint-core = { version = "=1.19.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+unused_extern_crates = "warn"
+
+[workspace.lints.clippy]
+manual_let_else = "warn"
 
 [profile.dev]
 incremental = true
