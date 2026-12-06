@@ -8,21 +8,20 @@ import path from "node:path";
 import vm from "node:vm";
 import { execFileSync, spawnSync } from "node:child_process";
 
-function resolveRepoRoot(entryArg, metaFilename, metaDirname) {
-  if (entryArg) {
-    const resolvedEntry = path.resolve(entryArg);
-    try {
-      if (fs.realpathSync(resolvedEntry) === fs.realpathSync(metaFilename)) {
-        return path.resolve(path.dirname(resolvedEntry), "..");
-      }
-    } catch {
-      // Fall back to import.meta.dirname when process.argv[1] is not a file path.
-    }
+function resolveRepoRoot(entryArg, metaFilename) {
+  const fallback = path.resolve(path.dirname(metaFilename), "..");
+  if (!entryArg) return fallback;
+  const resolvedEntry = path.resolve(entryArg);
+  if (!fs.lstatSync(resolvedEntry, { throwIfNoEntry: false })) {
+    return fallback;
   }
-  return path.resolve(metaDirname, "..");
+  if (fs.realpathSync(resolvedEntry) === fs.realpathSync(metaFilename)) {
+    return path.resolve(path.dirname(resolvedEntry), "..");
+  }
+  return fallback;
 }
 
-const ROOT = resolveRepoRoot(process.argv[1], import.meta.filename, import.meta.dirname);
+const ROOT = resolveRepoRoot(process.argv[1], import.meta.filename);
 
 function readUtf8(relPath) {
   return fs.readFileSync(path.join(ROOT, relPath), "utf8");
@@ -116,9 +115,7 @@ function parseTomlSections(text) {
 }
 
 function collectCrateManifestPaths(files) {
-  return files
-    .filter((f) => f !== "Cargo.toml" && f.endsWith("/Cargo.toml"))
-    .sort();
+  return files.filter((f) => f.endsWith("/Cargo.toml")).sort();
 }
 
 // Strips Rust line comments, nested block comments, raw strings, normal strings, and char literals.
@@ -481,18 +478,27 @@ function stripHtmlComments(html) {
   return html.replace(/<!--[\s\S]*?-->/g, "");
 }
 
-function extractClassicUiScripts(indexHtml) {
-  const classic = [];
-  for (const m of stripHtmlComments(indexHtml).matchAll(/<script\b([^>]*)>/gi)) {
+function parseUiScriptTags(html) {
+  const scripts = [];
+  for (const m of html.matchAll(/<script\b([^>]*)>/gi)) {
     const attrs = parseHtmlAttrs(m[1]);
     const src = attrs.get("src");
     if (!src) continue;
-    const type = (attrs.get("type") ?? "").trim().toLowerCase();
-    if (type !== "module") {
-      classic.push(path.posix.normalize(`desktop-tauri/ui/${src}`));
-    }
+    scripts.push({
+      attrs,
+      index: m.index,
+      repoPath: path.posix.normalize(`desktop-tauri/ui/${src}`),
+      type: (attrs.get("type") ?? "").trim().toLowerCase(),
+    });
   }
-  return classic.sort();
+  return scripts;
+}
+
+function extractClassicUiScripts(indexHtml) {
+  return parseUiScriptTags(stripHtmlComments(indexHtml))
+    .filter((s) => s.type !== "module")
+    .map((s) => s.repoPath)
+    .sort();
 }
 
 function checkThemeInitPrePaint(indexHtml) {
@@ -501,32 +507,22 @@ function checkThemeInitPrePaint(indexHtml) {
   assert.ok(headMatch, "desktop-tauri/ui/index.html must contain a <head> section");
   const head = headMatch[1];
 
-  let themeInitPos = -1;
-  for (const m of head.matchAll(/<script\b([^>]*)>/gi)) {
-    const attrs = parseHtmlAttrs(m[1]);
-    const src = attrs.get("src");
-    if (!src) continue;
-    if (path.posix.normalize(`desktop-tauri/ui/${src}`) !== "desktop-tauri/ui/theme-init.js") {
-      continue;
-    }
-    const type = (attrs.get("type") ?? "").trim().toLowerCase();
-    assert.ok(
-      type === "" || type === "text/javascript" || type === "application/javascript",
-      `theme-init.js must load as a classic script before paint, found type="${type}"`,
-    );
-    assert.ok(!attrs.has("defer"), "theme-init.js must not use defer (must run before paint)");
-    assert.ok(!attrs.has("async"), "theme-init.js must not use async (must run before paint)");
-    assert.ok(
-      !attrs.has("nomodule"),
-      "theme-init.js must not use nomodule (skipped by modern webviews)",
-    );
-    themeInitPos = m.index;
-    break;
-  }
-  assert.notEqual(
-    themeInitPos,
-    -1,
+  const themeScript = parseUiScriptTags(head).find(
+    (s) => s.repoPath === "desktop-tauri/ui/theme-init.js",
+  );
+  assert.ok(
+    themeScript,
     "desktop-tauri/ui/index.html <head> must load theme-init.js synchronously before paint",
+  );
+  assert.ok(
+    themeScript.type === "" || themeScript.type === "text/javascript",
+    `theme-init.js must load as a classic script before paint, found type="${themeScript.type}"`,
+  );
+  assert.ok(!themeScript.attrs.has("defer"), "theme-init.js must not use defer (must run before paint)");
+  assert.ok(!themeScript.attrs.has("async"), "theme-init.js must not use async (must run before paint)");
+  assert.ok(
+    !themeScript.attrs.has("nomodule"),
+    "theme-init.js must not use nomodule (skipped by modern webviews)",
   );
 
   let firstStylesheetPos = -1;
@@ -544,7 +540,7 @@ function checkThemeInitPrePaint(indexHtml) {
     "desktop-tauri/ui/index.html <head> must include a stylesheet <link>",
   );
   assert.ok(
-    themeInitPos < firstStylesheetPos,
+    themeScript.index < firstStylesheetPos,
     "theme-init.js must appear in <head> before the stylesheet so the saved theme applies before first paint",
   );
 }
@@ -674,14 +670,19 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
     fs.writeFileSync(realFile, "fn main() {}\n");
     const childTree = path.join(tmpDir, "child-tree");
     fs.mkdirSync(childTree);
+    const otherFile = path.join(tmpDir, "other-repo", "scripts", "other.test.js");
+    fs.mkdirSync(path.dirname(otherFile), { recursive: true });
+    fs.writeFileSync(otherFile, "// other\n");
     const invokingRepo = path.join(tmpDir, "invoking-repo");
     fs.mkdirSync(invokingRepo);
+    const danglingEntry = path.join(tmpDir, "dangling.test.js");
     let createdSymlink = true;
     try {
       fs.symlinkSync(realFile, path.join(childTree, "linked.rs"));
       fs.symlinkSync(realDir, path.join(tmpDir, "linked-src"), "dir");
       fs.symlinkSync(path.join(tmpDir, "real-pkg"), path.join(tmpDir, "linked-pkg"), "dir");
       fs.symlinkSync(realDir, path.join(invokingRepo, "scripts"), "dir");
+      fs.symlinkSync(path.join(tmpDir, "no-such-target.js"), danglingEntry);
     } catch (err) {
       if (process.platform === "win32" && err.code === "EPERM") {
         createdSymlink = false;
@@ -694,18 +695,17 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
       assert.throws(() => listFilesRecursive(path.join(tmpDir, "linked-src")), /unexpected symlink/);
       assert.throws(() => listCheckedTree(tmpDir, "linked-src"), /unexpected symlink/);
       assert.throws(() => listCheckedTree(tmpDir, "linked-pkg/src"), /unexpected symlink/);
-      const linkedRoot = resolveRepoRoot(
-        path.join(invokingRepo, "scripts", "lib.rs"),
-        realFile,
-        realDir,
-      );
+      const linkedRoot = resolveRepoRoot(path.join(invokingRepo, "scripts", "lib.rs"), realFile);
       assert.equal(linkedRoot, invokingRepo);
       assert.throws(() => listCheckedTree(linkedRoot, "scripts", "scripts"), /unexpected symlink/);
-      assert.equal(
-        resolveRepoRoot(path.join(tmpDir, "missing.js"), realFile, realDir),
-        path.join(tmpDir, "real-pkg"),
-      );
+      assert.throws(() => resolveRepoRoot(danglingEntry, realFile), /ENOENT/);
     }
+    assert.equal(resolveRepoRoot(undefined, realFile), path.join(tmpDir, "real-pkg"));
+    assert.equal(
+      resolveRepoRoot(path.join(tmpDir, "missing.js"), realFile),
+      path.join(tmpDir, "real-pkg"),
+    );
+    assert.equal(resolveRepoRoot(otherFile, realFile), path.join(tmpDir, "real-pkg"));
     assert.throws(() => listFilesRecursive(realFile), /expected directory/);
     assert.throws(() => listCheckedTree(tmpDir, "real-pkg/src/lib.rs"), /expected directory/);
     assert.deepEqual(listCheckedTree(tmpDir, "real-pkg/src"), ["lib.rs"]);
@@ -881,52 +881,62 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
   );
   assert.doesNotThrow(() =>
     checkThemeInitPrePaint(
-      '<head><script type="text/javascript" src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
+      '<head><link rel="icon" href="icon.png" /><script type="text/javascript" src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
     ),
   );
-  for (const [label, badHtml] of [
+  for (const [label, badHtml, expectedErr] of [
     [
       "missing head",
       '<body><script src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></body>',
+      /must contain a <head>/,
     ],
     [
       "missing stylesheet",
       '<head><script src="./theme-init.js"></script></head>',
+      /must include a stylesheet <link>/,
     ],
     [
       "commented out",
       '<head><!-- <script src="./theme-init.js"></script> --><link rel="stylesheet" href="style.css" /></head>',
+      /must load theme-init\.js synchronously/,
     ],
     [
       "defer attribute",
       '<head><script defer src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
+      /must not use defer/,
     ],
     [
       "async attribute",
       '<head><script async src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
+      /must not use async/,
     ],
     [
       "nomodule attribute",
       '<head><script nomodule src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
+      /must not use nomodule/,
     ],
     [
       "module type",
       '<head><script type="module" src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
+      /must load as a classic script/,
     ],
     [
       "non-js type",
       '<head><script type="application/json" src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
+      /must load as a classic script/,
     ],
     [
       "after stylesheet",
-      '<head><link rel="stylesheet" href="style.css" /><script src="./theme-init.js"></script></head>',
+      '<head><link rel="stylesheet" href="style.css" /><script src="./theme-init.js"></script><link rel="stylesheet" href="extra.css" /></head>',
+      /before the stylesheet/,
     ],
     [
       "outside head",
       '<head><link rel="stylesheet" href="style.css" /></head><body><script src="./theme-init.js"></script></body>',
+      /must load theme-init\.js synchronously/,
     ],
   ]) {
-    assert.throws(() => checkThemeInitPrePaint(badHtml), label);
+    assert.throws(() => checkThemeInitPrePaint(badHtml), expectedErr, label);
   }
   assert.deepEqual(
     extractHookClassicPaths(
