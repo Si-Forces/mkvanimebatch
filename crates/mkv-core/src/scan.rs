@@ -579,21 +579,18 @@ pub fn scan_mkv_files(
     let is_ignored = |p: &Path| -> bool { resolved_ignores.iter().any(|ig| p.starts_with(ig)) };
 
     while let Some((current_dir, current_canonical)) = stack.pop() {
-        let entries = match std::fs::read_dir(&current_dir) {
-            Ok(e) => e,
-            Err(_) => continue,
+        let Ok(entries) = std::fs::read_dir(&current_dir) else {
+            continue;
         };
 
         for entry in entries.flatten() {
             let path = entry.path();
-            let file_type = match entry.file_type() {
-                Ok(ft) => ft,
-                Err(_) => continue,
+            let Ok(file_type) = entry.file_type() else {
+                continue;
             };
 
-            let name = match path.file_name().and_then(|s| s.to_str()) {
-                Some(n) => n,
-                None => continue,
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
             };
 
             // A symlink names its target through a second spelling, so its canonical path is
