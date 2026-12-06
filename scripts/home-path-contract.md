@@ -32,7 +32,7 @@ Detailed contract for `scripts/hooks/home-path.sh`, `scripts/home-path-input.js`
 
 ## Dirty-tree & sparse-checkout checks
 
-- `pre-commit` (when running cargo), `pre-push` (before its test gate), and `scripts/mutants-diff.sh` refuse when an `assume-unchanged` or `skip-worktree` file is missing or differs from the index (`pre-commit` checks Rust, Cargo, and `desktop-slint/ui`; `pre-push` and `mutants-diff.sh` check every flagged file). Flagged files matching the index pass.
+- `pre-commit` (when running cargo), `pre-push` (before its test gate), and `scripts/mutants-diff.sh` refuse when an `assume-unchanged` or `skip-worktree` file is missing or differs from the index (`pre-commit` checks Rust, Cargo, `clippy.toml`, and `desktop-slint/ui`; `pre-push` and `mutants-diff.sh` check every flagged file). Flagged files matching the index pass.
 - Unstaged, untracked, and hidden-change diagnostics report file counts rather than echoing raw filenames; `explain_hidden_changes` prints a `git ls-files -v` command (counting NUL-delimited entries and failing closed on `git hash-object` errors). `mutants-diff.sh` reads base, dirty-tree, and diff objects past local replace refs.
 - Bypasses: `git commit --no-verify` (pre-commit) or `SKIP_SLOW_GATES=1` (pre-push).
 - In a sparse checkout, out-of-cone files count as missing, so `pre-push` refuses at its test gate and `pre-commit` refuses when running cargo with out-of-cone cargo inputs. These refusals hold only while `scripts/` is in the cone: outside it the hooks themselves are missing and git runs no gate at all.
