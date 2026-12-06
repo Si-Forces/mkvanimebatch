@@ -8,10 +8,45 @@ import path from "node:path";
 import vm from "node:vm";
 import { execFileSync, spawnSync } from "node:child_process";
 
-const ROOT = path.resolve(import.meta.dirname, "..");
+function resolveRepoRoot(entryArg, metaFilename) {
+  const fallback = path.resolve(path.dirname(metaFilename), "..");
+  if (!entryArg) return fallback;
+  const resolvedEntry = path.resolve(entryArg);
+  if (!fs.lstatSync(resolvedEntry, { throwIfNoEntry: false })) {
+    return fallback;
+  }
+  if (fs.realpathSync(resolvedEntry) === fs.realpathSync(metaFilename)) {
+    return path.resolve(path.dirname(resolvedEntry), "..");
+  }
+  return fallback;
+}
+
+const ROOT = resolveRepoRoot(process.argv[1], import.meta.filename);
 
 function readUtf8(relPath) {
   return fs.readFileSync(path.join(ROOT, relPath), "utf8");
+}
+
+function assertCheckedDir(absDir, label) {
+  const stat = fs.lstatSync(absDir);
+  if (stat.isSymbolicLink()) {
+    assert.fail(`unexpected symlink in checked source tree: ${label}`);
+  }
+  if (!stat.isDirectory()) {
+    assert.fail(`expected directory in checked source tree: ${label}`);
+  }
+}
+
+function assertNoSymlinkDir(baseDir, relDir) {
+  const segments = relDir.split("/").filter(Boolean);
+  let cur = baseDir;
+  let shown = "";
+  for (const seg of segments) {
+    cur = path.join(cur, seg);
+    shown = shown ? `${shown}/${seg}` : seg;
+    assertCheckedDir(cur, shown);
+  }
+  return cur;
 }
 
 function listFilesRecursive(absDir, relPrefix = "") {
@@ -30,6 +65,11 @@ function listFilesRecursive(absDir, relPrefix = "") {
     }
   }
   return results.sort();
+}
+
+function listCheckedTree(baseDir, relDir, relPrefix = "") {
+  const absDir = assertNoSymlinkDir(baseDir, relDir);
+  return listFilesRecursive(absDir, relPrefix);
 }
 
 function stripTomlComment(line) {
@@ -73,16 +113,8 @@ function parseTomlSections(text) {
   return sections;
 }
 
-function parseWorkspaceMembers(rootCargoToml) {
-  const sections = parseTomlSections(rootCargoToml);
-  const ws = sections.find((s) => s.header === "workspace");
-  assert.ok(ws, "root Cargo.toml must have a [workspace] section");
-  const joined = ws.lines.join("\n");
-  const m = joined.match(/\bmembers\s*=\s*\[([\s\S]*?)\]/);
-  assert.ok(m, "root Cargo.toml [workspace] must list members");
-  const members = [...m[1].matchAll(/"([^"]+)"/g)].map((hit) => hit[1]);
-  assert.ok(members.length > 0, "workspace members list must not be empty");
-  return members;
+function collectCrateManifestPaths(files) {
+  return files.filter((f) => f.endsWith("/Cargo.toml")).sort();
 }
 
 // Strips Rust line comments, nested block comments, raw strings, normal strings, and char literals.
@@ -208,6 +240,7 @@ function checkUnsafeCodePolicy(rootCargoToml, memberManifests) {
     wsRustLints && wsRustLints.lines.some((l) => /^unsafe_code\s*=\s*"forbid"$/.test(l)),
     'root Cargo.toml must set [workspace.lints.rust] unsafe_code = "forbid"',
   );
+  assert.ok(Object.keys(memberManifests).length > 0, "expected crate Cargo.toml manifests in repository");
 
   for (const [manifestPath, content] of Object.entries(memberManifests)) {
     const sections = parseTomlSections(content);
@@ -257,29 +290,19 @@ function checkSlintUiGeneratedOnly(rsFiles, libRsContent, buildRsContent) {
 }
 
 test("M1: workspace enforces unsafe_code = forbid (deny + generated-only in desktop-slint/ui)", () => {
-  const rootCargo = readUtf8("Cargo.toml");
-  const members = parseWorkspaceMembers(rootCargo);
-  const memberManifests = {};
-  for (const member of members) {
-    const manifestPath = `${member}/Cargo.toml`;
-    memberManifests[manifestPath] = readUtf8(manifestPath);
-  }
-  // Ensure no unlisted Cargo.toml escapes workspace lint checks.
-  const allCargoTomls = repoFiles().filter((f) => f === "Cargo.toml" || f.endsWith("/Cargo.toml"));
-  for (const f of allCargoTomls) {
-    if (f !== "Cargo.toml" && !(f in memberManifests)) {
-      memberManifests[f] = readUtf8(f);
-    }
-  }
-  checkUnsafeCodePolicy(rootCargo, memberManifests);
-
-  const slintUiDir = path.join(ROOT, "desktop-slint/ui");
-  const rsFiles = listFilesRecursive(slintUiDir).filter((f) => f.endsWith(".rs"));
+  const rsFiles = listCheckedTree(ROOT, "desktop-slint/ui").filter((f) => f.endsWith(".rs"));
   checkSlintUiGeneratedOnly(
     rsFiles,
     readUtf8("desktop-slint/ui/src/lib.rs"),
     readUtf8("desktop-slint/ui/build.rs"),
   );
+
+  const rootCargo = readUtf8("Cargo.toml");
+  const manifestPaths = collectCrateManifestPaths(repoFiles());
+  const memberManifests = Object.fromEntries(
+    manifestPaths.map((manifestPath) => [manifestPath, readUtf8(manifestPath)]),
+  );
+  checkUnsafeCodePolicy(rootCargo, memberManifests);
 });
 
 // ── M2: panic = "unwind" across all Cargo profiles ───────────────────────────
@@ -394,6 +417,15 @@ function collectTauriConfigPaths(files) {
   return files.filter((f) => TAURI_CONFIG_RE.test(f));
 }
 
+const TAURI_BUILD_HOOK_KEYS = [
+  "beforeBuildCommand",
+  "before-build-command",
+  "beforeDevCommand",
+  "before-dev-command",
+  "beforeBundleCommand",
+  "before-bundle-command",
+];
+
 function checkTauriBuildConfigs(tauriConfs) {
   assert.ok(
     Object.hasOwn(tauriConfs, "desktop-tauri/src-tauri/tauri.conf.json"),
@@ -407,7 +439,7 @@ function checkTauriBuildConfigs(tauriConfs) {
     }
     const conf = JSON.parse(tauriConfText);
     const build = conf.build ?? {};
-    for (const hookKey of ["beforeBuildCommand", "beforeDevCommand", "beforeBundleCommand"]) {
+    for (const hookKey of TAURI_BUILD_HOOK_KEYS) {
       const raw = build[hookKey];
       const cmd = typeof raw === "string" ? raw : typeof raw?.script === "string" ? raw.script : "";
       if (cmd && FORBIDDEN_BUILD_HOOK_RE.test(cmd)) {
@@ -441,18 +473,78 @@ function parseHtmlAttrs(attrText) {
   return attrs;
 }
 
-function extractClassicUiScripts(indexHtml) {
-  const classic = [];
-  for (const m of indexHtml.matchAll(/<script\b([^>]*)>/gi)) {
+function stripHtmlComments(html) {
+  return html.replace(/<!--[\s\S]*?-->/g, "");
+}
+
+// A tag's attribute text up to its closing '>', skipping any '>' inside quoted values.
+const TAG_ATTRS = String.raw`((?:[^>"']|"[^"]*"|'[^']*')*)`;
+
+function parseUiScriptTags(html) {
+  const scripts = [];
+  for (const m of html.matchAll(new RegExp(String.raw`<script\b${TAG_ATTRS}>`, "gi"))) {
     const attrs = parseHtmlAttrs(m[1]);
     const src = attrs.get("src");
     if (!src) continue;
-    const type = (attrs.get("type") ?? "").trim().toLowerCase();
-    if (type !== "module") {
-      classic.push(path.posix.normalize(`desktop-tauri/ui/${src}`));
+    scripts.push({
+      attrs,
+      index: m.index,
+      repoPath: path.posix.normalize(`desktop-tauri/ui/${src}`),
+      type: (attrs.get("type") ?? "").trim().toLowerCase(),
+    });
+  }
+  return scripts;
+}
+
+function extractClassicUiScripts(indexHtml) {
+  return parseUiScriptTags(stripHtmlComments(indexHtml))
+    .filter((s) => s.type !== "module")
+    .map((s) => s.repoPath)
+    .sort();
+}
+
+function checkThemeInitPrePaint(indexHtml) {
+  const activeHtml = stripHtmlComments(indexHtml);
+  const headMatch = activeHtml.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i);
+  assert.ok(headMatch, "desktop-tauri/ui/index.html must contain a <head> section");
+  const head = headMatch[1];
+
+  const themeScript = parseUiScriptTags(head).find(
+    (s) => s.repoPath === "desktop-tauri/ui/theme-init.js",
+  );
+  assert.ok(
+    themeScript,
+    "desktop-tauri/ui/index.html <head> must load theme-init.js synchronously before paint",
+  );
+  assert.ok(
+    themeScript.type === "" || themeScript.type === "text/javascript",
+    `theme-init.js must load as a classic script before paint, found type="${themeScript.type}"`,
+  );
+  assert.ok(!themeScript.attrs.has("defer"), "theme-init.js must not use defer (must run before paint)");
+  assert.ok(!themeScript.attrs.has("async"), "theme-init.js must not use async (must run before paint)");
+  assert.ok(
+    !themeScript.attrs.has("nomodule"),
+    "theme-init.js must not use nomodule (skipped by modern webviews)",
+  );
+
+  let firstStylesheetPos = -1;
+  for (const m of head.matchAll(new RegExp(String.raw`<link\b${TAG_ATTRS}>`, "gi"))) {
+    const attrs = parseHtmlAttrs(m[1]);
+    const rels = (attrs.get("rel") ?? "").toLowerCase().split(/\s+/);
+    if (rels.includes("stylesheet")) {
+      firstStylesheetPos = m.index;
+      break;
     }
   }
-  return classic.sort();
+  assert.notEqual(
+    firstStylesheetPos,
+    -1,
+    "desktop-tauri/ui/index.html <head> must include a stylesheet <link>",
+  );
+  assert.ok(
+    themeScript.index < firstStylesheetPos,
+    "theme-init.js must appear in <head> before the stylesheet so the saved theme applies before first paint",
+  );
 }
 
 function extractHookClassicPaths(scriptText, scriptName) {
@@ -501,6 +593,13 @@ function checkHookClassicSync(classicScripts, hookTexts) {
 }
 
 test("M4: all UI and script JS files pass node --check in their actual script mode and hooks match index.html", () => {
+  const uiJs = listCheckedTree(ROOT, "desktop-tauri/ui", "desktop-tauri/ui").filter((f) =>
+    f.endsWith(".js"),
+  );
+  const scriptJs = listCheckedTree(ROOT, "scripts", "scripts").filter((f) =>
+    f.endsWith(".js"),
+  );
+
   const classicScripts = extractClassicUiScripts(readUtf8("desktop-tauri/ui/index.html"));
   assert.ok(classicScripts.length > 0, "expected classic <script> tags in desktop-tauri/ui/index.html");
 
@@ -510,17 +609,14 @@ test("M4: all UI and script JS files pass node --check in their actual script mo
   });
 
   const classicSet = new Set(classicScripts);
-  const uiJs = listFilesRecursive(path.join(ROOT, "desktop-tauri/ui"), "desktop-tauri/ui").filter((f) =>
-    f.endsWith(".js"),
-  );
-  const scriptJs = listFilesRecursive(path.join(ROOT, "scripts"), "scripts").filter((f) =>
-    f.endsWith(".js"),
-  );
-
   for (const relPath of [...uiJs, ...scriptJs]) {
     const inputType = classicSet.has(relPath) ? "commonjs" : "module";
     syntaxCheckJs(relPath, readUtf8(relPath), inputType);
   }
+});
+
+test("M4: theme-init.js loads synchronously in <head> before the stylesheet so the saved theme applies before first paint", () => {
+  checkThemeInitPrePaint(readUtf8("desktop-tauri/ui/index.html"));
 });
 
 // ── M6: mkv-core routes all external tools through MediaToolRunner + kill_on_drop ─
@@ -559,8 +655,7 @@ function checkMkvCoreMediaToolBoundary(coreSrcFiles) {
 }
 
 test("M6: crates/mkv-core/src spawns external tools only via MediaToolRunner with kill_on_drop(true)", () => {
-  const srcDir = path.join(ROOT, "crates/mkv-core/src");
-  const rsFiles = listFilesRecursive(srcDir).filter((f) => f.endsWith(".rs"));
+  const rsFiles = listCheckedTree(ROOT, "crates/mkv-core/src").filter((f) => f.endsWith(".rs"));
   const contents = Object.fromEntries(
     rsFiles.map((f) => [f, readUtf8(`crates/mkv-core/src/${f}`)]),
   );
@@ -569,15 +664,29 @@ test("M6: crates/mkv-core/src spawns external tools only via MediaToolRunner wit
 
 // ── Self-checks: verify every guard above bites on deliberate violations ─────
 
-test("self-check: every workspace invariant guard rejects a deliberate violation", () => {
-  // Fail-closed directory walker: reject symlinks inside checked source trees
+test("self-check: tree walker and repo-root resolution fail closed on symlinks", () => {
+  // Fail-closed directory walker: reject child, root, and ancestor symlinks in checked source trees
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mkv-invariants-"));
   try {
-    const realFile = path.join(tmpDir, "real.rs");
+    const realDir = path.join(tmpDir, "real-pkg", "src");
+    fs.mkdirSync(realDir, { recursive: true });
+    const realFile = path.join(realDir, "lib.rs");
     fs.writeFileSync(realFile, "fn main() {}\n");
+    const childTree = path.join(tmpDir, "child-tree");
+    fs.mkdirSync(childTree);
+    const otherFile = path.join(tmpDir, "other-repo", "scripts", "other.test.js");
+    fs.mkdirSync(path.dirname(otherFile), { recursive: true });
+    fs.writeFileSync(otherFile, "// other\n");
+    const invokingRepo = path.join(tmpDir, "invoking-repo");
+    fs.mkdirSync(invokingRepo);
+    const danglingEntry = path.join(tmpDir, "dangling.test.js");
     let createdSymlink = true;
     try {
-      fs.symlinkSync(realFile, path.join(tmpDir, "linked.rs"));
+      fs.symlinkSync(realFile, path.join(childTree, "linked.rs"));
+      fs.symlinkSync(realDir, path.join(tmpDir, "linked-src"), "dir");
+      fs.symlinkSync(path.join(tmpDir, "real-pkg"), path.join(tmpDir, "linked-pkg"), "dir");
+      fs.symlinkSync(realDir, path.join(invokingRepo, "scripts"), "dir");
+      fs.symlinkSync(path.join(tmpDir, "no-such-target.js"), danglingEntry);
     } catch (err) {
       if (process.platform === "win32" && err.code === "EPERM") {
         createdSymlink = false;
@@ -586,20 +695,54 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
       }
     }
     if (createdSymlink) {
-      assert.throws(() => listFilesRecursive(tmpDir), /unexpected symlink/);
+      assert.throws(() => listCheckedTree(tmpDir, "child-tree"), /unexpected symlink/);
+      assert.throws(() => listCheckedTree(tmpDir, "linked-src"), /unexpected symlink/);
+      assert.throws(() => listCheckedTree(tmpDir, "linked-pkg/src"), /unexpected symlink/);
+      const linkedRoot = resolveRepoRoot(path.join(invokingRepo, "scripts", "lib.rs"), realFile);
+      assert.equal(linkedRoot, invokingRepo);
+      assert.throws(() => listCheckedTree(linkedRoot, "scripts", "scripts"), /unexpected symlink/);
+      assert.throws(() => resolveRepoRoot(danglingEntry, realFile), /ENOENT/);
     }
+    assert.equal(resolveRepoRoot(undefined, realFile), path.join(tmpDir, "real-pkg"));
+    assert.equal(
+      resolveRepoRoot(path.join(tmpDir, "missing.js"), realFile),
+      path.join(tmpDir, "real-pkg"),
+    );
+    assert.equal(resolveRepoRoot(otherFile, realFile), path.join(tmpDir, "real-pkg"));
+    assert.throws(() => listCheckedTree(tmpDir, "real-pkg/src/lib.rs"), /expected directory/);
+    assert.deepEqual(listCheckedTree(tmpDir, "real-pkg/src"), ["lib.rs"]);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
 
-  // M1: root workspace lint, member [lints] workspace = true, desktop-slint/ui deny, generated-only
-  const validRoot = '[workspace.lints.rust]\nunsafe_code = "forbid"\n';
-  assert.throws(() => checkUnsafeCodePolicy("[workspace]\n", {}));
-  assert.throws(() =>
-    checkUnsafeCodePolicy('[workspace.lints.rust]\nunsafe_code = "deny"\n', {}),
+test("self-check: M1 guard rejects unsafe_code and desktop-slint/ui violations", () => {
+  // M1: manifest discovery (incl. unlisted crates & glob workspaces), root lint, member inherit, desktop-slint/ui deny, generated-only
+  const globFixtureFiles = {
+    "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n[workspace.lints.rust]\nunsafe_code = "forbid"\n',
+    "crates/mkv-core/Cargo.toml": "[lints]\nworkspace = true\n",
+    "extra/unlisted/Cargo.toml": '[package]\nname = "unlisted"\n',
+    "README.md": "# docs\n",
+  };
+  const discoveredManifests = collectCrateManifestPaths(Object.keys(globFixtureFiles));
+  assert.deepEqual(discoveredManifests, ["crates/mkv-core/Cargo.toml", "extra/unlisted/Cargo.toml"]);
+  const validRoot = globFixtureFiles["Cargo.toml"];
+  assert.throws(() => checkUnsafeCodePolicy("[workspace]\n", {}), /root Cargo\.toml must set/);
+  assert.throws(
+    () => checkUnsafeCodePolicy('[workspace.lints.rust]\nunsafe_code = "deny"\n', {}),
+    /root Cargo\.toml must set/,
   );
+  assert.throws(() => checkUnsafeCodePolicy(validRoot, {}), /expected crate Cargo\.toml manifests/);
   assert.throws(() =>
     checkUnsafeCodePolicy(validRoot, { "crates/mkv-core/Cargo.toml": '[package]\nname = "mkv-core"\n' }),
+  );
+  assert.throws(
+    () =>
+      checkUnsafeCodePolicy(
+        validRoot,
+        Object.fromEntries(discoveredManifests.map((f) => [f, globFixtureFiles[f]])),
+      ),
+    /extra\/unlisted\/Cargo\.toml/,
   );
   assert.throws(() =>
     checkUnsafeCodePolicy(validRoot, {
@@ -634,7 +777,9 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
       ),
     /build\.rs must not contain unsafe/,
   );
+});
 
+test('self-check: M2 guard rejects panic = "abort" in any profile', () => {
   // M2: panic = "abort" across table, quoted keys, nested [profile], dotted key, inline table, and .cargo/config(.toml)
   assert.deepEqual(
     collectCargoConfigPaths([
@@ -678,7 +823,9 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
       "Cargo.toml": '[profile.release]\nlto = true\n[[bench]]\nname = "b"\npanic = "abort"\n',
     }),
   );
+});
 
+test("self-check: M3 guard rejects Python/Node toolchain files and Tauri build hooks", () => {
   // M3: every Python & Node toolchain filename/pattern branch + Tauri build hooks
   for (const bad of [
     "scripts/helper.py",
@@ -698,8 +845,11 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
   );
   for (const [confPath, badConf] of [
     ["desktop-tauri/src-tauri/tauri.conf.json", { build: { beforeBuildCommand: "npx esbuild ui/app.js" } }],
+    ["desktop-tauri/src-tauri/tauri.conf.json", { build: { "before-build-command": "npm run build" } }],
     ["desktop-tauri/src-tauri/tauri.conf.json", { build: { beforeDevCommand: { script: "npm run dev" } } }],
+    ["desktop-tauri/src-tauri/tauri.conf.json", { build: { "before-dev-command": { script: "npm run dev" } } }],
     ["desktop-tauri/src-tauri/tauri.conf.json", { build: { beforeBundleCommand: "yarn bundle" } }],
+    ["desktop-tauri/src-tauri/tauri.conf.json", { build: { "before-bundle-command": "yarn bundle" } }],
     ["desktop-tauri/src-tauri/tauri.conf.json", { build: { beforeBuildCommand: "node scripts/prepare-ui.js" } }],
     ["desktop-tauri/src-tauri/tauri.linux.conf.json", { build: { beforeBuildCommand: "py -3 build.py" } }],
   ]) {
@@ -728,17 +878,104 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
       /unchecked Tauri config format/,
     );
   }
+});
 
-  // M4: syntax error (incl. browser-invalid top-level return), spaced HTML attrs, exact hook paths
+test("self-check: M4 guard rejects syntax errors, theme-init.js placement, and hook drift", () => {
+  // M4: syntax error (incl. browser-invalid top-level return), spaced HTML attrs, HTML comments, pre-paint theme-init, exact hook paths
   assert.throws(() => syntaxCheckJs("bad.js", "export const x = 1;\n", "commonjs"));
   assert.throws(() => syntaxCheckJs("bad.js", "return;\n", "commonjs"));
   assert.throws(() => syntaxCheckJs("bad.js", "const = ;\n", "module"));
   assert.deepEqual(
     extractClassicUiScripts(
-      '<script>inline()</script><script src = "./a.js"></script><script type = "module" src = "b.js"></script>',
+      '<!--<script src="./commented.js"></script>--><script>inline()</script><script src = "./a.js"></script><script type = "module" src = "b.js"></script>',
     ),
     ["desktop-tauri/ui/a.js"],
   );
+  assert.doesNotThrow(() =>
+    checkThemeInitPrePaint(
+      '<head><link rel="icon" href="icon.png" /><script type="text/javascript" src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
+    ),
+  );
+  // rel is a token list: a token that merely contains "stylesheet" is not a stylesheet.
+  assert.doesNotThrow(() =>
+    checkThemeInitPrePaint(
+      '<head><link rel="x-stylesheet-preview" href="p.css" /><script src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
+    ),
+  );
+  for (const [label, badHtml, expectedErr] of [
+    [
+      "missing head",
+      '<body><script src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></body>',
+      /must contain a <head>/,
+    ],
+    [
+      "missing stylesheet",
+      '<head><script src="./theme-init.js"></script></head>',
+      /must include a stylesheet <link>/,
+    ],
+    [
+      "commented out",
+      '<head><!-- <script src="./theme-init.js"></script> --><link rel="stylesheet" href="style.css" /></head>',
+      /must load theme-init\.js synchronously/,
+    ],
+    [
+      "defer attribute",
+      '<head><script defer src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
+      /must not use defer/,
+    ],
+    [
+      "async attribute",
+      '<head><script async src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
+      /must not use async/,
+    ],
+    [
+      "async after a quoted '>'",
+      '<head><script src="./theme-init.js" data-label=">" async></script><link rel="stylesheet" href="style.css" /></head>',
+      /must not use async/,
+    ],
+    [
+      "stylesheet rel after a quoted '>'",
+      "<head><link href='a>b.css' rel=\"stylesheet\" /><script src=\"./theme-init.js\"></script></head>",
+      /before the stylesheet/,
+    ],
+    [
+      "other head script only",
+      '<head><script src="./os-detect.js"></script><link rel="stylesheet" href="style.css" /></head>',
+      /must load theme-init\.js synchronously/,
+    ],
+    [
+      "nomodule attribute",
+      '<head><script nomodule src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
+      /must not use nomodule/,
+    ],
+    [
+      "module type",
+      '<head><script type="module" src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
+      /must load as a classic script/,
+    ],
+    [
+      "non-js type",
+      '<head><script type="application/json" src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
+      /must load as a classic script/,
+    ],
+    [
+      "after stylesheet",
+      '<head><link rel="stylesheet" href="style.css" /><script src="./theme-init.js"></script><link rel="stylesheet" href="extra.css" /></head>',
+      /before the stylesheet/,
+    ],
+    [
+      "after padded, mixed-case stylesheet rel",
+      '<head><link rel=" Stylesheet" href="style.css" /><script src="./theme-init.js"></script><link rel="stylesheet" href="extra.css" /></head>',
+      /before the stylesheet/,
+    ],
+    [
+      "outside head",
+      '<head><link rel="stylesheet" href="style.css" /></head><body><script src="./theme-init.js"></script></body>',
+      /must load theme-init\.js synchronously/,
+    ],
+  ]) {
+    assert.throws(() => checkThemeInitPrePaint(badHtml), expectedErr, label);
+  }
   assert.deepEqual(
     extractHookClassicPaths(
       'case "$f" in desktop-tauri/ui/a.js | desktop-tauri/ui/b.js) input_type=commonjs ;;',
@@ -753,7 +990,9 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
       hook: 'case "$f" in desktop-tauri/ui/a.js) input_type=commonjs ;;',
     }),
   );
+});
 
+test("self-check: M6 guard rejects direct Command spawns outside MediaToolRunner", () => {
   // M6: stripRustCommentsAndStrings branches + Command::new, process::Command, grouped import, missing/test-only media_tool.rs
   const stripped = stripRustCommentsAndStrings(
     [

@@ -9,6 +9,9 @@ Read the area doc before editing that subsystem:
 - `desktop-tauri/CLAUDE.md` — Tauri host, webview UI, Intent ordering, Linux packaging
 - `desktop-slint/CLAUDE.md` — Slint host (`PARITY.md`), edition 1.19
 - `scripts/CLAUDE.md` — git hooks, `jj gate` / `jj gpush`, review-gate ledger, home-path guard, mutation checks
+
+Consult as needed:
+
 - Coding & test standards: `CODING_STANDARDS.md` (judgement-call rules for filesystem paths, tests, slop, scope and currency, and spec tracking).
 - Architecture & domain: `architecture.md`, `CONTEXT-MAP.md` (`crates/mkv-core/CONTEXT.md`, `desktop-tauri/CONTEXT.md`), `docs/adr/`, `docs/agents/domain.md`. Use glossary terms; if a change contradicts an ADR, state so explicitly.
 - Issues, PRs & triage: `docs/agents/issue-tracker.md`, `docs/agents/triage-labels.md`.
