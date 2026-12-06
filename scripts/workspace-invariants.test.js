@@ -370,13 +370,27 @@ function checkNoPythonOrNodeToolchain(files) {
 const FORBIDDEN_BUILD_HOOK_RE =
   /\b(?:node|npm|npx|pnpm|yarn|bun|bunx|vite|webpack|rollup|esbuild|parcel|babel|tsc|py|python|python3|pip|pip3|uv|poetry)\b/i;
 
+const TAURI_CONFIG_RE =
+  /^desktop-tauri\/src-tauri\/tauri(?:\.[^/]+)?(?:\.conf\.json5?|\.toml)$/i;
+const TAURI_JSON_CONFIG_RE =
+  /^desktop-tauri\/src-tauri\/tauri(?:\.[^/]+)?\.conf\.json$/;
+
+function collectTauriConfigPaths(files) {
+  return files.filter((f) => TAURI_CONFIG_RE.test(f));
+}
+
 function checkTauriBuildConfigs(tauriConfs) {
   assert.ok(
     Object.hasOwn(tauriConfs, "desktop-tauri/src-tauri/tauri.conf.json"),
     "desktop-tauri/src-tauri/tauri.conf.json must be checked for build hooks (ADR-0010)",
   );
-  for (const [confPath, tauriConfJson] of Object.entries(tauriConfs)) {
-    const conf = JSON.parse(tauriConfJson);
+  for (const [confPath, tauriConfText] of Object.entries(tauriConfs)) {
+    if (!TAURI_JSON_CONFIG_RE.test(confPath)) {
+      assert.fail(
+        `${confPath} uses an unchecked Tauri config format; keep Tauri configs as JSON (*.conf.json) so ADR-0010 build-hook checks cover them`,
+      );
+    }
+    const conf = JSON.parse(tauriConfText);
     const build = conf.build ?? {};
     for (const hookKey of ["beforeBuildCommand", "beforeDevCommand", "beforeBundleCommand"]) {
       const raw = build[hookKey];
@@ -393,10 +407,9 @@ function checkTauriBuildConfigs(tauriConfs) {
 test("M3: repository contains no Python or Node toolchain/bundler files or Tauri build hooks (ADR-0010)", () => {
   const files = repoFiles();
   checkNoPythonOrNodeToolchain(files);
-  const tauriConfPaths = files.filter((f) =>
-    /^desktop-tauri\/src-tauri\/tauri(?:\.[^/]+)?\.conf\.json$/.test(f),
+  const tauriConfs = Object.fromEntries(
+    collectTauriConfigPaths(files).map((f) => [f, readUtf8(f)]),
   );
-  const tauriConfs = Object.fromEntries(tauriConfPaths.map((f) => [f, readUtf8(f)]));
   checkTauriBuildConfigs(tauriConfs);
 });
 
@@ -633,6 +646,25 @@ test("self-check: every workspace invariant guard rejects a deliberate violation
   ]) {
     const confs = { "desktop-tauri/src-tauri/tauri.conf.json": cleanTauriConf, [confPath]: JSON.stringify(badConf) };
     assert.throws(() => checkTauriBuildConfigs(confs), `${confPath}: ${JSON.stringify(badConf)}`);
+  }
+  for (const unchecked of [
+    "desktop-tauri/src-tauri/tauri.windows.conf.json5",
+    "desktop-tauri/src-tauri/Tauri.toml",
+    "desktop-tauri/src-tauri/Tauri.windows.toml",
+  ]) {
+    assert.deepEqual(
+      collectTauriConfigPaths(["desktop-tauri/src-tauri/tauri.conf.json", "desktop-tauri/src-tauri/Cargo.toml", unchecked]),
+      ["desktop-tauri/src-tauri/tauri.conf.json", unchecked],
+      unchecked,
+    );
+    assert.throws(
+      () =>
+        checkTauriBuildConfigs({
+          "desktop-tauri/src-tauri/tauri.conf.json": cleanTauriConf,
+          [unchecked]: '{ build: { beforeBuildCommand: "node --version" } }',
+        }),
+      unchecked,
+    );
   }
 
   // M4: syntax error (incl. browser-invalid top-level return), spaced HTML attrs, exact hook paths
