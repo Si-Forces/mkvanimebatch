@@ -2,7 +2,7 @@
 //! mapped into the window's structs (the Library and the subtitle section off the UI thread in the
 //! Publisher, as the rows are; the Inspector, whose crumbs are models, on the event loop), and the
 //! subtitle fields written back into the typed ones. Every fixed text the two show that the
-//! published view does not carry is here (matching the retired Tauri app at 8fb2da3).
+//! published view does not carry is here (matching the retired Tauri app (v1.1.0)).
 
 use crate::queue::tone;
 use mkv_anime_batch_ui::{App, CrumbPart, Inspector, LibraryItem, Mode, Rung};

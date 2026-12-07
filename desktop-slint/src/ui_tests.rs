@@ -2856,6 +2856,25 @@ fn over_glass_shadows(fill: Color, below: Color, shadow: Color, shadow_near: Col
     over(with_a(fill, inner_a), c)
 }
 
+/// Appends `(label, composite)` pairs for one glass pane fill over `behind`, both unshadowed and
+/// with Slint 1.19's interior drop shadows ([`over_glass_shadows`]).
+fn push_glass_pane_surfaces(
+    out: &mut Vec<(String, Color)>,
+    fill: &str,
+    float: Color,
+    behind: &[(String, Color)],
+    shadow: Color,
+    shadow_near: Color,
+) {
+    for (under, below) in behind {
+        out.push((format!("{fill} over {under}"), over(float, *below)));
+        out.push((
+            format!("{fill} (shadowed) over {under}"),
+            over_glass_shadows(float, *below, shadow, shadow_near),
+        ));
+    }
+}
+
 /// Every text token over every surface, bare or under each tint drawn on it (field, sel, hover and
 /// the soft tones), each surface over each colour of the wallpaper (its base and the three
 /// gradients' peaks), the placeholder hint on the fields, the glass panes over a full queue and
@@ -3002,22 +3021,12 @@ fn every_text_token_meets_wcag_aa_on_every_surface_in_both_themes() {
             .chain([("warn 14%", theme.get_warn().transparentize(0.86))])
             .collect();
         let mut pane_surfaces = Vec::new();
-        for shadowed in [false, true] {
-            let shade = if shadowed { " (shadowed)" } else { "" };
-            for (fill, float, behind) in [
-                ("float", theme.get_float(), &sharp_all),
-                ("glass-float", theme.get_glass_float(), &blurred),
-                ("glass-float-dim", theme.get_glass_float_dim(), &blurred_dim),
-            ] {
-                for (under, below) in behind {
-                    let pane = if shadowed {
-                        over_glass_shadows(float, *below, shadow, shadow_near)
-                    } else {
-                        over(float, *below)
-                    };
-                    pane_surfaces.push((format!("{fill}{shade} over {under}"), pane));
-                }
-            }
+        for (fill, float, behind) in [
+            ("float", theme.get_float(), &sharp_all),
+            ("glass-float", theme.get_glass_float(), &blurred),
+            ("glass-float-dim", theme.get_glass_float_dim(), &blurred_dim),
+        ] {
+            push_glass_pane_surfaces(&mut pane_surfaces, fill, float, behind, shadow, shadow_near);
         }
         for (label, pane) in pane_surfaces {
             let mut backgrounds = vec![

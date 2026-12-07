@@ -1,6 +1,6 @@
 //! The job controls (P5): each mode's published controls mapped into the bottom bar and its tab's
 //! status pill, Run and Stop, and the confirm dialog behind "Clear inspection cache…" (ported from
-//! the retired Tauri app at 8fb2da3). The controls' labels, counts, status and progress are the
+//! the retired Tauri app (v1.1.0)). The controls' labels, counts, status and progress are the
 //! core's (`presentation.rs`), as is the Close-failed notice's title and text.
 
 use crate::intents::{pipeline, Intents};

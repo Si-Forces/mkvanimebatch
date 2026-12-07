@@ -1,6 +1,6 @@
 //! The settings sheet (P4): each mode's published Settings Draft mapped into the sheet's fields,
 //! the edits its fields send, the steppers' hold-to-repeat, the folder dialog behind Browse…, the
-//! Preset Profiles and the chips (ported from the retired Tauri app at 8fb2da3).
+//! Preset Profiles and the chips (ported from the retired Tauri app (v1.1.0)).
 //!
 //! Write-back rules (`PendingEdits`): a publication never writes a field that has the
 //! focus, so typing keeps its caret, nor a key whose edit is still on its way to the core, since a
