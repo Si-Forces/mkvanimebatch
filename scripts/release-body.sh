@@ -15,17 +15,19 @@
 #       Print the full release page for <version>.
 #
 # <version> has no leading "v" and is matched literally against the heading.
+# A pre-release version ("-" before any "+") falls back to the base
+# "## <version-before-hyphen>" heading if no exact pre-release section exists.
 
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# Print the promoted notes of one section. Exit 1 with an ::error:: if the
-# section is missing or has nothing but its intro and Downloads.
-notes() {
-  local version="$1" file="$2" rc=0 out
+# Extract the promoted notes of one literal "## <heading>" section.
+# Exits 3 if the heading is absent.
+extract_section() {
+  local heading="$1" file="$2"
   # ENVIRON (not -v) keeps the version literal: -v would process backslash escapes.
-  out="$(V="$version" awk '
+  V="$heading" awk '
     /^## / { insec = ($2 "" == ENVIRON["V"]); found = found || insec; keep = 0; next }
     insec && /^### / {
       h = $0; sub(/[[:space:]]+$/, "", h)
@@ -34,15 +36,33 @@ notes() {
     }
     insec && keep
     END { if (!found) exit 3 }
-  ' "$file")" || rc=$?
+  ' "$file"
+}
+
+# Print the promoted notes of one section. For a pre-release version ("-" before
+# any "+"), fall back to the base "## <version-before-hyphen>" section if no exact
+# section exists. Exit 1 with an ::error:: if missing or empty.
+notes() {
+  local version="$1" file="$2" heading="$1" rc=0 out="" base=""
+  out="$(extract_section "$heading" "$file")" || rc=$?
+  if [ "$rc" -eq 3 ] && [[ "${version%%+*}" == *-* ]] && [ -n "${version%%-*}" ]; then
+    base="${version%%-*}"
+    heading="$base"
+    rc=0
+    out="$(extract_section "$heading" "$file")" || rc=$?
+  fi
   if [ "$rc" -eq 3 ]; then
-    echo "::error::${file#"$root"/} has no '## $version' section" >&2
+    if [ -n "$base" ]; then
+      echo "::error::${file#"$root"/} has no '## $version' or '## $base' section" >&2
+    else
+      echo "::error::${file#"$root"/} has no '## $version' section" >&2
+    fi
     return 1
   elif [ "$rc" -ne 0 ]; then
     return "$rc"
   fi
   if [ -z "$out" ]; then
-    echo "::error::'## $version' in ${file#"$root"/} has no notes: add a '###' section other than Downloads" >&2
+    echo "::error::'## $heading' in ${file#"$root"/} has no notes: add a '###' section other than Downloads" >&2
     return 1
   fi
   printf '%s\n' "$out"

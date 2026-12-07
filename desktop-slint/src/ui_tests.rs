@@ -2827,6 +2827,35 @@ fn over(top: Color, below: Color) -> Color {
     )
 }
 
+/// `GlassPaneShadows`'s interior composite over `below`: Slint 1.19 paints each rectangle's drop
+/// shadow unclipped behind its translucent fill (weighted by the casting fill's alpha), so the
+/// split fills layer as outer shadow -> outer fill -> near shadow -> inner fill.
+fn over_glass_shadows(fill: Color, below: Color, shadow: Color, shadow_near: Color) -> Color {
+    let fill_a = f64::from(fill.alpha()) / 255.0;
+    let shadow_a = f64::from(shadow.alpha()) / 255.0;
+    let near_a = f64::from(shadow_near.alpha()) / 255.0;
+    let (outer_a, inner_a) = if fill_a >= 1.0 {
+        (1.0, 1.0)
+    } else {
+        let outer = fill_a.min(shadow_a).max(0.01);
+        let inner = ((fill_a - outer) / (1.0 - outer)).max(0.01);
+        (outer, inner)
+    };
+    let with_a = |c: Color, a: f64| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let alpha = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Color::from_argb_u8(alpha, c.red(), c.green(), c.blue())
+    };
+    // Match `GlassPaneShadows`: each shadow colour divides by its casting layer's alpha and Skia
+    // (`SrcIn`) / the software renderer weight it back by that alpha.
+    let outer_shadow_a = (shadow_a / outer_a).min(1.0) * outer_a;
+    let near_shadow_a = (near_a / inner_a).min(1.0) * inner_a;
+    let c = over(with_a(shadow, outer_shadow_a), below);
+    let c = over(with_a(fill, outer_a), c);
+    let c = over(with_a(shadow_near, near_shadow_a), c);
+    over(with_a(fill, inner_a), c)
+}
+
 /// Every text token over every surface, bare or under each tint drawn on it (field, sel, hover and
 /// the soft tones), each surface over each colour of the wallpaper (its base and the three
 /// gradients' peaks), the placeholder hint on the fields, the glass panes over a full queue and
@@ -2903,17 +2932,25 @@ fn every_text_token_meets_wcag_aa_on_every_surface_in_both_themes() {
                 }
             }
         }
-        // A placeholder (hint) is drawn on the sheet's fields (field on float) and the
-        // Inspector's (field on panel).
+        // A placeholder (hint) is drawn on the sheet's fields (field on float / glass-float /
+        // glass-float-dim) and the Inspector's (field on panel).
+        let (shadow, shadow_near) = (theme.get_shadow(), theme.get_shadow_near());
         for (wall, below) in walls {
             for (surface, fill) in [
                 ("float", theme.get_float()),
                 ("glass-float", theme.get_glass_float()),
+                ("glass-float-dim", theme.get_glass_float_dim()),
                 ("panel", theme.get_panel()),
             ] {
                 let field = over(theme.get_field(), over(fill, below));
                 let on = format!("field on {surface} over {wall}");
                 pairs.push(("hint", on, theme.get_hint(), field));
+                if surface != "panel" {
+                    let shadowed = over_glass_shadows(fill, below, shadow, shadow_near);
+                    let field = over(theme.get_field(), shadowed);
+                    let on = format!("field on {surface} (shadowed) over {wall}");
+                    pairs.push(("hint", on, theme.get_hint(), field));
+                }
             }
         }
         // The glass panes (GlassPane), under their top highlight at its strongest. The faked
@@ -2921,10 +2958,10 @@ fn every_text_token_meets_wcag_aa_on_every_surface_in_both_themes() {
         // glass-float over what a σ10 blur leaves of the queue behind a pane: the wallpaper, the
         // panes over it and their tints. Text and the small solid shapes (rings, checkboxes)
         // average out into those, and no large solid fill sits behind a pane (the bar's buttons
-        // are below the drawer); the modal dimmer is, behind the sheet and a dialog. Note: this
-        // models CSS-style exterior shadows; Slint 1.19 paints drop shadows behind translucent
-        // fills (negligible on faked `float` and `glass-float-dim`, which stay >= 4.55:1, while
-        // light `glass-float` drops to 4.00:1 on accent-soft — noted in PARITY.md).
+        // are below the drawer); the modal dimmer is, behind the sheet and a dialog. Checked both
+        // unshadowed (near the top edge above the downward-shifted shadows, the harder case in
+        // dark) and with Slint 1.19's unclipped interior drop shadows behind the split translucent
+        // fills (`over_glass_shadows`, matching `GlassPaneShadows`, the harder case in light).
         let sharp: Vec<(String, Color)> = texts
             .iter()
             .chain(&walls)
@@ -2964,13 +3001,35 @@ fn every_text_token_meets_wcag_aa_on_every_surface_in_both_themes() {
             .copied()
             .chain([("warn 14%", theme.get_warn().transparentize(0.86))])
             .collect();
-        for (fill, float, behind) in [
-            ("float", theme.get_float(), &sharp_all),
-            ("glass-float", theme.get_glass_float(), &blurred),
-            ("glass-float-dim", theme.get_glass_float_dim(), &blurred_dim),
+        for (fill, float, behind, shadowed) in [
+            ("float", theme.get_float(), &sharp_all, false),
+            ("float (shadowed)", theme.get_float(), &sharp_all, true),
+            ("glass-float", theme.get_glass_float(), &blurred, false),
+            (
+                "glass-float (shadowed)",
+                theme.get_glass_float(),
+                &blurred,
+                true,
+            ),
+            (
+                "glass-float-dim",
+                theme.get_glass_float_dim(),
+                &blurred_dim,
+                false,
+            ),
+            (
+                "glass-float-dim (shadowed)",
+                theme.get_glass_float_dim(),
+                &blurred_dim,
+                true,
+            ),
         ] {
             for (under, below) in behind {
-                let pane = over(float, *below);
+                let pane = if shadowed {
+                    over_glass_shadows(float, *below, shadow, shadow_near)
+                } else {
+                    over(float, *below)
+                };
                 let mut backgrounds = vec![
                     (format!("{fill} over {under}"), pane),
                     (

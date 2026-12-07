@@ -86,13 +86,36 @@ test("notes matches the version literally, so + and . are not patterns", () => {
   assert.match(run(["notes", "1x0x0", file]).stderr, /has no '## 1x0x0' section/);
 });
 
+test("notes falls back to the base version for '-' pre-releases unless an exact section exists", () => {
+  const file = fixture(NOTES);
+  // Pre-release without its own heading falls back to "## 2.0.0".
+  const rc = run(["notes", "2.0.0-rc.1", file]);
+  assert.equal(rc.status, 0, rc.stderr);
+  assert.equal(rc.stdout, "## Features\n\n- one\n\n## Known issues\n\n- two\n");
+  // Build metadata with a hyphen is not a pre-release and does not fall back.
+  const meta = run(["notes", "2.0.0+build-1", file]);
+  assert.notEqual(meta.status, 0);
+  assert.match(meta.stderr, /::error::.*has no '## 2\.0\.0\+build-1' section/);
+  // Missing both pre-release and base headings names both.
+  const missing = run(["notes", "9.9.9-rc.1", file]);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /::error::.*has no '## 9\.9\.9-rc\.1' or '## 9\.9\.9' section/);
+  // An exact pre-release section wins over the base heading.
+  const exactFile = fixture(`${NOTES}\n## 2.0.0-rc.1\n\n### RC notes\n\n- rc only\n`);
+  const exact = run(["notes", "2.0.0-rc.1", exactFile]);
+  assert.equal(exact.status, 0, exact.stderr);
+  assert.equal(exact.stdout, "## RC notes\n\n- rc only\n");
+});
+
 // The release fails on a tag whose version has no notes, so a bump without them fails here first.
-test("the real release notes have a usable section for the workspace version", () => {
+test("the real release notes have usable sections for the workspace version and 2.0.0 / rc tags", () => {
   const cargo = fs.readFileSync(new URL("../Cargo.toml", import.meta.url), "utf8");
   const version = cargo.match(/^version = "([^"]+)"/m)?.[1];
   assert.ok(version, "no workspace version in Cargo.toml");
-  const r = run(["notes", version, realNotes]);
-  assert.equal(r.status, 0, r.stderr);
+  for (const v of [version, "2.0.0", "2.0.0-rc.1"]) {
+    const r = run(["notes", v, realNotes]);
+    assert.equal(r.status, 0, `${v}: ${r.stderr}`);
+  }
 });
 
 const bundles = [
@@ -231,6 +254,23 @@ for (const [what, notes, error] of [
     assert.match(r.stderr, error);
   });
 }
+
+test("page and check accept a pre-release tag using the base version section", () => {
+  const rcBundles = [
+    "mkv-anime-batch_2.0.0-rc.1_amd64.deb",
+    "mkv-anime-batch-2.0.0-rc.1-1.x86_64.rpm",
+    "mkv-anime-batch-2.0.0-rc.1-x86_64.AppImage",
+  ];
+  const p = run(["page", "2.0.0-rc.1", bundleDir(rcBundles), fixture(NOTES)]);
+  assert.equal(p.status, 0, p.stderr);
+  for (const n of rcBundles) assert.ok(p.stdout.includes(`| \`${n}\` |`), n);
+  assert.ok(p.stdout.includes("\n## Features\n"));
+
+  const { dir, head } = repo("2.0.0-rc.1", "## 2.0.0\n\n### Features\n\n- x\n");
+  const c = check(dir, "v2.0.0-rc.1", head);
+  assert.equal(c.status, 0, c.stderr);
+  assert.equal(c.stdout, "prerelease=true\n");
+});
 
 test("check fails closed when origin cannot be listed", () => {
   const { dir, head } = repo("2.0.0");

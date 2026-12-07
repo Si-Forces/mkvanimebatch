@@ -1,6 +1,41 @@
 # Release Notes
 
-<!-- scripts/release-body.sh, run by .github/workflows/release.yml, publishes each "## <version>" section on that release's page, without its "### Downloads" subsection: the page generates its own download table. A tag with no section here fails the release before it builds. -->
+<!-- scripts/release-body.sh, run by .github/workflows/release.yml, publishes each "## <version>" section on that release's page, without its "### Downloads" subsection: the page generates its own download table. Pre-release tags ("-" before any "+", such as v2.0.0-rc.1) fall back to their base "## <version>" section (## 2.0.0) when no exact pre-release heading exists. A tag with no matching section here fails the release before it builds. -->
+
+## 2.0.0
+
+A native Slint desktop app replaces the Tauri / WebKitGTK host ([ADR-0017](https://github.com/Si-Forces/mkvanimebatch/blob/main/docs/adr/0017-slint-native-desktop-host-and-packaging.md)). `mkv-cli` and the media files a batch writes are unchanged from 1.1.0; the changes below are the new desktop app and its packages. See the [README](../README.md) for installation and usage.
+
+### Downloads
+
+| Platform | Desktop app | CLI |
+| :--- | :--- | :--- |
+| Windows (x64) | `mkv-anime-batch.exe`, or `MKV_Anime_Batch_Portable_win64.zip` | `mkv-cli-x86_64-pc-windows-msvc.zip` |
+| Linux (x86_64) | `mkv-anime-batch-2.0.0-x86_64.AppImage`, `mkv-anime-batch_2.0.0_amd64.deb`, or `mkv-anime-batch-2.0.0-1.x86_64.rpm` | `mkv-cli-x86_64-unknown-linux-gnu.tar.gz` |
+
+Each CLI archive has a `.sha256` file. There is no macOS build.
+
+You also need `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.download/)) and `ffmpeg` with `libopus` on your `PATH`. Windows no longer needs the Microsoft Edge WebView2 Runtime. On Linux, the `.deb` and `.rpm` declare their required system libraries; the AppImage bundles no shared libraries and requires `glibc` and `libstdc++` at least as new as Ubuntu 24.04's (`glibc` 2.39+), with OpenGL/EGL, Wayland or X11, `xkbcommon`, `fontconfig`, `freetype`, and `harfbuzz` installed.
+
+### Native desktop app
+
+- **Slint replaces Tauri and WebKitGTK** ([ADR-0017](https://github.com/Si-Forces/mkvanimebatch/blob/main/docs/adr/0017-slint-native-desktop-host-and-packaging.md)): the window now draws directly with Skia OpenGL (falling back to the software renderer if the GPU fails to start), with no embedded browser engine. This also resolves the Linux rendering CPU overhead during large batches ([#122](https://github.com/Si-Forces/mkvanimebatch/issues/122)).
+- **Real backdrop blur glass and Appearance menu**: floating panes (the Log drawer, Settings sheet, Appearance menu, and dialogs) render with real backdrop blur on Skia OpenGL. A new **Appearance** menu in the title bar lets you choose **System**, **Light**, or **Dark** theme and toggle **Reduce transparency** (solid panes) and **Reduce motion**.
+- **Smaller Linux AppImage**: the AppImage no longer bundles GTK or WebKitGTK libraries (and no longer ships `APPIMAGE-RUNTIME.txt`). It runs against the host's libraries and requires `glibc` and `libstdc++` at least as new as Ubuntu 24.04's (`glibc` 2.39+), with OpenGL/EGL, Wayland or X11, `xkbcommon`, `fontconfig`, `freetype`, and `harfbuzz` installed.
+- **Windows standalone binary**: the Windows desktop app no longer needs the Microsoft Edge WebView2 Runtime.
+
+### Upgrading from 1.x
+
+- **Linux download names**: Linux bundles are now named after the binary (`mkv-anime-batch-<version>-x86_64.AppImage`, `mkv-anime-batch_<version>_amd64.deb`, `mkv-anime-batch-<version>-1.x86_64.rpm`) instead of `MKV_Anime_Batch_…`.
+- **`.deb` and `.rpm` packages**: both keep the `mkv-anime-batch` package name so they upgrade 1.1.0 in place, and declare `Replaces`/`Conflicts` (`.deb`) and `Obsoletes` (`.rpm`) to replace the `mkv-anime-batch-slint` preview package.
+- **Saved theme choice**: the saved theme from 1.x (`mkv-theme` in webview storage) is not carried over. The app starts following your OS theme until you pick a theme in the Appearance menu or press `Ctrl+T`.
+- **Inspection cache and logs**: the inspection cache file and log directory stay in the same location, so existing cache entries load without rescanning.
+
+### Known issues
+
+- **Windows testing**: the tests that run the real `mkvmerge`, `mkvextract`, and `ffmpeg` run only on Linux in CI. Windows builds pass the rest of the test suite.
+- Stopping during a scan does not interrupt a file read already in progress. The batch stops, and that read finishes in the background.
+- The desktop app and the CLI share the inspection cache file, but neither sees entries the other writes while it is running, and its next save drops them. The only cost is that those files are scanned again.
 
 ## 1.1.0
 

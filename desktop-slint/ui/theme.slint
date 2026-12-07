@@ -90,13 +90,16 @@ export global Theme {
     // A select's open list (Select): opaque, as a native select's popup is, so the field under it
     // never shows through.
     out property <color> menu: dark ? #1a1f27 : #fafbfd;
-    // The float while the real blur draws under it, thin so the blur shows (60% light, 65% dark;
-    // the spike's was 55%): the log drawer's. AA: the contrast test passes it over what the blur
-    // leaves behind (the wallpaper, the panes and their tints), with the tints drawn on the pane,
-    // down to 56% light and 53% dark; this keeps a margin.
-    out property <color> glass-float: dark ? #1a1f27a6 : #fafbfd99;
+    // The float while the real blur draws under it, thin so the blur shows (78% light, 65% dark):
+    // the log drawer's and Appearance menu's. AA: Slint 1.19 paints both `GlassPaneShadows` drop
+    // shadows behind translucent fills, which darkens the light pane; 78% (`0xc7`) is the thinnest
+    // light fill that keeps every text token >= 4.5:1 under those shadows over what the σ10 blur
+    // leaves behind (the wallpaper, the panes and their tints) with the pane's tints on top; dark
+    // stays >= 4.8:1 down to 65% (`0xa6`, unshadowed top edge is the harder case there).
+    out property <color> glass-float: dark ? #1a1f27a6 : #fafbfdc7;
     // The same under the modal dimmer (the sheet, and a dialog over it, with two dimmers behind):
-    // the dimmer darkens what the blur hands the light pane, so AA needs 89% there (90% light).
+    // the dimmer darkens what the blur hands the light pane, so 90% light (`0xe6`) keeps >= 4.5:1
+    // even with both drop shadows behind it.
     out property <color> glass-float-dim: dark ? #1a1f27a6 : #fafbfde6;
     // The modal backdrop behind the sheet and a dialog (.overlay::backdrop's dim).
     out property <color> dim: #080c1252;
