@@ -171,7 +171,7 @@ mkvanimebatch/
     │   └── queue_scroll.rs          # FrameStats scroll + 15 Hz churn + glass drawer bench
     ├── src/
     │   ├── main.rs                  # Entry point, BackendSelector (Skia GL / software), XDG app id, winit window chrome, close teardown
-    │   ├── appearance.rs            # Theme (System / Light / Dark), Reduce transparency & motion, REAL_BLUR, OS preference seeding
+    │   ├── appearance.rs            # Theme (System / Light / Dark), Reduce transparency & motion, real blur gating, OS preference seeding
     │   ├── diagnostics.rs           # Engine Diagnostics subscriber: log file + stderr + panic hook (ADR-0017 decision 9)
     │   ├── inspector.rs             # Episode Inspector, Library and subtitle ladder mapping + subtitle file picker
     │   ├── intents.rs               # Ordered Intent dispatcher (`CoreHandle::dispatch`), boot state, `rfd` folder/file pickers
@@ -636,7 +636,7 @@ The UI is declarative Slint markup (edition 1.19, compiled in the generated-only
 2. **Layout, Virtualized Rows & Liquid Glass (`queue.rs`, `ui/theme.slint`, `ui/queue.slint`)**:
    - Library + Inspector layout: frameless custom title bar (`no-frame`, `WindowMoveArea`, `resize-border-width`, traffic lights, theme toggle, Appearance menu), sidebar (Remux/Extract tabs with status pills and gears, Library tree, remux Preset menu), virtualized `ListView` of episode rows with sticky release group headers, Episode Inspector pane, bottom bar (Run/Stop, count, clock, progress stack, worker/I/O chips, telemetry sparklines, Log toggle), and floating Log drawer, Settings sheet, and confirmation/notice dialogs.
    - `queue::diff_rows` resets a mode's `VecModel<QueueRow>` only when its Directory Identity, row count, or ordered episode ids change; same-directory rescans (including a Run's forced scan) patch changed rows in place (ADR-0017, 2026-11-30 amendment).
-   - On Skia OpenGL (unless Reduce transparency is on), `GlassPane` draws real `backdrop-blur` at σ10 (`Theme.glass-blur: 10px`, `REAL_BLUR = true`, ADR-0017 2026-12-07 amendment) with a cached static chrome layer and cached wallpaper/row layers; on the software renderer and under Reduce transparency, panes draw the faked/solid fills.
+   - On Skia OpenGL (unless Reduce transparency is on), `GlassPane` draws real `backdrop-blur` at σ10 (`Theme.glass-blur: 10px`, `Appearance::glass`, ADR-0017 2026-12-07 amendment) with a cached static chrome layer and cached wallpaper/row layers; on the software renderer and under Reduce transparency, panes draw the faked/solid fills.
    - Run Log consoles (`run_log.rs`, `ui/log.slint`) keep one virtualized `ListView` per mode, trim by `keep_from`, follow new lines within 32 px of the bottom, and copy raw log text to the clipboard via `arboard` (with `wayland-data-control` on Linux).
 3. **Card progress (ADR-0009)**:
    - **Indeterminate**: a spinning ring from `ItemStart` until the item reports numeric progress (probing, transcoding), paused under Reduce motion.

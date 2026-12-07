@@ -141,7 +141,7 @@ component OpenFolderNav inherits Pressable {
 }
 
 export component App inherits Window {
-    // tauri.conf.json's window: 920x640, at least 760x520, frameless.
+    // Default window geometry: 920x640, at least 760x520, frameless.
     // The host lowers `min-window-width`/`min-window-height` when the monitor's logical size,
     // less a margin for panels, is smaller (`fit_to_monitor`), so the window manager can still
     // maximize the window.
@@ -155,9 +155,7 @@ export component App inherits Window {
     no-frame: true;
     // The window icon on every OS (the exe's on Windows comes from build.rs).
     icon: @image-url("../icons/128x128.png");
-    // Rounded corners (the host's: Linux alone, as the webview's is-linux styling). Transparent
-    // outside the rounded surface then, as the Linux webview window is; opaque and square
-    // elsewhere, as tauri.conf.json's Windows window.
+    // Rounded corners over a transparent background on Linux alone; opaque and square elsewhere.
     in property <bool> rounded: true;
     background: rounded && !root.maximized ? transparent : Theme.wall-base;
     resize-border-width: root.maximized ? 0px : 6px;

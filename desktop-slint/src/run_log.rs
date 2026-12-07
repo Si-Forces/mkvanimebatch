@@ -1,7 +1,7 @@
 //! The Run Log drawer (P5): each mode's console, kept off the UI thread from the core's
 //! `LogBatch`es and the `get_log` read at boot, the Log toggle's error badge, Copy, and the drawer
-//! opening and closing. `log-view.js` and `app.js` (`setLogOpen`, `copyLog`, `boot`) are the
-//! reference; the core decides what a console keeps, its display text and its error count.
+//! opening and closing (matching the retired Tauri app at 8fb2da3); the core decides what a
+//! console keeps, its display text and its error count.
 
 use crate::publisher::SlintPublisher;
 use mkv_anime_batch_ui::{App, LogBadge, LogRow, LogTone, Mode};

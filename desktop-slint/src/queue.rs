@@ -1,8 +1,9 @@
 //! Each mode's queue list (P2): the published rows mapped into the window's `QueueRow`s, the list
 //! header into a `QueueHead`, and the diff that keeps the mode's `VecModel` across publications.
 //! Pure, and run off the UI thread (in the Publisher, before the hop to the event loop): only the
-//! model writes an [`Update`] carries run on it. Every text and rule the list shows that the
-//! published `ModeView` does not already carry is here; `queue-view.js` is the reference.
+//! model writes an [`Update`] carries run on it. Every UI-only text and rule the list shows that
+//! the published `ModeView` does not already carry is here (matching the retired Tauri app at
+//! 8fb2da3).
 
 use crate::inspector::{InspectorList, InspectorUpdate};
 use mkv_anime_batch_ui::{

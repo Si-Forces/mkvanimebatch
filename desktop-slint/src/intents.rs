@@ -3,7 +3,7 @@
 //! call time), so Intents reach the core in the order the user made them; only their answers are
 //! awaited, on the host's runtime. The order holds behind a cache clear too: the core answers a
 //! `ClearCache` off its loop, so every Intent sent while one is unanswered waits for its answer,
-//! then goes in the order it was sent, as the webview's chain holds it (app.js `sendIntent`).
+//! then goes in the order it was sent.
 
 use crate::inspector::{capped_tag, restore_form, typed_fields, SUBTITLE_FILTER};
 use crate::publisher::SlintPublisher;
@@ -25,7 +25,7 @@ pub(crate) fn pipeline(mode: Mode) -> PipelineMode {
 }
 
 /// Shows the extract view at boot when a start or a job is in extract; never switches to remux, so
-/// a click on Extract before the core's answer stays (app.js).
+/// a click on Extract before the core's answer stays.
 pub(crate) fn show_boot_mode(app: &App, state: &ViewState) {
     let extract = match state.run.mode {
         Some(mode) => mode == PipelineMode::Extract,

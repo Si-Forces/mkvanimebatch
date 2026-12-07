@@ -235,7 +235,7 @@ impl JobSnapshot {
     /// so its open items carry a protocol error. An item that had started reports how long it
     /// ran, on a monotonic clock; one that never started has no duration.
     ///
-    /// The supervisor applies and emits them before `terminal`, so the webview and a reloaded
+    /// The supervisor applies and emits them before `terminal`, so live subscribers and a fresh
     /// snapshot see the same events. Empty for a `terminal` that is not a `BatchComplete` and for
     /// a snapshot that is no longer running.
     pub fn settlement_events(&self, terminal: &JobEvent) -> Vec<JobEvent> {
@@ -470,8 +470,8 @@ mod tests {
         assert_eq!(snap.ordered_item_ids, ["ep2"]);
     }
 
-    /// Applies the settlement of `terminal` as the supervisor does, and returns the events as the
-    /// webview receives them.
+    /// Applies the settlement of `terminal` as the supervisor does, and returns the serialized
+    /// events.
     fn settle(snap: &mut JobSnapshot, terminal: &JobEvent) -> Vec<Value> {
         let events = snap.settlement_events(terminal);
         for event in &events {
@@ -633,9 +633,8 @@ mod tests {
     }
 
     /// A job that ends with `ep1` done, `ep2` and `ep3` started and `ep4` never started: the
-    /// `terminal` and the `ItemComplete`s that settle `ep2` to `ep4`, serialized as the webview
-    /// receives them (tagged by `attach_context`) but without `duration_sec`, the one field that
-    /// differs from run to run.
+    /// `terminal` and the `ItemComplete`s that settle `ep2` to `ep4`, serialized (tagged by
+    /// `attach_context`) without `duration_sec`, the one field that differs from run to run.
     fn settlement_scenario(mut terminal: JobEvent) -> Value {
         let mut snap = begun(10);
         snap.apply(&batch_start(&["ep1", "ep2", "ep3", "ep4"]));

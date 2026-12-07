@@ -1,9 +1,8 @@
 //! The settings sheet (P4): each mode's published Settings Draft mapped into the sheet's fields,
 //! the edits its fields send, the steppers' hold-to-repeat, the folder dialog behind Browse…, the
-//! Preset Profiles and the chips. `settings-draft.js`, `settings-chips.js`, `preset-menu.js` and
-//! `app.js` (`initSteppers`, `chooseInputDirectory`) are the reference.
+//! Preset Profiles and the chips (ported from the retired Tauri app at 8fb2da3).
 //!
-//! The write-back rules are `settings-draft.js`'s: a publication never writes a field that has the
+//! Write-back rules (`PendingEdits`): a publication never writes a field that has the
 //! focus, so typing keeps its caret, nor a key whose edit is still on its way to the core, since a
 //! state published before the core applied it holds the value from before the edit. Once the
 //! core answers the last pending edit of a key, a refused one puts the published value back (into

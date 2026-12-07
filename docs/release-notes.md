@@ -4,7 +4,7 @@
 
 ## 2.0.0
 
-A native Slint desktop app replaces the Tauri / WebKitGTK host ([ADR-0017](https://github.com/Si-Forces/mkvanimebatch/blob/main/docs/adr/0017-slint-native-desktop-host-and-packaging.md)). `mkv-cli` and the media files a batch writes are unchanged from 1.1.0; the changes below are the new desktop app and its packages. See the [README](../README.md) for installation and usage.
+A native Slint desktop app replaces the Tauri / WebKitGTK host ([ADR-0017](https://github.com/Si-Forces/mkvanimebatch/blob/main/docs/adr/0017-slint-native-desktop-host-and-packaging.md)). `mkv-cli` and the media files a batch writes are unchanged from 1.1.0; the changes below are the new desktop app and its packages. See the [README](https://github.com/Si-Forces/mkvanimebatch#readme) for installation and usage.
 
 ### Downloads
 
@@ -33,6 +33,7 @@ You also need `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.downl
 
 ### Known issues
 
+- **NVIDIA GPUs**: the desktop app is not yet verified on NVIDIA GPUs; report results or issues on [#275](https://github.com/Si-Forces/mkvanimebatch/issues/275).
 - **Windows testing**: the tests that run the real `mkvmerge`, `mkvextract`, and `ffmpeg` run only on Linux in CI. Windows builds pass the rest of the test suite.
 - Stopping during a scan does not interrupt a file read already in progress. The batch stops, and that read finishes in the background.
 - The desktop app and the CLI share the inspection cache file, but neither sees entries the other writes while it is running, and its next save drops them. The only cost is that those files are scanned again.

@@ -189,8 +189,8 @@ fn run(
     if let Some(text) = log_failed.filter(|_| cfg!(target_os = "windows")) {
         app.invoke_notice(diagnostics::LOG_FAILED_TITLE.into(), text.into());
     }
-    // Rounded corners over a transparent window on Linux alone, as the webview's `is-linux`
-    // styling; Windows and macOS draw a square, opaque window (tauri.conf.json `transparent`).
+    // Rounded corners over a transparent window on Linux alone; Windows and macOS draw a square,
+    // opaque window.
     app.set_rounded(cfg!(target_os = "linux"));
     let (window, boot) = (app.as_weak(), core.state());
     slint::spawn_local(async move {
@@ -645,7 +645,7 @@ fn toggle_maximize(app: &App, fit: &FitState) {
         .with_winit_window(|window| window.set_maximized(!window.is_maximized()));
 }
 
-/// Default minimum logical window size from `app.slint` (matching `tauri.conf.json`).
+/// Default minimum logical window size from `app.slint`.
 const DEFAULT_MIN_WIDTH: f32 = 760.0;
 const DEFAULT_MIN_HEIGHT: f32 = 520.0;
 
@@ -740,7 +740,7 @@ struct FitState {
 /// state, as in [`toggle_maximize`]) also shrinks it when it is larger than the monitor's usable
 /// area. Every fit recomputes the minimum, so a logically bigger monitor (or a lower scale) raises
 /// it back towards the 760x520 the layout is made for, and Slint grows a smaller window to the
-/// raised minimum, as Tauri's fixed minimum keeps it. Returns the window's physical size, the
+/// raised minimum. Returns the window's physical size, the
 /// requested one after a shrink (the frameless window's inner and outer sizes are the same), or
 /// `None` when there is no monitor to fit.
 fn fit_to_monitor(app: &App, state: &FitState) -> Option<(u32, u32)> {
@@ -786,7 +786,7 @@ fn monitor_of(
 }
 
 /// Fits the window's minimum and initial size to its monitor, then centres it once winit has
-/// created it (`center` in tauri.conf.json). Wayland lets no client place its window, and knows
+/// created it. Wayland lets no client place its window, and knows
 /// its output only after the first frame: `watch_window`'s poll fits it then.
 async fn fit_and_centre(app: &App, fit: &FitState) {
     let Ok(window) = app.window().winit_window().await else {

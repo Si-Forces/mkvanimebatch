@@ -1,8 +1,7 @@
-// Redesign C's settings sheet (desktop-tauri/ui/index.html #settings-sheet, style.css .sheet), the
-// sidebar's Preset Profiles (.preset-row) and the gear buttons (.task-settings-btn). Layout and
-// bindings only: the host (desktop-slint/src/settings.rs) maps the published Settings Draft, sends
-// the edits and holds every rule: which field a publication writes back, the steppers' repeat, the
-// hints and the preset texts.
+// Redesign C's settings sheet, sidebar Preset Profiles, and gear buttons (ported from the retired
+// Tauri app at 8fb2da3). Layout and bindings only: the host (desktop-slint/src/settings.rs) maps
+// the published Settings Draft, sends the edits and holds every rule: which field a publication
+// writes back, the steppers' repeat, the hints and the preset texts.
 import { Button, ScrollView } from "std-widgets.slint";
 import { GlassPane, Theme } from "theme.slint";
 import { CapButton, PillButton } from "jobs.slint";

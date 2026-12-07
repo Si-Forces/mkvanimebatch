@@ -367,8 +367,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         .renderer_name("skia-opengl".into())
         .select()?;
     let app = App::new()?;
-    // The real σ10 backdrop blur the app ships (appearance.rs REAL_BLUR on); MKV_BENCH_BLUR=0
-    // draws the faked glass instead.
+    // The real σ10 backdrop blur the app ships on Skia OpenGL; MKV_BENCH_BLUR=0 draws the faked
+    // glass instead.
     let blur = std::env::var_os("MKV_BENCH_BLUR").is_none_or(|v| v != "0");
     app.global::<Theme>().set_glass(blur);
     // Skia OpenGL, selected above, as the app sets it.

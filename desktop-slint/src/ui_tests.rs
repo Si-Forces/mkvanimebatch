@@ -3001,52 +3001,38 @@ fn every_text_token_meets_wcag_aa_on_every_surface_in_both_themes() {
             .copied()
             .chain([("warn 14%", theme.get_warn().transparentize(0.86))])
             .collect();
-        for (fill, float, behind, shadowed) in [
-            ("float", theme.get_float(), &sharp_all, false),
-            ("float (shadowed)", theme.get_float(), &sharp_all, true),
-            ("glass-float", theme.get_glass_float(), &blurred, false),
-            (
-                "glass-float (shadowed)",
-                theme.get_glass_float(),
-                &blurred,
-                true,
-            ),
-            (
-                "glass-float-dim",
-                theme.get_glass_float_dim(),
-                &blurred_dim,
-                false,
-            ),
-            (
-                "glass-float-dim (shadowed)",
-                theme.get_glass_float_dim(),
-                &blurred_dim,
-                true,
-            ),
-        ] {
-            for (under, below) in behind {
-                let pane = if shadowed {
-                    over_glass_shadows(float, *below, shadow, shadow_near)
-                } else {
-                    over(float, *below)
-                };
-                let mut backgrounds = vec![
-                    (format!("{fill} over {under}"), pane),
-                    (
-                        format!("glass-hi on {fill} over {under}"),
-                        over(theme.get_glass_hi(), pane),
-                    ),
-                ];
-                for (tint, tinted) in &pane_tints {
-                    backgrounds.push((
-                        format!("{tint} on {fill} over {under}"),
-                        over(*tinted, pane),
-                    ));
+        let mut pane_surfaces = Vec::new();
+        for shadowed in [false, true] {
+            let shade = if shadowed { " (shadowed)" } else { "" };
+            for (fill, float, behind) in [
+                ("float", theme.get_float(), &sharp_all),
+                ("glass-float", theme.get_glass_float(), &blurred),
+                ("glass-float-dim", theme.get_glass_float_dim(), &blurred_dim),
+            ] {
+                for (under, below) in behind {
+                    let pane = if shadowed {
+                        over_glass_shadows(float, *below, shadow, shadow_near)
+                    } else {
+                        over(float, *below)
+                    };
+                    pane_surfaces.push((format!("{fill}{shade} over {under}"), pane));
                 }
-                for (on, background) in backgrounds {
-                    for (text, color) in texts {
-                        pairs.push((text, on.clone(), color, background));
-                    }
+            }
+        }
+        for (label, pane) in pane_surfaces {
+            let mut backgrounds = vec![
+                (label.clone(), pane),
+                (
+                    format!("glass-hi on {label}"),
+                    over(theme.get_glass_hi(), pane),
+                ),
+            ];
+            for (tint, tinted) in &pane_tints {
+                backgrounds.push((format!("{tint} on {label}"), over(*tinted, pane)));
+            }
+            for (on, background) in backgrounds {
+                for (text, color) in texts {
+                    pairs.push((text, on.clone(), color, background));
                 }
             }
         }
@@ -3511,8 +3497,8 @@ fn the_toggle_and_ctrl_t_flip_the_theme_and_save_the_choice() {
 
 /// The Appearance menu's two reduced effects apply at once and are saved with the theme: Reduce
 /// transparency disables the real blur (`Theme.glass`) and solidifies the panes, Reduce motion
-/// stops the spinners. OpenGL draws the real σ10 blur (`appearance::REAL_BLUR` on) when
-/// transparency is not reduced; the software renderer draws the faked glass (`Theme.glass` off).
+/// stops the spinners. OpenGL draws the real σ10 blur when transparency is not reduced; the
+/// software renderer draws the faked glass (`Theme.glass` off).
 #[test]
 fn the_reduced_effects_apply_at_once_and_are_saved() {
     use crate::appearance::Appearance;

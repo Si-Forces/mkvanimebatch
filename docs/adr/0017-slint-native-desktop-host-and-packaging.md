@@ -132,6 +132,8 @@ Both flicker while resizing under Xwayland and are smooth on native Wayland. X11
 
 ## Amendment — 2026-10-27 (the faked glass ships until the gate)
 
+> **Replaced** by the 2026-12-07 amendment below (real blur σ10 ships); body preserved as history.
+
 **The real blur hides what the glass should show.** P6 (#139) drew Slint's `backdrop-blur` (σ30, Skia OpenGL) on the Log drawer, the settings sheet and the dialog card. Over the queue it smears the rows into one colour, where the webview's faked glass (`--float` at 95%, no blur) lets them show through sharp; the maintainer preferred the webview's look. It also missed decision 8's glass numbers on the target laptop, in the FrameStats bench's provisional read: about 51.5 fps on average and 32–35 fps at the 1% low, against at least 50 and 45, while the same scene without the blur drew 57–58 and 40–44 (#142).
 
 **Decision.** The Slint host ships the faked glass on every renderer, as the webview does and as decision 3 already asks of the software fallback. The real blur stays in the code behind one switch (`REAL_BLUR` in `desktop-slint/src/appearance.rs`, off) with its own thinner fills and their contrast tests, and the FrameStats bench draws it with `MKV_BENCH_BLUR=1`. P9's gate (#142) decides whether it comes back, on Slint 1.19.
@@ -150,6 +152,8 @@ Both flicker while resizing under Xwayland and are smooth on native Wayland. X11
 - The renderer fallback amendment's third point no longer holds: a window that fails to be created in `about_to_wait` now ends the loop with its error (`i-slint-backend-winit-1.19.0/event_loop.rs:253-256`), so `run()` returns it on both paths. The host's detection is unchanged; the 2 s watchdog stays as the backstop. `renderer-skia-opengl` still enables Skia's default `wgpu-30` and `softbuffer` (`i-slint-backend-winit-1.19.0/Cargo.toml:82-86` maps it to `i-slint-renderer-skia/default`, which is those two: `i-slint-renderer-skia-1.19.0/Cargo.toml:45-48`), so the first point holds.
 
 ## Amendment — 2026-11-27 (Linux packaging and preview identity)
+
+> **Preview phase ended at the switch**: `mkv-anime-batch-slint`, `slint-preview.N`, and `.github/workflows/slint-prerelease.yml` were retired; pre-releases (`v2.0.0-rc.N`) now go through `.github/workflows/release.yml` (2026-12-07 amendment).
 
 Settled for P8 (#141), refining decisions 6 and 7:
 
@@ -203,7 +207,8 @@ Two faked runs failed P2's own `budget_frame` with one late frame each; that bud
 
 **Decision.**
 
-- **Real blur σ10 ships.** `REAL_BLUR` is on (`desktop-slint/src/appearance.rs`) and `Theme.glass-blur` is `10px` (`desktop-slint/ui/theme.slint`, σ10 at scale 1) on Skia OpenGL. The faked glass stays only for the software renderer (decision 3) and Reduce transparency (solid panes, the opt-out).
+- **Real blur σ10 ships.** `Appearance::glass` (`desktop-slint/src/appearance.rs`, with the `REAL_BLUR` gate removed) enables `Theme.glass-blur: 10px` (`desktop-slint/ui/theme.slint`, σ10 at scale 1) on Skia OpenGL whenever transparency is not reduced. The faked glass stays only for the software renderer (decision 3) and Reduce transparency (solid panes, the opt-out).
+- **CI folded back into `workspace-checks`.** Closing the 2026-10-23 CI amendment, the separate `desktop-slint` job, `skip-desktop-slint` input, and `windows-desktop` job are removed; `workspace-checks` builds and tests the whole workspace including `mkv-anime-batch` and `mkv-anime-batch-ui` on Linux and Windows.
 - **Decision 8's bound is unchanged** (≥ 50 fps average and ≥ 45 fps 1% low on the OpenGL path with no other window animating).
 - **Switch candidate and gate split.** A **switch candidate** in decision 8 is a `v2.0.0-rc.N` tag built and published through `release.yml`, with `v2.0.0` tagged on the commit of the last rc that passes (a fix in between cuts `rc.N+1`; before-merge items re-run only if the fix touches UI or rendering code):
   - **Before merge**, on a release build of the branch on the target laptop with no other window animating (recorded in the PR body): the `queue_scroll` bench, the title bar on Wayland and Xwayland, 50 start/close cycles on each of Wayland, Xwayland and forced software, a cold-start run after `drop_caches` (recorded, not blocking), and the maintainer's Orca pass.

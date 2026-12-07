@@ -234,8 +234,8 @@ pub struct ModeView {
     pub scan: ScanView,
     /// Changes whenever the manifest behind `rows` is replaced.
     pub manifest_rev: u64,
-    /// Shared, so a copy of an unchanged mode, such as the one a webview adapter keeps to diff
-    /// against, is a pointer copy. Serializes as the list itself.
+    /// Shared, so a copy of an unchanged mode (such as a view keeping the previous state to diff
+    /// against) is a pointer copy. Serializes as the list itself.
     pub rows: Arc<Vec<Row>>,
     pub vanished_selected_ids: Vec<String>,
     /// Track Assignments by item ID (remux only).

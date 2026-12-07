@@ -1,6 +1,13 @@
 # desktop-slint/CLAUDE.md
 
-Native Slint desktop host (`mkv-anime-batch` + generated `mkv-anime-batch-ui`, ADR-0017). See `crates/mkv-desktop-core/CLAUDE.md` for the View State `SlintPublisher` renders, `desktop-slint/CONTEXT.md` for Desktop Application glossary terms, and `PARITY.md` for capabilities and Intents.
+Native Slint desktop host (`mkv-anime-batch` + generated `mkv-anime-batch-ui`, ADR-0017). Read `crates/mkv-desktop-core/CLAUDE.md` when touching bridge contracts, View State, or Intents; see `desktop-slint/CONTEXT.md` for Desktop Application glossary terms and `PARITY.md` for capabilities and release gates.
+
+## Host & view contracts
+
+- **Thin view (ADR-0016 S4c & 2026-12-05 amendment)**: render published Desktop Core state and send Intents without duplicating queue, log, or formatting logic; the Episode Inspector sends `AssignSubtitle` as typed (core builds the Track Assignment) and `ClearTrack`. View-local state is strictly UI-only (filter chip, drawer, scroll, hold-to-repeat, pending Run lock, focus restoration). Every displayed value comes from the core; host texts are limited to the kinds ADR-0016 allows, and any new format of a published value goes to the core.
+- **Intent ordering** (`src/intents.rs`): window callbacks call `CoreHandle::dispatch` directly on the UI thread so Intents arrive in user order while responses await on the Tokio runtime; `ClearCache` holds subsequent Intents until answered so they do not race ahead.
+- **Draft sync** (`src/settings.rs`, `PendingEdits`): publications never overwrite a focused field or a key with an in-flight edit; once the last pending edit for a key completes, a refusal restores the published value even into a focused field, while blur or a `false` no-op on normalized keys (`complexity`) restores the clamped value.
+- **Linux bundle builds**: after `cargo build --release --locked -p mkv-anime-batch`, run `cargo deb -p mkv-anime-batch --no-build`, `cargo generate-rpm -p desktop-slint`, or `desktop-slint/packaging/build-appimage.sh <version> <binary> <out-dir>` (requires `appimagetool` and the type-2 runtime; see `.github/workflows/release.yml`).
 
 ## Gotchas
 
