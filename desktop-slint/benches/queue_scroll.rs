@@ -42,14 +42,14 @@
 //! for the list's filter (`match`), and with rows mapped for a filter changed since, which `put`
 //! maps again under the lock (`remap`; `remap` minus `match` is that mapping's cost).
 //! Run it with no other window animating (#250). Budget (#135): publication p99 < 4 ms, and no
-//! frame over 16.7 ms, read as no render over 16.7 ms and no missed vsync. A provisional read of
-//! ADR-0017 decision 8's glass numbers (`glass_provisional`): the glass third at 50 fps or more on
-//! average and 45 fps or more at its 1% low. Provisional, not the gate: decision 8 keeps the
-//! drawer open for the whole 30 s with the real core publishing at 15 Hz, where this opens it for a
-//! third, under synthetic churn and telemetry; P9 (#142) runs the gate itself. Decision 8 defines
-//! its numbers on the shipped real σ10 blur (`glass_frame=blur:1` in the line); `MKV_BENCH_BLUR=0`
-//! reads the faked glass by the same numbers. The line ends with
-//! PASS or FAIL for each, or INSUFFICIENT when the run has too few samples to judge it (under two
+//! frame over 16.7 ms, read as no render over 16.7 ms and no missed vsync. ADR-0017 decision 8's
+//! glass numbers (`glass_provisional`, a name kept so earlier logs compare): the glass third at
+//! 50 fps or more on average and 45 fps or more at its 1% low. This is the gate's own measurement:
+//! the ADR's 2026-12-07 amendment made this bench's workload (the drawer open for the middle third,
+//! under synthetic churn and telemetry) decision 8's, in place of the drawer open for the whole
+//! 30 s with the real core publishing. Decision 8 defines its numbers on the shipped real σ10 blur
+//! (`glass_frame=blur:1` in the line); `MKV_BENCH_BLUR=0` reads the faked glass by the same
+//! numbers. The line ends with PASS or FAIL for each, or INSUFFICIENT when the run has too few samples to judge it (under two
 //! publications, no frame, no glass frame). The floor only catches an empty or one-hop run: a
 //! handful of samples still reads PASS or FAIL, so read the counts beside a verdict.
 
@@ -496,7 +496,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let glass_render_max = glass_renders.iter().copied().fold(0.0, f64::max);
                 let glass_over_vsync = glass_intervals.iter().filter(|&&i| i > 25.0).count();
                 let (glass_avg, glass_low) = fps(&glass_intervals);
-                // ADR-0017 decision 8's glass numbers, read provisionally (see the header).
+                // ADR-0017 decision 8's glass numbers (see the header).
                 let glass_gate = glass_avg >= 50.0 && glass_low >= 45.0;
                 let rescan_ms = run_rescan.lock().unwrap().map_or(f64::NAN, |(took, _)| took);
                 let (rescan_render, rescan_interval) = rescan_frame.unwrap_or((f64::NAN, f64::NAN));
