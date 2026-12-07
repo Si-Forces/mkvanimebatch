@@ -95,7 +95,10 @@ export global Theme {
     // shadows behind translucent fills, which darkens the light pane; 78% (`0xc7`) is the thinnest
     // light fill that keeps every text token >= 4.5:1 under those shadows over what the σ10 blur
     // leaves behind (the wallpaper, the panes and their tints) with the pane's tints on top; dark
-    // stays >= 4.8:1 down to 65% (`0xa6`, unshadowed top edge is the harder case there).
+    // stays >= 4.8:1 down to 65% (`0xa6`, unshadowed top edge is the harder case there). That test
+    // assumes the σ10 blur averages the rows' text and small shapes away; a 20% residual model
+    // would need 85% light / 75% dark (worst 4.27:1 light, 4.09:1 dark here), and the maintainer
+    // kept 78% / 65% by eye (2026-12-07) against an 85% / 75% build.
     out property <color> glass-float: dark ? #1a1f27a6 : #fafbfdc7;
     // The same under the modal dimmer (the sheet, and a dialog over it, with two dimmers behind):
     // the dimmer darkens what the blur hands the light pane, so 90% light (`0xe6`) keeps >= 4.5:1
