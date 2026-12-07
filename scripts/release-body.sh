@@ -12,10 +12,7 @@
 #       Print the notes of the "## <version>" section: the intro and the
 #       "### Downloads" subsection are dropped, other "###" headings become "##".
 #   scripts/release-body.sh page <version> <bundle-dir> [notes-file]
-#       Print the full release page. Needs WEBKIT, JSC and GTK in the environment.
-#   scripts/release-body.sh prerelease-page <tag> <bundle-dir> [cargo-toml]
-#       Print the Slint preview pre-release page for tag slint-preview.<N>.
-#       Needs TRACKING_ISSUE (a positive GitHub issue number) in the environment.
+#       Print the full release page for <version>.
 #
 # <version> has no leading "v" and is matched literally against the heading.
 
@@ -52,17 +49,14 @@ notes() {
 }
 
 page() {
-  local version="$1" dir="$2" file="$3" notes_text f
-  for var in WEBKIT JSC GTK; do
-    if [ -z "${!var:-}" ]; then
-      echo "::error::$var is not set" >&2
-      return 1
-    fi
-  done
+  local version="$1" dir="$2" file="$3" notes_text f deb rpm appimage
+
+  deb="mkv-anime-batch_${version}_amd64.deb"
+  rpm="mkv-anime-batch-${version}-1.x86_64.rpm"
+  appimage="mkv-anime-batch-${version}-x86_64.AppImage"
 
   # The table below names these files; fail if the bundles came out under other names.
-  for f in "MKV_Anime_Batch_${version}_amd64.AppImage" "MKV_Anime_Batch_${version}_amd64.deb" \
-           "MKV_Anime_Batch-${version}-1.x86_64.rpm"; do
+  for f in "$deb" "$rpm" "$appimage"; do
     if [ ! -e "$dir/$f" ]; then
       echo "::error::expected bundle $dir/$f is missing" >&2
       return 1
@@ -89,12 +83,11 @@ MKV Anime Batch is a desktop app and a command-line tool (`mkv-cli`) that remux 
 | File | Description |
 |------|-------------|
 EOF
-  printf '| `MKV_Anime_Batch_%s_amd64.AppImage` | Desktop app for any distribution |\n' "$version"
-  printf '| `MKV_Anime_Batch_%s_amd64.deb` | Desktop app for Debian and Ubuntu |\n' "$version"
-  printf '| `MKV_Anime_Batch-%s-1.x86_64.rpm` | Desktop app for Fedora and RHEL |\n' "$version"
+  printf '| `%s` | Desktop app, portable AppImage (`glibc` 2.39+) |\n' "$appimage"
+  printf '| `%s` | Desktop app for Debian 13+ and Ubuntu 24.04+ |\n' "$deb"
+  printf '| `%s` | Desktop app for Fedora 40+ |\n' "$rpm"
   cat <<'EOF'
 | `mkv-cli-x86_64-unknown-linux-gnu.tar.gz` | Command-line tool |
-| `APPIMAGE-RUNTIME.txt` | GTK and WebKitGTK versions bundled in the AppImage |
 
 Each CLI archive has a `.sha256` file. There is no macOS build.
 
@@ -102,8 +95,7 @@ Each CLI archive has a `.sha256` file. There is no macOS build.
 
 - `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.download/)), and `ffmpeg` with `libopus` ([FFmpeg](https://ffmpeg.org/)), all on your `PATH`.
 - The Windows MKVToolNix installer does not add itself to `PATH`. Add `C:\Program Files\MKVToolNix` yourself.
-- The Windows desktop app needs the Microsoft Edge WebView2 Runtime, which current Windows includes.
-- On Linux, run `chmod +x` on the AppImage before starting it.
+- On Linux, the `.deb` and `.rpm` declare their required system libraries. The AppImage bundles no shared libraries: run `chmod +x` on it first, and it requires `glibc` and `libstdc++` at least as new as Ubuntu 24.04's (`glibc` 2.39+), with OpenGL/EGL, Wayland or X11, `xkbcommon`, `fontconfig`, `freetype`, and `harfbuzz` installed.
 
 ## Quick start (CLI)
 
@@ -124,114 +116,6 @@ The full option list is in the [README](https://github.com/Si-Forces/mkvanimebat
 
 EOF
   printf '%s\n\n' "$notes_text"
-  cat <<'EOF'
-## AppImage bundled runtime
-
-The AppImage ships its own GTK and WebKitGTK instead of the host's, and they decide how its window renders ([ADR-0015](https://github.com/Si-Forces/mkvanimebatch/blob/main/docs/adr/0015-per-package-webkitgtk-dmabuf-renderer-scoping.md)). If it crashes at startup or shows a blank window, run it with `WEBKIT_DISABLE_DMABUF_RENDERER=1`. This build bundles:
-
-| Library | Version |
-|---------|---------|
-EOF
-  printf '| `libwebkit2gtk-4.1.so.0` | `%s` |\n' "$WEBKIT"
-  printf '| `libjavascriptcoregtk-4.1.so.0` | `%s` |\n' "$JSC"
-  printf '| `libgtk-3.so.0` | `%s` |\n' "$GTK"
-}
-
-prerelease_page() {
-  local tag="$1" dir="$2" cargo_toml="$3" n cargo_version file_ver deb rpm appimage f
-  if [[ ! "$tag" =~ ^slint-preview\.([0-9]+)$ ]]; then
-    echo "::error::the pre-release tag is not of the form slint-preview.<N>" >&2
-    return 1
-  fi
-  n="${BASH_REMATCH[1]}"
-
-  if [ -z "${TRACKING_ISSUE:-}" ]; then
-    echo "::error::TRACKING_ISSUE is not set" >&2
-    return 1
-  fi
-  if [[ ! "$TRACKING_ISSUE" =~ ^[1-9][0-9]*$ ]]; then
-    echo "::error::TRACKING_ISSUE must be a positive issue number" >&2
-    return 1
-  fi
-
-  if [ ! -f "$cargo_toml" ] || [ ! -r "$cargo_toml" ]; then
-    echo "::error::could not read $cargo_toml" >&2
-    return 1
-  fi
-  cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$cargo_toml")"
-  cargo_version="${cargo_version%%$'\n'*}"
-  if [ -z "$cargo_version" ]; then
-    echo "::error::could not read workspace version from $cargo_toml" >&2
-    return 1
-  fi
-  file_ver="${cargo_version}-slint.${n}"
-
-  deb="mkv-anime-batch-slint_${file_ver}_amd64.deb"
-  rpm="mkv-anime-batch-slint-${file_ver}-1.x86_64.rpm"
-  appimage="mkv-anime-batch-slint-${file_ver}-x86_64.AppImage"
-  for f in "$deb" "$rpm" "$appimage" SHA256SUMS; do
-    if [ ! -e "$dir/$f" ]; then
-      echo "::error::expected bundle $dir/$f is missing" >&2
-      return 1
-    fi
-  done
-
-  cat <<'EOF'
-This pre-release is a Linux preview of the native Slint desktop app (`mkv-anime-batch-slint`), built to test it — especially on NVIDIA GPUs — before it replaces the Tauri / WebKitGTK desktop app.
-
-It installs side-by-side with the existing `mkv-anime-batch` package under the launcher name **MKV Anime Batch (Slint preview)**, sharing configuration and logs under `com.mkvanimebatch.desktop`.
-
-## Downloads
-
-| File | Description |
-|------|-------------|
-EOF
-  printf '| `%s` | Desktop app for Debian and Ubuntu (x86_64) |\n' "$deb"
-  printf '| `%s` | Desktop app for Fedora (x86_64) |\n' "$rpm"
-  printf '| `%s` | Portable AppImage for Linux (x86_64) |\n' "$appimage"
-  cat <<'EOF'
-| `SHA256SUMS` | SHA-256 checksums for the packages above |
-
-## Install
-
-```bash
-# Verify checksums (optional)
-sha256sum --ignore-missing -c SHA256SUMS
-
-# Debian / Ubuntu
-EOF
-  printf 'sudo apt install ./%s\n\n' "$deb"
-  cat <<'EOF'
-# Fedora
-EOF
-  printf 'sudo dnf install ./%s\n\n' "$rpm"
-  cat <<'EOF'
-# AppImage
-EOF
-  printf 'chmod +x %s\n' "$appimage"
-  printf './%s\n' "$appimage"
-  cat <<'EOF'
-```
-
-External media tools are still required on your `PATH`: `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.download/)), and `ffmpeg` with `libopus` ([FFmpeg](https://ffmpeg.org/)).
-
-## Supported systems
-
-Built on Ubuntu 24.04 (`glibc` 2.39): **Ubuntu 24.04+**, **Debian 13+**, and **Fedora 40+** (`glibc` 2.39+) on `x86_64`. The `.deb` and `.rpm` declare their required system libraries; the AppImage bundles no shared libraries and expects them to be installed on the host.
-
-## Tester checklist
-
-- [ ] Launches cleanly (from the application menu and/or terminal)
-- [ ] Custom title bar works (drag, resize, minimize, maximize, close, theme and Appearance menu)
-- [ ] Both **Remux** and **Extract** modes scan and display a folder
-- [ ] One batch run completes cleanly
-- [ ] Note whether OpenGL started directly or it fell back to the software renderer — check stderr or `$XDG_DATA_HOME/com.mkvanimebatch.desktop/logs/mkv-anime-batch.log` (`~/.local/share` when `XDG_DATA_HOME` is unset). `MKV_RENDERER=software` forces software mode and `MKV_RENDERER=opengl` retries OpenGL. The offer to restart in software mode after an OpenGL failure needs `zenity` or `kdialog`; without either the app just exits, so retry with `MKV_RENDERER=software`.
-
-## Reporting results
-
-EOF
-  printf 'Please post your distro, desktop/session (Wayland or X11), GPU and driver version, and checklist results in [#%s](https://github.com/Si-Forces/mkvanimebatch/issues/%s).\n\n' \
-    "$TRACKING_ISSUE" "$TRACKING_ISSUE"
   cat <<'EOF'
 ## Built with Slint
 
@@ -290,12 +174,8 @@ case "${1:-}" in
     [ $# -ge 3 ] && [ $# -le 4 ] || { echo "usage: $0 page <version> <bundle-dir> [notes-file]" >&2; exit 2; }
     page "$2" "$3" "${4:-$root/docs/release-notes.md}"
     ;;
-  prerelease-page)
-    [ $# -ge 3 ] && [ $# -le 4 ] || { echo "usage: $0 prerelease-page <tag> <bundle-dir> [cargo-toml]" >&2; exit 2; }
-    prerelease_page "$2" "$3" "${4:-$root/Cargo.toml}"
-    ;;
   *)
-    echo "usage: $0 check <tag> <commit> | notes <version> [notes-file] | page <version> <bundle-dir> [notes-file] | prerelease-page <tag> <bundle-dir> [cargo-toml]" >&2
+    echo "usage: $0 check <tag> <commit> | notes <version> [notes-file] | page <version> <bundle-dir> [notes-file]" >&2
     exit 2
     ;;
 esac

@@ -11,8 +11,7 @@ inputs:
     required: true
   install-recommends:
     description: >
-      "true" to install recommended packages too. The release AppImage bundles what is
-      installed, so its build keeps them; test jobs skip them to download less.
+      "true" to install recommended packages too; default skips them to download less.
     default: "false"
 
 runs:

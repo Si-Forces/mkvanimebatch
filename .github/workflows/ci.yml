@@ -12,17 +12,12 @@ on:
       - main
   workflow_dispatch:
   # release.yml runs this workflow as its verification stage, with a longer Windows
-  # timeout for its usually cold cache. PR CI leaves it unset and gets 20 minutes.
+  # timeout for its usually cold cache. PR CI leaves it unset and gets 30 minutes.
   workflow_call:
     inputs:
       windows-timeout:
         description: timeout-minutes for the Windows leg.
         type: number
-      # release.yml sets it, so the unreleased Slint port never gates a Tauri release (#133).
-      skip-desktop-slint:
-        description: Skip the Slint desktop host job.
-        type: boolean
-        default: false
 
 # A called workflow sees the caller's github context, so without the "ci-" prefix this
 # group would equal release.yml's own, and GitHub would cancel the run as a concurrency deadlock.
@@ -45,10 +40,9 @@ jobs:
   workspace-checks:
     name: Rust Workspace (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Warm runs take 2-3 minutes and a cold Windows run about 7.5. The apt step once stalled
-    # for 30 minutes; without a timeout GitHub waits 6 hours. The "|| 20" keeps a matrix
-    # entry without a timeout from silently getting those 6 hours.
-    timeout-minutes: ${{ matrix.timeout || 20 }}
+    # Warm runs take a few minutes; a cold Slint + Skia build needs more headroom. The "|| 30"
+    # keeps a matrix entry without a timeout from silently getting GitHub's 6-hour default.
+    timeout-minutes: ${{ matrix.timeout || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -73,13 +67,15 @@ jobs:
       - name: Set up the build directory
         uses: ./.github/actions/setup-build-dir
 
+      # Skia links libstdc++, fontconfig, freetype and harfbuzz; EGL, Wayland, X11 and xkbcommon
+      # are loaded at run time.
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         uses: ./.github/actions/install-linux-deps
         with:
           packages: >-
-            build-essential curl wget file libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev
-            libayatana-appindicator3-dev librsvg2-dev patchelf ffmpeg mkvtoolnix
+            build-essential curl libfontconfig-dev libfreetype-dev libharfbuzz-dev
+            ffmpeg mkvtoolnix
 
       # rustup ships on the runner images, so this needs no third-party action.
       - name: Install Rust stable
@@ -100,112 +96,6 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: ${{ env.BUILD_DIR }}
         run: cargo fmt --all -- --check
-
-      - name: Run Clippy linter
-        working-directory: ${{ env.BUILD_DIR }}
-        run: cargo clippy --workspace --exclude mkv-anime-batch-slint --exclude mkv-anime-batch-slint-ui --all-targets -- -D warnings
-
-      # The Desktop Core stays toolkit-agnostic (ADR-0016 decision 1). `--target all` resolves every
-      # target's dependencies, Windows' too, so one Linux run checks them all. The tree is captured
-      # first, so a failing `cargo tree` fails the step and `grep -q` cannot SIGPIPE it under
-      # pipefail.
-      - name: Check the Desktop Core does not depend on a UI toolkit (all targets)
-        if: runner.os == 'Linux'
-        shell: bash
-        working-directory: ${{ env.BUILD_DIR }}
-        run: |
-          deps="$(cargo tree -p mkv-desktop-core -e normal --target all --prefix none)"
-          if grep -qiE '^(tauri|tao|wry|slint|i-slint|winit|skia|glutin|softbuffer|wgpu|femtovg)[ -]' <<< "$deps"; then
-            echo "::error::mkv-desktop-core depends on a UI toolkit (tauri, tao, wry, slint, winit, skia, glutin, softbuffer, wgpu or femtovg); ADR-0016 keeps the Desktop Core toolkit-agnostic."
-            exit 1
-          fi
-
-      # `MKV_REQUIRE_MEDIA_TOOLS=1` makes the real-media regression fail instead of
-      # skipping when FFmpeg/MKVToolNix are missing. Windows keeps the local skip.
-      - name: Run Rust workspace unit and integration tests
-        working-directory: ${{ env.BUILD_DIR }}
-        env:
-          MKV_REQUIRE_MEDIA_TOOLS: ${{ runner.os == 'Linux' && '1' || '' }}
-        run: cargo test --workspace --exclude mkv-anime-batch-slint --exclude mkv-anime-batch-slint-ui
-
-      # The real-media bench never runs a cell here: it runs its self-check asserts, then skips
-      # because MKV_BENCH_CORPUS is unset. `cargo test --workspace` does not build bench targets.
-      - name: Self-check the real-media bench (Linux only)
-        if: runner.os == 'Linux'
-        working-directory: ${{ env.BUILD_DIR }}
-        run: cargo test -p mkv-core --bench bench_real_media
-
-      - name: Build Standalone mkv-cli Binary (Release)
-        working-directory: ${{ env.BUILD_DIR }}
-        run: cargo build --release -p mkv-cli
-
-      - name: Smoke Test CLI Executable
-        shell: bash
-        working-directory: ${{ env.BUILD_DIR }}
-        run: |
-          CLI="./target/release/mkv-cli${{ runner.os == 'Windows' && '.exe' || '' }}"
-          test -s "$CLI"
-          "$CLI" --help >/dev/null
-          EMPTY="$(mktemp -d 2>/dev/null || mktemp -d -t 'empty')"
-          trap 'rm -rf "$EMPTY"' EXIT
-          "$CLI" --plan --no-cache --input-dir "$EMPTY" > "$EMPTY/manifest.json"
-          grep -q '"version": 2' "$EMPTY/manifest.json"
-          grep -q '"items": \[\]' "$EMPTY/manifest.json"
-
-  # ────────────────────────────────────────────────────────────────────────────
-  # 1b. Slint Desktop Host (Linux Ubuntu 24.04 & Windows), ADR-0017
-  # ────────────────────────────────────────────────────────────────────────────
-  # The Slint port builds beside the Tauri app until the switch. Its own job and cache keep the
-  # Skia prebuilt download and the Slint tree out of workspace-checks. skia-bindings has the
-  # no-compile feature, so a failed prebuilt download fails the build instead of a source build.
-  desktop-slint:
-    name: Slint Desktop Host (${{ matrix.os }})
-    if: ${{ !inputs.skip-desktop-slint }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.timeout || 30 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-          - os: windows-2025
-            target: x86_64-pc-windows-msvc
-            timeout: ${{ inputs.windows-timeout }}
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up the build directory
-        uses: ./.github/actions/setup-build-dir
-
-      # Skia links libstdc++, fontconfig and freetype; the rest (EGL, Wayland, X11, xkbcommon)
-      # is loaded at run time.
-      - name: Install Linux system dependencies
-        if: runner.os == 'Linux'
-        uses: ./.github/actions/install-linux-deps
-        with:
-          packages: >-
-            build-essential libfontconfig-dev libfreetype-dev
-
-      - name: Install Rust stable
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update --component clippy --target "$TARGET"
-          rustup default stable
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: desktop-slint-${{ matrix.target }}
-          workspaces: ${{ env.BUILD_DIR }}
 
       # Cargo.lock must give gpu-allocator the `windows` crate wgpu-hal uses, or the Windows build
       # fails in wgpu-hal; a `cargo update` can quietly undo it (see desktop-slint/Cargo.toml).
@@ -240,53 +130,60 @@ jobs:
 
       - name: Run Clippy linter
         working-directory: ${{ env.BUILD_DIR }}
-        run: cargo clippy -p mkv-anime-batch-slint -p mkv-anime-batch-slint-ui --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run tests
-        working-directory: ${{ env.BUILD_DIR }}
-        run: cargo test -p mkv-anime-batch-slint -p mkv-anime-batch-slint-ui
-
-  # ────────────────────────────────────────────────────────────────────────────
-  # 2. Windows Desktop Release Build
-  # ────────────────────────────────────────────────────────────────────────────
-  # Runs beside workspace-checks rather than after it in the same job, so the Windows leg
-  # takes the longer of the two instead of their sum (about 3.5 minutes warm).
-  windows-desktop:
-    name: Desktop Release Build (windows-2025)
-    runs-on: windows-2025
-    # The trial measured 7 minutes cold and 3.5 warm.
-    timeout-minutes: ${{ inputs.windows-timeout || 20 }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # A Dev Drive copy of the workspace on Windows; cargo steps run in $BUILD_DIR.
-      - name: Set up the build directory
-        uses: ./.github/actions/setup-build-dir
-
-      # rustup ships on the runner images, so this needs no third-party action.
-      - name: Install Rust stable
+      # The Desktop Core stays toolkit-agnostic (ADR-0016 decision 1). `--target all` resolves every
+      # target's dependencies, Windows' too, so one Linux run checks them all. The tree is captured
+      # first, so a failing `cargo tree` fails the step and `grep -q` cannot SIGPIPE it under
+      # pipefail.
+      - name: Check the Desktop Core does not depend on a UI toolkit (all targets)
+        if: runner.os == 'Linux'
         shell: bash
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: ${{ env.BUILD_DIR }}
-
-      - name: Build Desktop App Binary (Windows Release)
         working-directory: ${{ env.BUILD_DIR }}
-        run: cargo build --release -p mkv-anime-batch
+        run: |
+          deps="$(cargo tree -p mkv-desktop-core -e normal --target all --prefix none)"
+          if grep -qiE '^(tauri|tao|wry|slint|i-slint|winit|skia|glutin|softbuffer|wgpu|femtovg)[ -]' <<< "$deps"; then
+            echo "::error::mkv-desktop-core depends on a UI toolkit (tauri, tao, wry, slint, winit, skia, glutin, softbuffer, wgpu or femtovg); ADR-0016 keeps the Desktop Core toolkit-agnostic."
+            exit 1
+          fi
+
+      # `MKV_REQUIRE_MEDIA_TOOLS=1` makes the real-media regression fail instead of
+      # skipping when FFmpeg/MKVToolNix are missing. Windows keeps the local skip.
+      - name: Run Rust workspace unit and integration tests
+        working-directory: ${{ env.BUILD_DIR }}
+        env:
+          MKV_REQUIRE_MEDIA_TOOLS: ${{ runner.os == 'Linux' && '1' || '' }}
+        run: cargo test --workspace
+
+      # The real-media bench never runs a cell here: it runs its self-check asserts, then skips
+      # because MKV_BENCH_CORPUS is unset. `cargo test --workspace` does not build bench targets.
+      - name: Self-check the real-media bench (Linux only)
+        if: runner.os == 'Linux'
+        working-directory: ${{ env.BUILD_DIR }}
+        run: cargo test -p mkv-core --bench bench_real_media
+
+      - name: Build Standalone mkv-cli Binary (Release)
+        working-directory: ${{ env.BUILD_DIR }}
+        run: cargo build --release -p mkv-cli
+
+      - name: Smoke Test CLI Executable
+        shell: bash
+        working-directory: ${{ env.BUILD_DIR }}
+        run: |
+          CLI="./target/release/mkv-cli${{ runner.os == 'Windows' && '.exe' || '' }}"
+          test -s "$CLI"
+          "$CLI" --help >/dev/null
+          EMPTY="$(mktemp -d 2>/dev/null || mktemp -d -t 'empty')"
+          trap 'rm -rf "$EMPTY"' EXIT
+          "$CLI" --plan --no-cache --input-dir "$EMPTY" > "$EMPTY/manifest.json"
+          grep -q '"version": 2' "$EMPTY/manifest.json"
+          grep -q '"items": \[\]' "$EMPTY/manifest.json"
 
   # ────────────────────────────────────────────────────────────────────────────
-  # 3. Frontend UI and Script Tests
+  # 2. Script and Workspace Invariant Tests
   # ────────────────────────────────────────────────────────────────────────────
-  ui-tests:
-    name: UI and Script Tests
+  script-tests:
+    name: Script Tests
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -318,15 +215,13 @@ jobs:
           printf '%s\n' "$jj_dir" >> "$GITHUB_PATH"
           "$jj_dir/jj" --version
 
-      - name: Run UI syntax checks and the UI and script tests
+      - name: Run script and workspace invariant tests
         env:
           MKV_REQUIRE_JJ: "1"
-        run: |
-          node --check desktop-tauri/ui/app.js
-          node --test scripts/*.test.js desktop-tauri/ui/*.test.js
+        run: node --test scripts/*.test.js
 
   # ────────────────────────────────────────────────────────────────────────────
-  # 4. Workflow Lint (actionlint, which also runs shellcheck on run: scripts)
+  # 3. Workflow Lint (actionlint, which also runs shellcheck on run: scripts)
   # ────────────────────────────────────────────────────────────────────────────
   workflow-lint:
     name: Workflow Lint
@@ -345,7 +240,7 @@ jobs:
           "$(go env GOPATH)/bin/actionlint"
 
   # ────────────────────────────────────────────────────────────────────────────
-  # 5. Security Audit (Cargo Audit with audit.toml)
+  # 4. Security Audit (Cargo Audit with audit.toml)
   # ────────────────────────────────────────────────────────────────────────────
   security-audit:
     name: Security Audit
@@ -366,11 +261,11 @@ jobs:
         run: cargo audit
 
   # ────────────────────────────────────────────────────────────────────────────
-  # 6. CI Completion Gate (Required Check Summary for Branch Protection)
+  # 5. CI Completion Gate (Required Check Summary for Branch Protection)
   # ────────────────────────────────────────────────────────────────────────────
   ci-status:
     name: CI Status Gate
-    needs: [workspace-checks, desktop-slint, windows-desktop, ui-tests, workflow-lint, security-audit]
+    needs: [workspace-checks, script-tests, workflow-lint, security-audit]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
@@ -378,10 +273,7 @@ jobs:
       - name: Evaluate status
         run: |
           if [ "${{ needs.workspace-checks.result }}" != "success" ] || \
-             { [ "${{ needs.desktop-slint.result }}" != "success" ] && \
-               [ "${{ needs.desktop-slint.result }}" != "skipped" ]; } || \
-             [ "${{ needs.windows-desktop.result }}" != "success" ] || \
-             [ "${{ needs.ui-tests.result }}" != "success" ] || \
+             [ "${{ needs.script-tests.result }}" != "success" ] || \
              [ "${{ needs.workflow-lint.result }}" != "success" ] || \
              [ "${{ needs.security-audit.result }}" != "success" ]; then
             echo "CI pipeline checks failed!"

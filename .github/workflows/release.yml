@@ -32,8 +32,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     # A release usually starts on a cold cache: Windows verify took up to 23.5 minutes (issue #95).
     with:
-      windows-timeout: 35
-      skip-desktop-slint: true
+      windows-timeout: 45
 
   # ────────────────────────────────────────────────────────────────────────────
   # 2. Release Notes and Version Check
@@ -93,7 +92,7 @@ jobs:
           key: x86_64-pc-windows-msvc
 
       - name: Compile mkv-cli (Release)
-        run: cargo build --release -p mkv-cli
+        run: cargo build --release --locked -p mkv-cli
 
       - name: Smoke-test mkv-cli
         shell: pwsh
@@ -120,42 +119,60 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 mkv-cli-x86_64-pc-windows-msvc.zip).Hash.ToLower()
           "$hash  mkv-cli-x86_64-pc-windows-msvc.zip" | Out-File -Encoding utf8 "mkv-cli-x86_64-pc-windows-msvc.zip.sha256"
 
-      # Not in install-action's manifest, so it falls back to cargo-binstall, which fetches
-      # Tauri's prebuilt cargo-tauri. If no prebuilt binary matches, cargo-binstall compiles
-      # it, which is as slow as the old cargo install. cargo-binstall reads "2" as ^2 (latest
-      # 2.x at build time), which excludes v3 pre-releases.
-      - name: Install tauri-cli
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: tauri-cli@2
-
-      - name: Build Tauri app
-        working-directory: desktop-tauri
-        run: cargo tauri build --no-bundle
+      - name: Compile mkv-anime-batch (Release)
+        run: cargo build --release --locked -p mkv-anime-batch
 
       # ── Package Windows Artifacts (Portable Zip & Standalone Exe) ────────────
       - name: Package Windows Desktop Artifacts
         shell: pwsh
         run: |
-          $ReleaseExe = Get-ChildItem -Path . -Filter "mkv-anime-batch.exe" -Recurse | Where-Object { $_.FullName -like "*release*" -and $_.FullName -notlike "*windows-artifacts*" } | Select-Object -First 1
-          if (-not $ReleaseExe) {
-            throw "mkv-anime-batch.exe not found after tauri build"
+          $ReleaseExe = "target\release\mkv-anime-batch.exe"
+          if (-not (Test-Path $ReleaseExe) -or (Get-Item $ReleaseExe).Length -eq 0) {
+            throw "mkv-anime-batch.exe not found or empty after release build"
           }
-          $ReleaseDir = $ReleaseExe.DirectoryName
-          $OutDir     = "windows-artifacts"
-          $StageDir   = "mkv-anime-batch-windows-x64"
+          $OutDir   = "windows-artifacts"
+          $StageDir = "mkv-anime-batch-windows-x64"
 
           New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
           New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
           # Copy single self-contained standalone executable
-          Copy-Item "$ReleaseDir\mkv-anime-batch.exe" "$OutDir\mkv-anime-batch.exe" -Force
+          Copy-Item $ReleaseExe "$OutDir\mkv-anime-batch.exe" -Force
 
-          # Copy main executable into portable package
-          Copy-Item "$ReleaseDir\mkv-anime-batch.exe" "$StageDir\" -Force
+          # Stage executable and license/OFL font texts into the portable zip
+          $StageFiles = @(
+            $ReleaseExe,
+            "LICENSE",
+            "desktop-slint\ui\fonts\OFL-JetBrainsMono.txt",
+            "desktop-slint\ui\fonts\OFL-Onest.txt",
+            "desktop-slint\ui\fonts\OFL-Unbounded.txt"
+          )
+          foreach ($Src in $StageFiles) {
+            if (-not (Test-Path $Src) -or (Get-Item $Src).Length -eq 0) {
+              throw "Missing or empty staged file: $Src"
+            }
+            Copy-Item $Src "$StageDir\" -Force
+          }
 
           # Create Portable Zip
           Compress-Archive -Path "$StageDir\*" -DestinationPath "$OutDir\MKV_Anime_Batch_Portable_win64.zip" -Force
+
+          # Verify portable zip contents
+          $VerifyDir = Join-Path $env:RUNNER_TEMP "verify-win-zip"
+          Remove-Item -Recurse -Force $VerifyDir -ErrorAction SilentlyContinue
+          Expand-Archive -Path "$OutDir\MKV_Anime_Batch_Portable_win64.zip" -DestinationPath $VerifyDir
+          foreach ($Expected in @(
+            "mkv-anime-batch.exe",
+            "LICENSE",
+            "OFL-JetBrainsMono.txt",
+            "OFL-Onest.txt",
+            "OFL-Unbounded.txt"
+          )) {
+            $Path = Join-Path $VerifyDir $Expected
+            if (-not (Test-Path $Path) -or (Get-Item $Path).Length -eq 0) {
+              throw "Portable zip missing or empty entry: $Expected"
+            }
+          }
 
           foreach ($Artifact in @(
             "$OutDir\mkv-anime-batch.exe",
@@ -191,13 +208,8 @@ jobs:
     name: Build — Linux
     needs: [verify, release-notes]
     runs-on: ubuntu-24.04
-    # Cold builds took 16-21 minutes (issue #95); the apt step alone is bounded at about 9.
-    timeout-minutes: 30
-    # The AppImage runtime versions the release body embeds; only this job can read them.
-    outputs:
-      webkit_version: ${{ steps.verify-linux.outputs.webkit_version }}
-      jsc_version: ${{ steps.verify-linux.outputs.jsc_version }}
-      gtk_version: ${{ steps.verify-linux.outputs.gtk_version }}
+    # A cold fat-LTO Slint + Skia release build can exceed 30 minutes; leave headroom.
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -206,15 +218,16 @@ jobs:
           persist-credentials: false
 
       # ── Linux system deps ─────────────────────────────────────────────────────
+      # Skia links libstdc++, fontconfig, freetype and harfbuzz. `rpm` provides
+      # /usr/lib/rpm/find-requires so cargo-generate-rpm inspects DT_NEEDED rather than
+      # ldd's Ubuntu-specific transitive libs.
       - name: Install Linux system dependencies
         uses: ./.github/actions/install-linux-deps
         with:
-          install-recommends: "true"
           packages: >-
-            build-essential curl wget file rpm libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev
-            libayatana-appindicator3-dev librsvg2-dev patchelf
+            build-essential curl libfontconfig-dev libfreetype-dev libharfbuzz-dev rpm
 
-      # ── Rust + Tauri ─────────────────────────────────────────────────────────
+      # ── Rust + Packaging Tools ───────────────────────────────────────────────
       # rustup ships on the runner images, so this needs no third-party action.
       - name: Install Rust stable
         shell: bash
@@ -229,8 +242,19 @@ jobs:
         with:
           key: x86_64-unknown-linux-gnu
 
+      - name: Install cargo-deb
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-deb@3.8.0
+
+      # Not in install-action's manifest, so it falls back to cargo-binstall at the pinned version.
+      - name: Install cargo-generate-rpm
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-generate-rpm@0.21.1
+
       - name: Compile mkv-cli (Release)
-        run: cargo build --release -p mkv-cli
+        run: cargo build --release --locked -p mkv-cli
 
       - name: Smoke-test mkv-cli
         run: |
@@ -252,132 +276,231 @@ jobs:
           cd ..
           sha256sum mkv-cli-x86_64-unknown-linux-gnu.tar.gz > mkv-cli-x86_64-unknown-linux-gnu.tar.gz.sha256
 
-      # Prebuilt via cargo-binstall; see the same step in build-windows.
-      - name: Install tauri-cli
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: tauri-cli@2
+      - name: Compile mkv-anime-batch (Release)
+        run: cargo build --release --locked -p mkv-anime-batch
 
-      # tauri.linux.conf.json is merged automatically when building on Linux.
-      - name: Build Tauri app
-        working-directory: desktop-tauri
-        run: cargo tauri build --bundles appimage,deb,rpm
-
-      # ── Flatten + Collect Bundles ────────────────────────────────────────────
-      - name: Collect Linux bundles
-        run: |
-          mkdir -p /tmp/linux-release
-          find target desktop-tauri -type f -name "*.AppImage" -exec cp {} /tmp/linux-release/ \;
-          find target desktop-tauri -type f -name "*.deb" -exec cp {} /tmp/linux-release/ \;
-          find target desktop-tauri -type f -name "*.rpm" -exec cp {} /tmp/linux-release/ \;
-          cp mkv-cli-x86_64-unknown-linux-gnu.tar.gz mkv-cli-x86_64-unknown-linux-gnu.tar.gz.sha256 /tmp/linux-release/
-          # Tauri keeps the spaces of productName, which GitHub would turn into dots on upload.
-          for f in /tmp/linux-release/*' '*; do
-            if [ -e "$f" ]; then mv "$f" "${f// /_}"; fi
-          done
-
-      - name: Verify Linux packages and record AppImage runtime
-        id: verify-linux
+      # ── Package Linux Bundles (deb, rpm, AppImage) ───────────────────────────
+      - name: Build deb, rpm and AppImage packages
+        id: package-linux
         shell: bash
         run: |
-          DEB="$(find /tmp/linux-release -name '*.deb' -print -quit)"
-          RPM="$(find /tmp/linux-release -name '*.rpm' -print -quit)"
-          APPIMAGE="$(find /tmp/linux-release -name '*.AppImage' -print -quit)"
-          test -n "$DEB" && test -n "$RPM" && test -n "$APPIMAGE"
-
-          dpkg-deb --contents "$DEB" > /tmp/deb-contents.txt
-          grep -q 'bin/mkv-anime-batch' /tmp/deb-contents.txt
-
-          rpm -qlp "$RPM" > /tmp/rpm-contents.txt
-          grep -q 'bin/mkv-anime-batch' /tmp/rpm-contents.txt
-
-          chmod +x "$APPIMAGE"
-          mkdir -p /tmp/appimage-contents
-          (cd /tmp/appimage-contents && "$APPIMAGE" --appimage-extract >/dev/null)
-          find /tmp/appimage-contents/squashfs-root -name 'mkv-anime-batch' -type f -print -quit | grep -q .
-
-          # The AppImage bundles its own GTK/WebKitGTK, copied off this runner,
-          # so its rendering behavior is decided by the runner image rather than
-          # by this repo. See ADR-0015: an AppImage whose WebKitGTK reaches the
-          # 2.54 transparent-window behavior inherits a rendering bug that the
-          # DMABUF workaround itself causes, on the NVIDIA hosts that still get
-          # it. Record what we actually bundled so a bad release is diagnosable
-          # instead of mysterious.
-          #
-          # Versions come from dpkg, not from the .so: the bundled libwebkit2gtk
-          # carries no greppable version string. Fail loudly rather than shipping
-          # a manifest with a blank version.
-          #
-          # `appdir` here is the extracted AppImage's root, not the AppImage
-          # runtime's own APPDIR env var, which apply_linux_env() keys the
-          # DMABUF scoping off (ADR-0015). The two are unrelated; keep them
-          # apart.
-          appdir=/tmp/appimage-contents/squashfs-root
-          libdir=$appdir/usr/lib
-          if [ ! -d "$appdir" ]; then
-            echo "::error::AppDir $appdir does not exist; the AppImage did not extract"
-            exit 1
+          version="${RELEASE_TAG#v}"
+          base="${version%%+*}"
+          # Pre-release tags (e.g. 2.0.0-rc.1) use `~` inside deb/rpm metadata so apt and dnf
+          # sort them below 2.0.0 (and RPM forbids '-' in Version), while keeping GitHub-safe '-'
+          # in the uploaded asset filenames (GitHub renames '~' on upload).
+          if [[ "$base" == *-* ]]; then
+            pkg_version="${base%%-*}~${base#*-}"
+            pkg_version="${pkg_version//-/.}"
+          else
+            pkg_version="$base"
           fi
-          manifest=/tmp/linux-release/APPIMAGE-RUNTIME.txt
+
+          dist=/tmp/linux-release
+          rm -rf "$dist"
+          mkdir -p "$dist"
+
+          deb="mkv-anime-batch_${version}_amd64.deb"
+          rpm="mkv-anime-batch-${version}-1.x86_64.rpm"
+          appimage="mkv-anime-batch-${version}-x86_64.AppImage"
+
+          cargo deb --no-build -p mkv-anime-batch --deb-version "$pkg_version" --output "$dist"
+          if [ "$pkg_version" != "$version" ]; then
+            mv "$dist/mkv-anime-batch_${pkg_version}_amd64.deb" "$dist/$deb"
+          fi
+
+          cargo generate-rpm -p desktop-slint -s "version = \"$pkg_version\"" -o "$dist"
+          if [ "$pkg_version" != "$version" ]; then
+            mv "$dist/mkv-anime-batch-${pkg_version}-1.x86_64.rpm" "$dist/$rpm"
+          fi
+
+          desktop-slint/packaging/build-appimage.sh target/release/mkv-anime-batch "$version" "$dist"
+          cp mkv-cli-x86_64-unknown-linux-gnu.tar.gz mkv-cli-x86_64-unknown-linux-gnu.tar.gz.sha256 "$dist/"
+
+          test -s "$dist/$deb"
+          test -s "$dist/$rpm"
+          test -s "$dist/$appimage"
 
           {
-            echo "AppImage bundled runtime"
-            echo "recorded: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "see docs/adr/0015-per-package-webkitgtk-dmabuf-renderer-scoping.md"
-            echo
-            printf '%-30s %-24s %s\n' SONAME VERSION BUNDLED
-          } > "$manifest"
+            echo "version=$version"
+            echo "pkg_version=$pkg_version"
+          } >> "$GITHUB_OUTPUT"
 
-          # Each entry is dpkg-package-name:soname. These are different namespaces:
-          # the soname is what we assert is bundled, the package name is what
-          # dpkg can report a version for. They are not interchangeable -- the
-          # soname base of libwebkit2gtk is `libwebkit2gtk-4.1`, but its Ubuntu
-          # 24.04 package is `libwebkit2gtk-4.1-0`, and `dpkg-query` on the
-          # former returns nothing at all rather than erroring. The third field
-          # names the step output this entry feeds, so the loop never has to
-          # re-derive identity from a soname after the fact.
-          for entry in \
-            "libwebkit2gtk-4.1-0:libwebkit2gtk-4.1.so.0:webkit_version" \
-            "libjavascriptcoregtk-4.1-0:libjavascriptcoregtk-4.1.so.0:jsc_version" \
-            "libgtk-3-0t64:libgtk-3.so.0:gtk_version"; do
-            pkg="${entry%%:*}"
-            rest="${entry#*:}"
-            soname="${rest%%:*}"
-            output="${rest##*:}"
+      - name: Verify deb package on Ubuntu 24.04
+        shell: bash
+        env:
+          VERSION: ${{ steps.package-linux.outputs.version }}
+          PKG_VERSION: ${{ steps.package-linux.outputs.pkg_version }}
+        run: |
+          deb="/tmp/linux-release/mkv-anime-batch_${VERSION}_amd64.deb"
+          deb_ver="$(dpkg-deb -f "$deb" Version)"
+          if [ "$deb_ver" != "$PKG_VERSION" ]; then
+            echo "::error::deb Version is '$deb_ver', expected '$PKG_VERSION'"
+            exit 1
+          fi
 
-            # Search the whole AppDir rather than one hardcoded libdir: the
-            # bundler's layout is not this file's to predict, and a wrong guess
-            # here would fail a release that is actually fine, for a reason that
-            # has nothing to do with the runtime it is trying to record.
-            if [ -e "$libdir/$soname" ] ||
-               [ -n "$(find "$appdir" -name "$soname" -print -quit 2>/dev/null)" ]; then
-              bundled=yes
-            else
-              bundled=NO
-            fi
-
-            version="$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null || true)"
-            if [ -z "$version" ]; then
-              echo "::error::could not determine the version of $pkg on the build runner"
-              exit 1
-            fi
-
-            printf '%-30s %-24s %s\n' "$soname" "$version" "$bundled" >> "$manifest"
-
-            # A missing bundle is not cosmetic. Without its own WebKitGTK the
-            # AppImage falls back to the host's, and on a host carrying the 2.54
-            # transparent-window behavior the DMABUF workaround this packaging
-            # applies on NVIDIA hosts becomes the cause of ADR-0015's rendering
-            # bug. Fail the release rather than shipping that silently.
-            if [ "$bundled" = "NO" ]; then
-              echo "::error::$soname is not bundled in the AppImage; it would fall back to the host runtime"
-              exit 1
-            fi
-
-            echo "$output=$version" >> "$GITHUB_OUTPUT"
+          for field in Replaces Conflicts; do
+            val="$(dpkg-deb -f "$deb" "$field")"
+            grep -qw "mkv-anime-batch-slint" <<< "$val" || { echo "::error::deb $field missing mkv-anime-batch-slint (got '$val')"; exit 1; }
           done
 
-          cat "$manifest"
+          deps="$(dpkg-deb -f "$deb" Depends)"
+          echo "Depends: $deps"
+          dep_names="$(printf '%s\n' "$deps" | tr ',|' '\n' | sed -E 's/^[[:space:]]*([^[:space:](]+).*/\1/')"
+          for pkg in libegl1 libgl1 libwayland-client0 libwayland-egl1 libx11-6 libx11-xcb1 libxcb1 libxcursor1 libxi6 libxkbcommon0 libxkbcommon-x11-0; do
+            grep -Fxq "$pkg" <<< "$dep_names" || { echo "::error::deb Depends missing $pkg"; exit 1; }
+          done
+
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends "$deb"
+
+          ldd_out="$(ldd /usr/bin/mkv-anime-batch)"
+          echo "$ldd_out"
+          if grep -q "not found" <<< "$ldd_out"; then
+            echo "::error::missing shared library in deb install"
+            exit 1
+          fi
+
+          test -x /usr/bin/mkv-anime-batch
+          files="$(dpkg -L mkv-anime-batch)"
+          echo "$files"
+          for expected in \
+            /usr/bin/mkv-anime-batch \
+            /usr/share/applications/mkv-anime-batch.desktop \
+            /usr/share/icons/hicolor/32x32/apps/mkv-anime-batch.png \
+            /usr/share/icons/hicolor/128x128/apps/mkv-anime-batch.png \
+            /usr/share/icons/hicolor/256x256/apps/mkv-anime-batch.png \
+            /usr/share/icons/hicolor/512x512/apps/mkv-anime-batch.png \
+            /usr/share/icons/hicolor/scalable/apps/mkv-anime-batch.svg \
+            /usr/share/doc/mkv-anime-batch/LICENSE \
+            /usr/share/doc/mkv-anime-batch/OFL-JetBrainsMono.txt \
+            /usr/share/doc/mkv-anime-batch/OFL-Onest.txt \
+            /usr/share/doc/mkv-anime-batch/OFL-Unbounded.txt; do
+            grep -Fxq "$expected" <<< "$files" || { echo "::error::missing $expected in deb package list"; exit 1; }
+            test -f "$expected" || { echo "::error::missing $expected on disk after deb install"; exit 1; }
+          done
+
+      - name: Verify rpm package in fedora:latest
+        shell: bash
+        env:
+          VERSION: ${{ steps.package-linux.outputs.version }}
+          PKG_VERSION: ${{ steps.package-linux.outputs.pkg_version }}
+        run: |
+          rpm_name="mkv-anime-batch-${VERSION}-1.x86_64.rpm"
+          docker run --rm -i \
+            -v /tmp/linux-release:/dist:ro \
+            -e "RPM_NAME=$rpm_name" \
+            -e "PKG_VERSION=$PKG_VERSION" \
+            fedora:latest bash -euo pipefail <<'EOF'
+          rpm_ver="$(rpm -qp --qf '%{VERSION}\n' "/dist/$RPM_NAME")"
+          if [ "$rpm_ver" != "$PKG_VERSION" ]; then
+            echo "::error::RPM Version is '$rpm_ver', expected '$PKG_VERSION'"
+            exit 1
+          fi
+
+          obsoletes="$(rpm -qp --obsoletes "/dist/$RPM_NAME")"
+          echo "Obsoletes: $obsoletes"
+          grep -qw "mkv-anime-batch-slint" <<< "$obsoletes" || { echo "::error::RPM Obsoletes missing mkv-anime-batch-slint"; exit 1; }
+
+          reqs="$(rpm -qpR "/dist/$RPM_NAME")"
+          echo "Requires:"
+          echo "$reqs"
+          sonames=(
+            libEGL.so.1
+            libGL.so.1
+            libwayland-client.so.0
+            libwayland-egl.so.1
+            libX11.so.6
+            libX11-xcb.so.1
+            libxcb.so.1
+            libXcursor.so.1
+            libXi.so.6
+            libxkbcommon.so.0
+            libxkbcommon-x11.so.0
+          )
+          for soname in "${sonames[@]}"; do
+            grep -Fxq "${soname}()(64bit)" <<< "$reqs" || { echo "::error::RPM Requires missing ${soname}()(64bit)"; exit 1; }
+          done
+
+          dnf install -y "/dist/$RPM_NAME"
+
+          ldconfig_libs="$(ldconfig -p | awk 'NR > 1 { print $1 }')"
+          for soname in "${sonames[@]}"; do
+            grep -Fxq "$soname" <<< "$ldconfig_libs" || { echo "::error::ldconfig -p missing $soname after RPM install"; exit 1; }
+          done
+
+          ldd_out="$(ldd /usr/bin/mkv-anime-batch)"
+          echo "$ldd_out"
+          if grep -q "not found" <<< "$ldd_out"; then
+            echo "::error::missing shared library in RPM install"
+            exit 1
+          fi
+
+          test -x /usr/bin/mkv-anime-batch
+          files="$(rpm -ql mkv-anime-batch)"
+          echo "$files"
+          for expected in \
+            /usr/bin/mkv-anime-batch \
+            /usr/share/applications/mkv-anime-batch.desktop \
+            /usr/share/icons/hicolor/32x32/apps/mkv-anime-batch.png \
+            /usr/share/icons/hicolor/128x128/apps/mkv-anime-batch.png \
+            /usr/share/icons/hicolor/256x256/apps/mkv-anime-batch.png \
+            /usr/share/icons/hicolor/512x512/apps/mkv-anime-batch.png \
+            /usr/share/icons/hicolor/scalable/apps/mkv-anime-batch.svg \
+            /usr/share/licenses/mkv-anime-batch/LICENSE \
+            /usr/share/licenses/mkv-anime-batch/OFL-JetBrainsMono.txt \
+            /usr/share/licenses/mkv-anime-batch/OFL-Onest.txt \
+            /usr/share/licenses/mkv-anime-batch/OFL-Unbounded.txt; do
+            grep -Fxq "$expected" <<< "$files" || { echo "::error::missing $expected in RPM package list"; exit 1; }
+            test -f "$expected" || { echo "::error::missing $expected on disk after RPM install"; exit 1; }
+          done
+          EOF
+
+      - name: Verify AppImage contents
+        shell: bash
+        env:
+          VERSION: ${{ steps.package-linux.outputs.version }}
+        run: |
+          appimage="/tmp/linux-release/mkv-anime-batch-${VERSION}-x86_64.AppImage"
+          extract_dir="$(mktemp -d)"
+          trap 'rm -rf "$extract_dir"' EXIT
+          (cd "$extract_dir" && "$appimage" --appimage-extract > /dev/null)
+
+          root="$extract_dir/squashfs-root"
+          test -x "$root/AppRun"
+          test -x "$root/usr/bin/mkv-anime-batch"
+          for expected in \
+            mkv-anime-batch.desktop \
+            mkv-anime-batch.png \
+            usr/share/applications/mkv-anime-batch.desktop \
+            usr/share/icons/hicolor/32x32/apps/mkv-anime-batch.png \
+            usr/share/icons/hicolor/128x128/apps/mkv-anime-batch.png \
+            usr/share/icons/hicolor/256x256/apps/mkv-anime-batch.png \
+            usr/share/icons/hicolor/512x512/apps/mkv-anime-batch.png \
+            usr/share/icons/hicolor/scalable/apps/mkv-anime-batch.svg \
+            usr/share/doc/mkv-anime-batch/LICENSE \
+            usr/share/doc/mkv-anime-batch/OFL-JetBrainsMono.txt \
+            usr/share/doc/mkv-anime-batch/OFL-Onest.txt \
+            usr/share/doc/mkv-anime-batch/OFL-Unbounded.txt; do
+            test -f "$root/$expected" || { echo "::error::missing $expected in AppImage"; exit 1; }
+          done
+
+          # AppRun must run the binary beside it, not one under an inherited APPDIR.
+          # It passes the environment and arguments on untouched.
+          cat > "$root/usr/bin/mkv-anime-batch" <<'STUB'
+          #!/bin/sh
+          echo "APPRUN-OK $APPDIR $*"
+          STUB
+          APPDIR=/nonexistent "$root/AppRun" a b | grep -Fxq "APPRUN-OK /nonexistent a b" || {
+            echo "::error::AppRun did not run its own binary with the environment and arguments unchanged"
+            exit 1
+          }
+
+          bundled_libs="$(find "$root" -name '*.so*' -print)"
+          if [ -n "$bundled_libs" ]; then
+            echo "::error::AppImage must not bundle shared libraries, found: $bundled_libs"
+            exit 1
+          fi
 
       # Every file in the directory becomes a release asset; see the same step in build-windows.
       - name: Upload Linux release files
@@ -394,8 +517,7 @@ jobs:
   # ────────────────────────────────────────────────────────────────────────────
   # The one job that writes the release, so a failed build publishes nothing. A new
   # release, stable or pre-release, stays a draft until every asset is uploaded, then goes
-  # public with its full body. It publishes whatever files the build jobs uploaded, but
-  # its needs list and body step still name the Linux Tauri build (#192).
+  # public with its full body.
   publish:
     name: Publish Release
     needs: [build-windows, build-linux]
@@ -417,14 +539,8 @@ jobs:
           pattern: release-*
           path: release
 
-      # Builds the release page. The prose for this version comes from
-      # docs/release-notes.md; the rest is generic or filled from the verified
-      # AppImage runtime versions.
+      # Builds the release page from docs/release-notes.md and the verified Linux bundle names.
       - name: Build release body
-        env:
-          WEBKIT: ${{ needs.build-linux.outputs.webkit_version }}
-          JSC: ${{ needs.build-linux.outputs.jsc_version }}
-          GTK: ${{ needs.build-linux.outputs.gtk_version }}
         run: |
           version="${RELEASE_TAG#v}"
           scripts/release-body.sh page "$version" release/release-linux > "$RUNNER_TEMP/release-body.md"
