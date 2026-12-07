@@ -116,6 +116,8 @@ component ThemeChoice inherits Pressable {
     background: self.selected ? Theme.sel : self.hovered ? Theme.hover : transparent;
     accessible-role: radio-button;
     accessible-label: root.text;
+    // AccessKit sends the checked state only for a checkable element.
+    accessible-checkable: true;
     accessible-checked: self.selected;
     focus-key: "theme:" + root.text;
     clicked => { Theme.pick(root.scheme); }

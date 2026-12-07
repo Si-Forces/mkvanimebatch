@@ -47,6 +47,8 @@ component ModeTab inherits Rectangle {
         accessible-label: root.title;
         // The pill's text, which the webview's tab reads out unless idle.
         accessible-description: root.controls.tone == StatusTone.idle ? "" : root.controls.status;
+        // AccessKit sends the selected state only for a selectable element.
+        accessible-item-selectable: true;
         accessible-item-selected: root.active;
         clicked => { root.clicked(); }
     }

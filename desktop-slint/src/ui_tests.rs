@@ -3987,10 +3987,15 @@ fn the_appearance_menu_picks_system_light_or_dark_and_saves_it() {
             })
             .unwrap_or_else(|| panic!("the {label:?} choice"))
     };
+    // As AccessKit reads it: a checked state reaches a screen reader only from a checkable element.
     let checked = || {
         ["System", "Light", "Dark"]
             .into_iter()
-            .filter(|label| choice(label).accessible_checked() == Some(true))
+            .filter(|label| {
+                let element = choice(label);
+                element.accessible_checkable() == Some(true)
+                    && element.accessible_checked() == Some(true)
+            })
             .collect::<Vec<_>>()
     };
 
@@ -4034,6 +4039,60 @@ fn the_appearance_menu_picks_system_light_or_dark_and_saves_it() {
         .context()
         .set_color_scheme(ColorScheme::Dark);
     assert!(theme.get_dark());
+}
+
+/// A checked or selected state reaches a screen reader only from an element that declares it
+/// checkable or selectable (Slint's AccessKit adapter drops it otherwise, and Orca then reads
+/// every theme choice as not selected), and the episode list has a name. The sweep covers the
+/// window with rows and the Appearance menu open; the sheet and the Select popups stay closed.
+#[test]
+fn checked_and_selected_states_reach_screen_readers() {
+    use i_slint_backend_testing::{AccessibleRole, ElementQuery};
+    i_slint_backend_testing::init_no_event_loop();
+    let app = new_app();
+    app.window().set_size(slint::LogicalSize::new(760.0, 520.0));
+    let mut state = ViewState::new(None);
+    state.remux.rows = Arc::new(vec![row("Frieren - 01.mkv")]);
+    state.remux.manifest_rev = 1;
+    state.remux.empty = None;
+    SlintPublisher::new(&app).show(&state);
+    app.show().unwrap();
+    appearance_button(&app).invoke_accessible_default_action();
+
+    let all = ElementQuery::from_root(&app).match_descendants().find_all();
+    let unexposed: std::collections::BTreeSet<String> = all
+        .iter()
+        .filter(|element| {
+            (element.accessible_checked() == Some(true)
+                && element.accessible_checkable() != Some(true))
+                || (element.accessible_item_selected() == Some(true)
+                    && element.accessible_item_selectable() != Some(true))
+        })
+        .map(|element| {
+            format!(
+                "{:?} {:?}",
+                element.accessible_role(),
+                element.accessible_label().unwrap_or_default()
+            )
+        })
+        .collect();
+    assert!(
+        unexposed.is_empty(),
+        "states AccessKit drops: {unexposed:?}"
+    );
+    assert!(
+        all.iter().any(
+            |element| element.accessible_role() == Some(AccessibleRole::RadioButton)
+                && element.accessible_checked() == Some(true)
+        ),
+        "the sweep reached the open Appearance menu"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&app, "Episodes")
+            .any(|element| element.accessible_role() == Some(AccessibleRole::List)),
+        "the episode list is named"
+    );
+    app.hide().unwrap();
 }
 
 /// The `Focus` key of the custom control with the focus; empty for none of them.

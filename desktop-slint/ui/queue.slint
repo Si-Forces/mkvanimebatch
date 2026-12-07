@@ -993,6 +993,7 @@ export component QueuePane inherits Rectangle {
                 focus-gained => { root.hand-focus(root.head.first, true); }
             }
             list := ListView {
+                accessible-label: "Episodes";
                 // The pane's own width, set from the window (app.slint): the same value as
                 // `parent.width` here, without a dependency on the layout the list head changes.
                 width: root.width;
