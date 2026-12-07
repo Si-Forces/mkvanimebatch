@@ -10,7 +10,7 @@ use crate::queue::{map_counts, map_rows, ModeList, RowPatch, Update};
 use crate::run_log::{self, Console, LogPatch};
 use crate::settings::{self, Edits, BITRATES};
 use crate::telemetry;
-use mkv_anime_batch_slint_ui::{App, Focus, Mode, QueueFilter, QueueRow, Tip};
+use mkv_anime_batch_ui::{App, Focus, Mode, QueueFilter, QueueRow, Tip};
 use mkv_core::pipeline::PipelineMode;
 use mkv_desktop_core::actor::{Publisher, ViewState};
 use mkv_desktop_core::job::JobDone;

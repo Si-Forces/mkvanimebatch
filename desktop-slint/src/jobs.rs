@@ -7,9 +7,7 @@
 
 use crate::intents::{pipeline, Intents};
 use crate::settings::open_on_flagged;
-use mkv_anime_batch_slint_ui::{
-    App, DialogTexts, JobControls, JobProgress, Mode, Sheet, StatusTone,
-};
+use mkv_anime_batch_ui::{App, DialogTexts, JobControls, JobProgress, Mode, Sheet, StatusTone};
 use mkv_desktop_core::actor::{Intent, ModeView, ViewState, RUN_BUSY, RUN_SCANNING};
 use mkv_desktop_core::presentation::{close_failed_text, CLOSE_FAILED_TITLE};
 use slint::ComponentHandle;

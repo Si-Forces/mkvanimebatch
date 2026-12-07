@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Slint host's Linux AppImage without bundling shared libraries
+# Builds the Linux AppImage without bundling shared libraries
 # (ADR-0017 decision 7 and 2026-11-27 amendment).
 #
 # Usage:
@@ -25,7 +25,7 @@ if [ -z "$version" ] || [[ "$version" == */* ]] || [[ "$version" =~ [[:space:]] 
   exit 1
 fi
 
-readonly APP_ID="mkv-anime-batch-slint"
+readonly APP_ID="mkv-anime-batch"
 readonly APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
 readonly APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
 readonly RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
@@ -70,7 +70,7 @@ set -eu
 # Resolve the binary next to this AppRun, never from an inherited APPDIR (another AppImage's).
 # The environment is passed on untouched.
 here="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
-exec "$here/usr/bin/mkv-anime-batch-slint" "$@"
+exec "$here/usr/bin/mkv-anime-batch" "$@"
 EOF
 chmod 0755 "$appdir/AppRun"
 

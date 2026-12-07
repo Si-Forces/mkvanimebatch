@@ -1,7 +1,6 @@
-//! MKV Anime Batch desktop host on Slint (ADR-0017), beside the Tauri host until the switch.
+//! MKV Anime Batch desktop host on Slint (ADR-0017).
 
-// No console window on Windows in a release build. desktop-tauri's main.rs hides it in a debug
-// build too; this host keeps it there for stderr.
+// No console window on Windows in a release build; debug builds keep it for stderr.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod appearance;
@@ -22,7 +21,7 @@ mod telemetry;
 #[cfg(test)]
 mod ui_tests;
 
-use mkv_anime_batch_slint_ui::{App, Focus, Surface, Tip};
+use mkv_anime_batch_ui::{App, Focus, Surface, Tip};
 use mkv_desktop_core::actor::{Core, Intent, Ports};
 use mkv_desktop_core::control::{
     begin_shutdown, cancel_shutdown, cleanup_owned_processes, InspectCacheState, ScanState,
@@ -41,8 +40,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// XDG desktop entry / Wayland app id and X11 WM_CLASS (ADR-0017, 2026-11-27 amendment).
-/// Installs beside the shipped `mkv-anime-batch` package until P9 renames it.
-const APP_ID: &str = "mkv-anime-batch-slint";
+const APP_ID: &str = "mkv-anime-batch";
 
 fn main() -> Result<(), Box<dyn Error>> {
     let log_failed = diagnostics::init(diagnostics::log_dir().as_deref());
@@ -932,13 +930,14 @@ mod tests {
             "expected desktop entry at {}",
             path.display()
         );
-        let desktop = include_str!("../packaging/mkv-anime-batch-slint.desktop");
+        let desktop = include_str!("../packaging/mkv-anime-batch.desktop");
         let field = |key: &str| {
             desktop
                 .lines()
                 .find_map(|line| line.strip_prefix(&format!("{key}=")))
                 .unwrap_or_else(|| panic!("missing {key}= in {rel}"))
         };
+        assert_eq!(field("Name"), "MKV Anime Batch");
         assert_eq!(field("Exec"), APP_ID);
         assert_eq!(field("Icon"), APP_ID);
         assert_eq!(field("StartupWMClass"), APP_ID);

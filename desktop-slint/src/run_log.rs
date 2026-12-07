@@ -4,7 +4,7 @@
 //! reference; the core decides what a console keeps, its display text and its error count.
 
 use crate::publisher::SlintPublisher;
-use mkv_anime_batch_slint_ui::{App, LogBadge, LogRow, LogTone, Mode};
+use mkv_anime_batch_ui::{App, LogBadge, LogRow, LogTone, Mode};
 use mkv_core::log_line::LogKind;
 use mkv_core::pipeline::PipelineMode;
 use mkv_desktop_core::actor::CoreHandle;
@@ -312,7 +312,7 @@ mod tests {
     use crate::jobs::tests::{button, key, runtime, ticks, wired};
     use crate::publisher::install_models;
     use i_slint_backend_testing::{mock_elapsed_time, ElementHandle};
-    use mkv_anime_batch_slint_ui::Sheet;
+    use mkv_anime_batch_ui::Sheet;
     use mkv_desktop_core::actor::{Core, Intent, Ports};
     use slint::platform::Key;
     use std::cell::{Cell, RefCell};

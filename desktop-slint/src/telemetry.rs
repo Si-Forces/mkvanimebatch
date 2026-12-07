@@ -3,7 +3,7 @@
 //! geometry is the host's (presentation.js `sparkPoints`); and whether the window shows, which the
 //! core is told (`Intent::ViewVisible`, app.js `sendVisibility`) so it samples nothing while hidden.
 
-use mkv_anime_batch_slint_ui::{App, Telemetry};
+use mkv_anime_batch_ui::{App, Telemetry};
 use mkv_desktop_core::telemetry::TelemetryView;
 use slint::winit_030::winit::event::WindowEvent;
 use std::fmt::Write;

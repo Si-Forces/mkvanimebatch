@@ -5,7 +5,7 @@
 //! published `ModeView` does not already carry is here; `queue-view.js` is the reference.
 
 use crate::inspector::{InspectorList, InspectorUpdate};
-use mkv_anime_batch_slint_ui::{
+use mkv_anime_batch_ui::{
     LibraryItem, Mode, QueueCounts, QueueFilter, QueueHead, QueueRow, RowMark, RowTone,
 };
 use mkv_desktop_core::actor::{ModeView, ScanView};

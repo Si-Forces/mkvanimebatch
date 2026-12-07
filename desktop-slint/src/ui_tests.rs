@@ -4,7 +4,7 @@
 use crate::inspector::sample_view;
 use crate::publisher::{install_models, SlintPublisher};
 use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
-use mkv_anime_batch_slint_ui::{App, Focus, FontProbe, Mode, QueueFilter, Sheet, Surface, Theme};
+use mkv_anime_batch_ui::{App, Focus, FontProbe, Mode, QueueFilter, Sheet, Surface, Theme};
 use mkv_desktop_core::actor::{Publisher, ScanView, ViewState};
 use mkv_desktop_core::presentation::{self, Bucket, Tone};
 use mkv_desktop_core::queue::Row;
@@ -96,7 +96,7 @@ fn the_window_shows_published_values_and_its_title_bar_buttons_answer() {
     only(&app, "12 episodes");
 
     let mut controls = app.get_remux_controls();
-    controls.tone = mkv_anime_batch_slint_ui::StatusTone::Running;
+    controls.tone = mkv_anime_batch_ui::StatusTone::Running;
     controls.status = "Running".into();
     app.set_remux_controls(controls);
     frame(&app);
@@ -477,7 +477,7 @@ fn the_bar_shows_its_own_labels_before_the_first_publication() {
 /// An accessibility action uses the current mode even before its button has been repainted.
 #[test]
 fn a_job_button_action_reads_the_current_mode_before_paint() {
-    use mkv_anime_batch_slint_ui::JobControls;
+    use mkv_anime_batch_ui::JobControls;
 
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
@@ -661,7 +661,7 @@ fn each_mode_marks_its_own_pick() {
         view.empty = None;
     }
     apply(&app, &state);
-    app.set_extract_head(mkv_anime_batch_slint_ui::QueueHead {
+    app.set_extract_head(mkv_anime_batch_ui::QueueHead {
         inspected: "b".into(),
         ..app.get_extract_head()
     });
@@ -3796,7 +3796,7 @@ fn click_at(app: &App, x: f32, y: f32) {
 /// Log drawer.
 #[test]
 fn the_appearance_menu_opens_from_its_button_and_closes_every_way() {
-    use mkv_anime_batch_slint_ui::DialogTexts;
+    use mkv_anime_batch_ui::DialogTexts;
     use slint::platform::Key;
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
@@ -4413,7 +4413,7 @@ fn shift_tab_in_a_one_release_queue_lands_each_row_at_the_lists_top() {
 /// field's menu and the Appearance menu close as a layer opens over them.
 #[test]
 fn a_sheet_or_a_dialog_makes_the_window_behind_it_inert() {
-    use mkv_anime_batch_slint_ui::DialogTexts;
+    use mkv_anime_batch_ui::DialogTexts;
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
     // Tall enough for the sheet's Run options to show unscrolled.
@@ -4747,7 +4747,7 @@ const WINDOW_CONTROLS: [&str; 6] = [
 /// here by name.
 #[test]
 fn the_accessibility_tree_reads_every_control_behind_the_top_layer_as_disabled() {
-    use mkv_anime_batch_slint_ui::DialogTexts;
+    use mkv_anime_batch_ui::DialogTexts;
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
     app.window()
@@ -4835,7 +4835,7 @@ fn the_accessibility_tree_reads_every_control_behind_the_top_layer_as_disabled()
 /// Slint gives a closed popup's focus back to the control that opened it, which is inert by then.
 #[test]
 fn a_layer_keeps_its_focus_when_a_popup_under_it_closes() {
-    use mkv_anime_batch_slint_ui::DialogTexts;
+    use mkv_anime_batch_ui::DialogTexts;
     use slint::platform::Key;
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
@@ -4979,7 +4979,7 @@ fn the_ring_shows_for_keyboard_focus_not_after_a_pointer_press() {
 /// control locked meanwhile leaves it with the window, where Esc still closes the Log drawer.
 #[test]
 fn a_closing_dialog_or_sheet_gives_the_focus_back_to_the_control_that_had_it() {
-    use mkv_anime_batch_slint_ui::DialogTexts;
+    use mkv_anime_batch_ui::DialogTexts;
     use slint::platform::Key;
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
@@ -5069,7 +5069,7 @@ fn a_closing_dialog_or_sheet_gives_the_focus_back_to_the_control_that_had_it() {
     // Select all, locked while the dialog shows: the window keeps the focus, Esc still works.
     tab_to(&app, "remux:Select all");
     show_notice();
-    app.set_remux_head(mkv_anime_batch_slint_ui::QueueHead {
+    app.set_remux_head(mkv_anime_batch_ui::QueueHead {
         selection_locked: true,
         ..app.get_remux_head()
     });
@@ -5084,7 +5084,7 @@ fn a_closing_dialog_or_sheet_gives_the_focus_back_to_the_control_that_had_it() {
 /// A notice's hidden Cancel takes no focus: neither a restore nor Tab reaches it.
 #[test]
 fn a_notices_hidden_cancel_takes_no_focus() {
-    use mkv_anime_batch_slint_ui::DialogTexts;
+    use mkv_anime_batch_ui::DialogTexts;
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
     app.window().set_size(slint::LogicalSize::new(920.0, 640.0));
@@ -5471,7 +5471,7 @@ fn the_appearance_button_reports_its_menu_expanded() {
 /// line that wraps, the brand's subtitle, a crumb, and the Inspector's number and error.
 #[test]
 fn text_takes_the_webviews_line_heights() {
-    use mkv_anime_batch_slint_ui::{LogRow, LogTone};
+    use mkv_anime_batch_ui::{LogRow, LogTone};
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
     app.window().set_size(slint::LogicalSize::new(920.0, 640.0));
@@ -6903,7 +6903,7 @@ fn tooltips_hide_on_removal_exit_key_press_scroll_and_view_changes() {
     // does not revive it.
     let clear_rows = || {
         app.set_remux_rows(slint::ModelRc::new(slint::VecModel::<
-            mkv_anime_batch_slint_ui::QueueRow,
+            mkv_anime_batch_ui::QueueRow,
         >::default()));
         frame(&app);
     };
@@ -8334,7 +8334,7 @@ fn the_bottom_bars_contents_fit_its_fixed_height() {
     state.remux.count_text = "1000 episodes".into();
     state.remux.clock = "12:34 elapsed".into();
     apply(&app, &state);
-    app.set_telemetry(mkv_anime_batch_slint_ui::Telemetry {
+    app.set_telemetry(mkv_anime_batch_ui::Telemetry {
         cpu: "37%".into(),
         ram: "412 MB".into(),
         disk: "48.2 MB/s".into(),
@@ -8342,7 +8342,7 @@ fn the_bottom_bars_contents_fit_its_fixed_height() {
         ram_line: "M0 10 L64 10".into(),
         disk_line: "M0 10 L64 10".into(),
     });
-    app.set_remux_log_badge(mkv_anime_batch_slint_ui::LogBadge {
+    app.set_remux_log_badge(mkv_anime_batch_ui::LogBadge {
         count: "3".into(),
         description: "3 errors".into(),
     });

@@ -6,7 +6,7 @@
 //! and `index.html` holds the webview's copy of each fixed text named below.
 
 use crate::queue::tone;
-use mkv_anime_batch_slint_ui::{App, CrumbPart, Inspector, LibraryItem, Mode, Rung};
+use mkv_anime_batch_ui::{App, CrumbPart, Inspector, LibraryItem, Mode, Rung};
 use mkv_core::request::TrackAssignment;
 use mkv_desktop_core::actor::ModeView;
 use mkv_desktop_core::inspector::{Choice, InspectorView, LadderRung};
@@ -408,7 +408,7 @@ pub(crate) fn sample_view() -> InspectorView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mkv_anime_batch_slint_ui::RowTone;
+    use mkv_anime_batch_ui::RowTone;
     use mkv_core::request::AssignmentKind;
     use mkv_desktop_core::actor::ViewState;
     use slint::Model;

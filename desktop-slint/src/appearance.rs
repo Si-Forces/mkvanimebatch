@@ -7,7 +7,7 @@
 //! choice). The webview's `mkv-theme` localStorage key is not migrated.
 
 use crate::renderer::Renderer;
-use mkv_anime_batch_slint_ui::{App, Theme};
+use mkv_anime_batch_ui::{App, Theme};
 use slint::language::ColorScheme;
 use slint::winit_030::winit::window::Theme as WindowTheme;
 use slint::winit_030::WinitWindowAccessor;

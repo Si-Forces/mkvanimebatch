@@ -7,7 +7,7 @@
 
 use crate::inspector::{capped_tag, restore_form, typed_fields, SUBTITLE_FILTER};
 use crate::publisher::SlintPublisher;
-use mkv_anime_batch_slint_ui::{App, Mode};
+use mkv_anime_batch_ui::{App, Mode};
 use mkv_core::pipeline::PipelineMode;
 use mkv_desktop_core::actor::{CoreHandle, Intent, ViewState};
 use mkv_desktop_core::queue::Direction;
@@ -414,7 +414,7 @@ pub(crate) fn wire(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use mkv_anime_batch_slint_ui::Inspector as InspectorPane;
+    use mkv_anime_batch_ui::Inspector as InspectorPane;
     use mkv_core::item_id::ItemId;
     use mkv_core::manifest::{InspectionManifest, ManifestItem};
     use mkv_core::request::{BatchRequest, EffectiveSettings};

@@ -11,9 +11,9 @@
 //! and exits.
 //!
 //! ```text
-//! cargo bench -p mkv-anime-batch-slint --bench queue_scroll
-//! env -u WAYLAND_DISPLAY cargo bench -p mkv-anime-batch-slint --bench queue_scroll   # Xwayland
-//! MKV_BENCH_BLUR=1 cargo bench -p mkv-anime-batch-slint --bench queue_scroll          # real blur
+//! cargo bench -p mkv-anime-batch --bench queue_scroll
+//! env -u WAYLAND_DISPLAY cargo bench -p mkv-anime-batch --bench queue_scroll   # Xwayland
+//! MKV_BENCH_BLUR=1 cargo bench -p mkv-anime-batch --bench queue_scroll          # real blur
 //! ```
 //!
 //! `map_ms` is each publication's push on the publishing thread, off the UI thread: the rows
@@ -90,7 +90,7 @@ mod settings;
 #[path = "../src/telemetry.rs"]
 mod telemetry;
 
-use mkv_anime_batch_slint_ui::{App, Mode, QueueFilter, Surface, Theme};
+use mkv_anime_batch_ui::{App, Mode, QueueFilter, Surface, Theme};
 use mkv_desktop_core::actor::{ModeView, ViewState};
 use mkv_desktop_core::presentation::{
     bucket, filter_counts, library, status_label, status_title, status_tone, Tone,

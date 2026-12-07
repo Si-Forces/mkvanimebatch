@@ -1,8 +1,5 @@
-//! Engine Diagnostics for the Slint host: `tracing` output from `mkv-core` and this crate goes to
-//! `mkv-anime-batch.log` in the app log directory the Tauri host uses and to stderr (ADR-0017
-//! decision 9). A port of `desktop-tauri/src-tauri/src/diagnostics.rs`: until that file leaves with
-//! Tauri at P9 (#142), a fix to the truncation, the Windows append, ANSI handling or the path goes
-//! into both.
+//! Engine Diagnostics for the desktop host: `tracing` output from `mkv-core` and this crate goes
+//! to `mkv-anime-batch.log` under the local data directory and to stderr (ADR-0017 decision 9).
 
 use std::any::Any;
 use std::fs::{self, File, OpenOptions};

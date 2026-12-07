@@ -2743,14 +2743,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "mkv-anime-batch-slint"
+name = "mkv-anime-batch"
 version = "1.1.0"
 dependencies = [
  "arboard",
  "dirs",
  "i-slint-backend-testing",
  "i-slint-core",
- "mkv-anime-batch-slint-ui",
+ "mkv-anime-batch-ui",
  "mkv-core",
  "mkv-desktop-core",
  "rfd",
@@ -2765,7 +2765,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mkv-anime-batch-slint-ui"
+name = "mkv-anime-batch-ui"
 version = "1.1.0"
 dependencies = [
  "skia-bindings",
