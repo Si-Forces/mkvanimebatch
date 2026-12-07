@@ -278,6 +278,15 @@ test("check passes an rc tag and its release tag on one commit at the release ve
   assert.match(other.stderr, /::error::tag v2\.0\.1-rc\.1 does not match the workspace version 2\.0\.0/);
 });
 
+test("check refuses a malformed pre-release or build-metadata tag on the release version", () => {
+  const { dir, head } = repo("2.0.0", "## 2.0.0\n\n### Fixes\n\n- x\n\n## 2.0.0+build.7\n\n### Fixes\n\n- y\n");
+  for (const tag of ["v2.0.0-", "v2.0.0-rc.01", "v2.0.0-rc..1", "v2.0.0+build.7", "v2.0.0-rc.1+build.7"]) {
+    const r = check(dir, tag, head);
+    assert.notEqual(r.status, 0, tag);
+    assert.match(r.stderr, /does not match the workspace version 2\.0\.0/, tag);
+  }
+});
+
 test("check fails closed when origin cannot be listed", () => {
   const { dir, head } = repo("2.0.0");
   git(dir, "remote", "set-url", "origin", path.join(dir, "missing"));
