@@ -273,14 +273,14 @@ RUST_LOG=debug ./mkv-anime-batch-*-x86_64.AppImage
 Requirements:
 
 - [Rust](https://rustup.rs/), the current stable toolchain (CI builds with the latest stable).
-- A C++ toolchain and font libraries on Linux (Skia links `libstdc++`, `fontconfig`, `freetype`, and `harfbuzz`, and `skia-bindings` downloads a prebuilt Skia archive at build time):
+- A C++ toolchain and font libraries on Linux (Skia links `libstdc++`, `fontconfig`, `freetype`, and `harfbuzz`, and `skia-bindings` downloads a prebuilt Skia archive at build time with `curl`):
 
   ```bash
   # Debian, Ubuntu, Mint
-  sudo apt install build-essential libfontconfig-dev libfreetype-dev libharfbuzz-dev
+  sudo apt install build-essential curl libfontconfig-dev libfreetype-dev libharfbuzz-dev
 
   # Fedora
-  sudo dnf install gcc-c++ fontconfig-devel freetype-devel harfbuzz-devel
+  sudo dnf install gcc-c++ curl fontconfig-devel freetype-devel harfbuzz-devel
   ```
 
 ```bash

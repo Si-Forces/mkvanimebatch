@@ -4,7 +4,7 @@
 
 ## 2.0.0
 
-A native Slint desktop app replaces the Tauri / WebKitGTK host ([ADR-0017](https://github.com/Si-Forces/mkvanimebatch/blob/main/docs/adr/0017-slint-native-desktop-host-and-packaging.md)). `mkv-cli` and the media files a batch writes are unchanged from 1.1.0; the changes below are the new desktop app and its packages. See the [README](https://github.com/Si-Forces/mkvanimebatch#readme) for installation and usage.
+A native Slint desktop app replaces the Tauri / WebKitGTK host ([ADR-0017](https://github.com/Si-Forces/mkvanimebatch/blob/main/docs/adr/0017-slint-native-desktop-host-and-packaging.md)). The batch engine that `mkv-cli` and the desktop app share has fixes too, under **Batch and CLI changes** below; some change what a batch writes or refuses. See the [README](https://github.com/Si-Forces/mkvanimebatch#readme) for installation and usage.
 
 ### Downloads
 
@@ -23,6 +23,17 @@ You also need `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.downl
 - **Real backdrop blur glass and Appearance menu**: floating panes (the Log drawer, Settings sheet, Appearance menu, and dialogs) render with real backdrop blur on Skia OpenGL. A new **Appearance** menu in the title bar lets you choose **System**, **Light**, or **Dark** theme and toggle **Reduce transparency** (solid panes) and **Reduce motion**.
 - **Linux AppImage on host libraries**: the AppImage no longer bundles GTK or WebKitGTK libraries (and no longer ships `APPIMAGE-RUNTIME.txt`). It runs against the host's libraries and requires `glibc` and `libstdc++` at least as new as Ubuntu 24.04's (`glibc` 2.39+), with OpenGL/EGL, Wayland or X11, `xkbcommon`, `fontconfig`, `freetype`, and `harfbuzz` installed.
 - **Windows standalone binary**: the Windows desktop app no longer needs the Microsoft Edge WebView2 Runtime.
+- **Failed scans in the Run Log**: when a folder scan fails or is cancelled, the reason is written to that mode's Run Log.
+
+### Batch and CLI changes
+
+- **Default tracks in remux output**: the kept subtitle and audio tracks are now marked default, so players show and play them even when the source marked another language default.
+- **Colliding destinations are refused**: a batch whose outputs would land on one file (such as `Show - 01.mkv` and `Show - 01.MKV`, compared without case), or an extract batch whose subtitle, chapter or cover files would share names, now fails before probing, with exit code 1 from `mkv-cli`, `--plan` included. A remux `--out-dir` that is the input directory or inside it is refused too.
+- **Extraction keeps what it extracted**: when the subtitle file cannot be written to its destination, the chapters, cover art and fonts are still written; the episode still ends as an error.
+- **Episode numbers**: fewer names are misread. An OVA or Special word in an episode title, audio layouts such as `[AAC 2.0]`, ordinals, hyphenated title numbers, codec, bit-depth and frame-rate numbers, and CJK season or volume counters are no longer taken as the episode, and `Show-01` is read as episode 1.
+- **An unnumbered chapter file** goes to the one video in its own folder that has no chapters, judged over every episode in that folder, not only the selected ones. A chapter file in a parent folder or in `--assets-dir` is never claimed this way.
+- **Malformed MKV files**: a file whose track or attachment elements overrun their parent falls back to `mkvmerge -J` instead of a probe that could take minutes.
+- **Directory destinations**: an output is never written over a directory of the same name; that episode fails instead.
 
 ### Upgrading from 1.x
 
