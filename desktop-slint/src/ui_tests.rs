@@ -2918,14 +2918,13 @@ fn every_text_token_meets_wcag_aa_on_every_surface_in_both_themes() {
         }
         // The glass panes (GlassPane), under their top highlight at its strongest. The faked
         // float over a full queue behind, sharp: any text colour under it. The real blur's
-        // glass-float over what a σ30 blur leaves of the queue behind a pane: the wallpaper, the
+        // glass-float over what a σ10 blur leaves of the queue behind a pane: the wallpaper, the
         // panes over it and their tints. Text and the small solid shapes (rings, checkboxes)
         // average out into those, and no large solid fill sits behind a pane (the bar's buttons
         // are below the drawer); the modal dimmer is, behind the sheet and a dialog. Note: this
         // models CSS-style exterior shadows; Slint 1.19 paints drop shadows behind translucent
-        // fills (negligible on shipped faked `float` and `glass-float-dim`, which stay >= 4.55:1,
-        // while `REAL_BLUR` light `glass-float` drops to 4.00:1 on accent-soft — tracked for P9's
-        // `REAL_BLUR` gate in PARITY.md).
+        // fills (negligible on faked `float` and `glass-float-dim`, which stay >= 4.55:1, while
+        // light `glass-float` drops to 4.00:1 on accent-soft — noted in PARITY.md).
         let sharp: Vec<(String, Color)> = texts
             .iter()
             .chain(&walls)
@@ -3452,9 +3451,9 @@ fn the_toggle_and_ctrl_t_flip_the_theme_and_save_the_choice() {
 }
 
 /// The Appearance menu's two reduced effects apply at once and are saved with the theme: Reduce
-/// transparency solidifies the panes, Reduce motion stops the spinners. The real blur is off
-/// (`appearance::REAL_BLUR`), so OpenGL draws the faked glass (a translucent float) as the software
-/// renderer does; the panes still follow `Theme.glass` (the Log drawer's blur reads it).
+/// transparency disables the real blur (`Theme.glass`) and solidifies the panes, Reduce motion
+/// stops the spinners. OpenGL draws the real σ10 blur (`appearance::REAL_BLUR` on) when
+/// transparency is not reduced; the software renderer draws the faked glass (`Theme.glass` off).
 #[test]
 fn the_reduced_effects_apply_at_once_and_are_saved() {
     use crate::appearance::Appearance;
@@ -3465,13 +3464,9 @@ fn the_reduced_effects_apply_at_once_and_are_saved() {
     app.window().set_size(slint::LogicalSize::new(760.0, 520.0));
     wire_appearance(&app, dir.path(), Renderer::OpenGl);
     let theme = app.global::<Theme>();
-    assert!(!theme.get_glass());
-    assert!(theme.get_float().alpha() < 255, "the faked glass");
-    assert_eq!(app.get_log_blur(), 0.0);
-    // The panes follow `Theme.glass`: set, the drawer draws the real blur.
-    theme.set_glass(true);
-    assert!(app.get_log_blur() > 0.0);
-    theme.set_glass(false);
+    assert!(theme.get_glass(), "real blur on Skia OpenGL");
+    assert_eq!(theme.get_glass_blur(), 10.0);
+    assert_eq!(app.get_log_blur(), 10.0);
     apply(&app, &ViewState::new(None));
     app.show().unwrap();
 
@@ -3502,7 +3497,8 @@ fn the_reduced_effects_apply_at_once_and_are_saved() {
         }
     );
     only(&app, "Reduce transparency (solid panes)").invoke_accessible_default_action();
-    assert!(theme.get_float().alpha() < 255, "the faked glass again");
+    assert!(theme.get_glass(), "real blur restored on OpenGL");
+    assert_eq!(app.get_log_blur(), 10.0);
     assert_eq!(
         Appearance::load(dir.path()),
         Appearance {
@@ -3513,7 +3509,7 @@ fn the_reduced_effects_apply_at_once_and_are_saved() {
     );
     app.hide().unwrap();
 
-    // A restart on the software renderer keeps the saved effects and draws no glass.
+    // A restart on the software renderer keeps the saved effects and draws the faked glass.
     let app = new_app();
     wire_appearance(&app, dir.path(), Renderer::Software);
     let theme = app.global::<Theme>();

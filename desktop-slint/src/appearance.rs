@@ -121,11 +121,12 @@ impl Appearance {
     }
 }
 
-/// The real backdrop blur, off: the maintainer chose the webview's look on 2026-10-27, the faked
-/// glass whose rows show through sharp, where a σ30 blur smears them into one colour; it also
-/// missed ADR-0017 decision 8's 1% low on the HD 4000 (#142). P9's gate decides whether it comes
-/// back; the bench draws it with `MKV_BENCH_BLUR=1`.
-const REAL_BLUR: bool = false;
+/// The real backdrop blur (`Theme.glass-blur` at σ10 on Skia OpenGL), on since the switch
+/// (ADR-0017, 2026-12-07 amendment): the 2026-10-27 rejection (rows smeared under σ30) was a
+/// judgement on looks, now reversed after #273's GPU cuts brought real-blur renders down to
+/// ~5 ms and the maintainer picked σ10 by eye. Faked/solid glass stays for the software renderer
+/// and Reduce transparency.
+const REAL_BLUR: bool = true;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct State {
@@ -574,10 +575,8 @@ mod tests {
             reduce_transparency: Some(false),
             ..Appearance::default()
         };
-        assert_eq!(
-            Appearance::default().glass(Renderer::OpenGl, os_off),
-            REAL_BLUR
-        );
+        assert!(Appearance::default().glass(Renderer::OpenGl, os_off));
+        assert!(saved_off.glass(Renderer::OpenGl, os_solid));
         assert!(Appearance::default().can_blur(Renderer::OpenGl, os_off));
         assert!(!Appearance::default().can_blur(Renderer::Software, os_off));
         assert!(!saved_on.can_blur(Renderer::OpenGl, os_off));

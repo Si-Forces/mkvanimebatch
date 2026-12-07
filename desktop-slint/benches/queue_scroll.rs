@@ -4,8 +4,8 @@
 //! `set_row_data`); the list scrolls 6 px per frame for 30 s after a 3 s warm-up, on Skia OpenGL,
 //! maximized. P6's per-frame content is drawn too: the telemetry sparklines take a synthetic
 //! sample every second (the core's busy cadence), the sticky release head pins as the rows
-//! scroll, and the glass Log drawer (faked as the app draws it; `MKV_BENCH_BLUR=1` for the real
-//! backdrop blur) is open over the scrolling list
+//! scroll, and the glass Log drawer (real σ10 backdrop blur as the app ships; `MKV_BENCH_BLUR=0`
+//! for the faked glass) is open over the scrolling list
 //! for the window's middle third (`glass_frame` is that third's render max, missed vsyncs, average
 //! fps and 1% low fps, the last two as the spike's FrameStats counts them). Prints one `BENCH` line
 //! and exits.
@@ -13,7 +13,7 @@
 //! ```text
 //! cargo bench -p mkv-anime-batch --bench queue_scroll
 //! env -u WAYLAND_DISPLAY cargo bench -p mkv-anime-batch --bench queue_scroll   # Xwayland
-//! MKV_BENCH_BLUR=1 cargo bench -p mkv-anime-batch --bench queue_scroll          # real blur
+//! MKV_BENCH_BLUR=0 cargo bench -p mkv-anime-batch --bench queue_scroll         # faked glass
 //! ```
 //!
 //! `map_ms` is each publication's push on the publishing thread, off the UI thread: the rows
@@ -47,8 +47,8 @@
 //! average and 45 fps or more at its 1% low. Provisional, not the gate: decision 8 keeps the
 //! drawer open for the whole 30 s with the real core publishing at 15 Hz, where this opens it for a
 //! third, under synthetic churn and telemetry; P9 (#142) runs the gate itself. Decision 8 defines
-//! its numbers on the real blur, drawn with `MKV_BENCH_BLUR=1` (`glass_frame=blur:1` in the
-//! line); without, the faked glass the app ships is read by the same numbers. The line ends with
+//! its numbers on the shipped real σ10 blur (`glass_frame=blur:1` in the line); `MKV_BENCH_BLUR=0`
+//! reads the faked glass by the same numbers. The line ends with
 //! PASS or FAIL for each, or INSUFFICIENT when the run has too few samples to judge it (under two
 //! publications, no frame, no glass frame). The floor only catches an empty or one-hop run: a
 //! handful of samples still reads PASS or FAIL, so read the counts beside a verdict.
@@ -367,9 +367,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         .renderer_name("skia-opengl".into())
         .select()?;
     let app = App::new()?;
-    // The faked glass the app draws (appearance.rs REAL_BLUR off); MKV_BENCH_BLUR=1 draws the real
-    // blur instead, for P9's gate.
-    let blur = std::env::var_os("MKV_BENCH_BLUR").is_some_and(|v| v == "1");
+    // The real σ10 backdrop blur the app ships (appearance.rs REAL_BLUR on); MKV_BENCH_BLUR=0
+    // draws the faked glass instead.
+    let blur = std::env::var_os("MKV_BENCH_BLUR").is_none_or(|v| v != "0");
     app.global::<Theme>().set_glass(blur);
     // Skia OpenGL, selected above, as the app sets it.
     app.global::<Surface>().set_gpu(true);
