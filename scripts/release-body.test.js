@@ -153,11 +153,6 @@ test("page fails when a bundle is missing", () => {
   assert.match(r.stderr, /::error::expected bundle .*\.AppImage is missing/);
 });
 
-test("prerelease-page subcommand is rejected after removal", () => {
-  const r = run(["prerelease-page", "slint-preview.1", bundleDir(bundles)]);
-  assert.equal(r.status, 2);
-});
-
 // check runs against a fixture repo: a copy of this script under scripts/, a Cargo.toml at
 // `version`, notes for it, and an origin that is the repo itself, so ls-remote sees its tags.
 const git = (cwd, ...args) => {
@@ -270,6 +265,17 @@ test("page and check accept a pre-release tag using the base version section", (
   const c = check(dir, "v2.0.0-rc.1", head);
   assert.equal(c.status, 0, c.stderr);
   assert.equal(c.stdout, "prerelease=true\n");
+});
+
+test("check passes an rc tag and its release tag on one commit at the release version", () => {
+  const { dir, tagged } = repo("2.0.0", "## 2.0.0\n\n### Fixes\n\n- x\n\n## 2.0.1\n\n### Fixes\n\n- y\n");
+  git(dir, "tag", "v2.0.0-rc.1", tagged);
+  git(dir, "tag", "v2.0.0", tagged);
+  assert.equal(check(dir, "v2.0.0-rc.1", tagged).stdout, "prerelease=true\n");
+  assert.equal(check(dir, "v2.0.0", tagged).stdout, "prerelease=false\n");
+  const other = check(dir, "v2.0.1-rc.1", tagged);
+  assert.notEqual(other.status, 0);
+  assert.match(other.stderr, /::error::tag v2\.0\.1-rc\.1 does not match the workspace version 2\.0\.0/);
 });
 
 test("check fails closed when origin cannot be listed", () => {

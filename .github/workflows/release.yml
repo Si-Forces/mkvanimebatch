@@ -38,8 +38,8 @@ jobs:
   # 2. Release Notes and Version Check
   # ────────────────────────────────────────────────────────────────────────────
   # Fail before any build if the release page could not be generated: publish
-  # needs a "## <version>" section in docs/release-notes.md (pre-release tags too),
-  # and the bundle names it lists come from the workspace version.
+  # needs a "## <version>" section in docs/release-notes.md (a pre-release tag falls back
+  # to its base section), and the tag must be the workspace version or a pre-release of it.
   #
   # A tag that already exists on origin must peel to the commit this run builds, so a
   # dispatch from main cannot overwrite a published release with unreleased code. To

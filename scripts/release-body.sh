@@ -5,7 +5,8 @@
 # Usage:
 #   scripts/release-body.sh check <tag> <commit>
 #       Refuse to release <tag> from <commit> unless the tag is v<version> with
-#       notes for <version>, <version> is the workspace version, and the tag, if
+#       notes for <version>, <version> is the workspace version (a pre-release's
+#       base also passes: v2.0.0-rc.1 on 2.0.0), and the tag, if
 #       origin already has it, peels to <commit>. Print "prerelease=true" when the
 #       version has a "-" before any "+" build metadata, else "prerelease=false".
 #   scripts/release-body.sh notes <version> [notes-file]
@@ -157,7 +158,9 @@ check() {
   notes "$version" "$root/docs/release-notes.md" > /dev/null
   cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")"
   cargo_version="${cargo_version%%$'\n'*}"
-  if [ "$version" != "$cargo_version" ]; then
+  # A pre-release tag also passes on its release's version (v2.0.0-rc.1 on 2.0.0), so the
+  # release can be tagged on the commit its last rc passed on (ADR-0017).
+  if [ "$version" != "$cargo_version" ] && [ "${version%%[-+]*}" != "$cargo_version" ]; then
     echo "::error::tag $tag does not match the workspace version $cargo_version" >&2
     return 1
   fi
