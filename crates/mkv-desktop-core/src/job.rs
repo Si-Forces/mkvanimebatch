@@ -569,9 +569,9 @@ fn bridge_terminal(cancelled: bool, problem: Option<(&str, String)>) -> JobEvent
     }
 }
 
-/// Test helpers, also exported to the desktop adapter's tests through the `test-support` feature.
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support {
+/// Test helpers shared across `mkv-desktop-core`'s unit tests.
+#[cfg(test)]
+pub(crate) mod test_support {
     use super::*;
     use serde_json::Value;
     use std::sync::{Condvar, OnceLock};

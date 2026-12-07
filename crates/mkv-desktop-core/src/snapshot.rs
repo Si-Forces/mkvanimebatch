@@ -321,9 +321,9 @@ fn terminal_status(success: bool, cancelled: bool, has_failed_items: bool) -> Ba
     }
 }
 
-/// Test helpers, also exported to the desktop adapter's tests through the `test-support` feature.
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support {
+/// Test helpers shared across `mkv-desktop-core`'s unit tests.
+#[cfg(test)]
+pub(crate) mod test_support {
     use super::JobSnapshot;
     use crate::job::DirectoryIdentity;
     use mkv_core::item_id::ItemId;
