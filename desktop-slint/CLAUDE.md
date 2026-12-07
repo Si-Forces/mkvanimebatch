@@ -1,6 +1,6 @@
 # desktop-slint/CLAUDE.md
 
-Slint host — a second view over Desktop Core (ADR-0017). See `crates/mkv-desktop-core/CLAUDE.md` for the View State `SlintPublisher` renders, and `PARITY.md` for wired capabilities and Intents.
+Native Slint desktop host (`mkv-anime-batch` + generated `mkv-anime-batch-ui`, ADR-0017). See `crates/mkv-desktop-core/CLAUDE.md` for the View State `SlintPublisher` renders, `desktop-slint/CONTEXT.md` for Desktop Application glossary terms, and `PARITY.md` for capabilities and Intents.
 
 ## Gotchas
 

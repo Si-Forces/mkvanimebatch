@@ -2,7 +2,6 @@
 
 [![CI](https://github.com/Si-Forces/mkvanimebatch/actions/workflows/ci.yml/badge.svg)](https://github.com/Si-Forces/mkvanimebatch/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://v2.tauri.app/)
 <a href="https://slint.dev"><img alt="Made with Slint" src="https://raw.githubusercontent.com/slint-ui/slint/v1.19.0/logo/MadeWithSlint-logo-whitebg.png" height="20"></a>
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey)](https://github.com/Si-Forces/mkvanimebatch/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -43,13 +42,13 @@ Get the files from [GitHub Releases](https://github.com/Si-Forces/mkvanimebatch/
 | Platform | Desktop app | CLI |
 | :--- | :--- | :--- |
 | Windows (x64) | `mkv-anime-batch.exe` (single executable), or `MKV_Anime_Batch_Portable_win64.zip` | `mkv-cli-x86_64-pc-windows-msvc.zip` |
-| Linux (x86_64), any distribution | `MKV_Anime_Batch_*_amd64.AppImage` | `mkv-cli-x86_64-unknown-linux-gnu.tar.gz` |
-| Debian, Ubuntu | `MKV_Anime_Batch_*_amd64.deb` | same as above |
-| Fedora, RHEL | `MKV_Anime_Batch-*.x86_64.rpm` | same as above |
+| Linux (x86_64), AppImage | `mkv-anime-batch-*-x86_64.AppImage` | `mkv-cli-x86_64-unknown-linux-gnu.tar.gz` |
+| Debian 13+, Ubuntu 24.04+ | `mkv-anime-batch_*_amd64.deb` | same as above |
+| Fedora 40+ | `mkv-anime-batch-*-1.x86_64.rpm` | same as above |
 
-Each CLI archive has a `.sha256` checksum file next to it. Extract `mkv-cli` somewhere on your `PATH`, or run it by its full path. On Linux, make the AppImage executable first (`chmod +x MKV_Anime_Batch_*_amd64.AppImage`). There is no macOS build.
+Each CLI archive has a `.sha256` checksum file next to it. Extract `mkv-cli` somewhere on your `PATH`, or run it by its full path. There is no macOS build.
 
-The Windows desktop app uses the Microsoft Edge WebView2 Runtime, which Windows 11 and current Windows 10 already include. If the window does not open, install the runtime from Microsoft.
+On Linux, the `.deb` and `.rpm` declare their required system libraries. The AppImage bundles no shared libraries: make it executable first (`chmod +x mkv-anime-batch-*-x86_64.AppImage`), and it requires `glibc` and `libstdc++` at least as new as Ubuntu 24.04's (`glibc` 2.39+), with OpenGL/EGL, Wayland or X11, `xkbcommon`, `fontconfig`, `freetype`, and `harfbuzz` installed.
 
 ### 2. Install the media tools
 
@@ -95,7 +94,7 @@ The Windows MKVToolNix installer does not add itself to `PATH`: add `C:\Program 
 5. Pick a preset in the sidebar, or open the settings sheet with the gear next to the mode. The sheet holds the input, output, fonts, and assets folders, the Opus bitrate and complexity, the subtitle offset, worker and disk I/O limits, **Dry run**, and **Bypass inspection cache**. Empty worker and disk I/O fields use the engine's defaults, shown as `auto (N)`.
 6. Click **Run remux** or **Run extract**. Each row shows its progress and result. **Stop** cancels the batch and removes partial output. **Log** opens the log, which you can copy.
 
-One batch runs at a time. If the window is reloaded during a run, it reconnects to the running batch. The theme follows the system light or dark setting until you toggle it.
+One batch runs at a time. The theme follows the system light or dark setting until you toggle it or pick one in the Appearance menu, which also holds **Reduce transparency** (solid panes) and **Reduce motion** (fewer animations).
 
 The bottom bar shows CPU and RAM use and the disk write rate of the app and its `mkvmerge`, `mkvextract`, and `ffmpeg` processes.
 
@@ -242,7 +241,7 @@ One audio track is kept. Japanese is preferred, then undetermined language (`und
 
 ## Troubleshooting
 
-**The AppImage crashes at startup or shows a blank window.** Run it with `WEBKIT_DISABLE_DMABUF_RENDERER=1` to use software rendering, and [open an issue](https://github.com/Si-Forces/mkvanimebatch/issues) with your GPU and driver. With the NVIDIA driver loaded, the AppImage already sets this. Do not set it for the `.deb` or `.rpm` packages: there it breaks the window's rendering ([ADR-0015](docs/adr/0015-per-package-webkitgtk-dmabuf-renderer-scoping.md)).
+**The desktop app cannot start OpenGL or has graphics issues.** By default it renders with Skia on OpenGL. If OpenGL fails at startup, it offers to restart in software mode (on Linux the prompt needs `zenity` or `kdialog`) and remembers that choice once a frame draws. You can also force software mode with `MKV_RENDERER=software`, or retry OpenGL and clear a saved fallback with `MKV_RENDERER=opengl` ([ADR-0017](docs/adr/0017-slint-native-desktop-host-and-packaging.md)).
 
 **An episode was skipped or failed.** The log line for that episode says why, for example no matching subtitle, or the `mkvmerge` or `ffmpeg` error.
 
@@ -264,7 +263,7 @@ RUST_LOG=debug mkv-cli --input-dir /path/to/series --plan
 RUST_LOG=warn,mkv_core::fonts=debug mkv-cli --input-dir /path/to/series
 
 # Desktop on Linux: start it from a terminal to see stderr too
-RUST_LOG=debug ./MKV_Anime_Batch_*_amd64.AppImage
+RUST_LOG=debug ./mkv-anime-batch-*-x86_64.AppImage
 ```
 
 ---
@@ -274,11 +273,14 @@ RUST_LOG=debug ./MKV_Anime_Batch_*_amd64.AppImage
 Requirements:
 
 - [Rust](https://rustup.rs/), the current stable toolchain (CI builds with the latest stable).
-- On Linux, the Tauri system libraries (Debian and Ubuntu names):
+- A C++ toolchain and font libraries on Linux (Skia links `libstdc++`, `fontconfig`, `freetype`, and `harfbuzz`, and `skia-bindings` downloads a prebuilt Skia archive at build time):
 
   ```bash
-  sudo apt install build-essential curl wget file libssl-dev libgtk-3-dev \
-    libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+  # Debian, Ubuntu, Mint
+  sudo apt install build-essential libfontconfig-dev libfreetype-dev libharfbuzz-dev
+
+  # Fedora
+  sudo dnf install gcc-c++ fontconfig-devel freetype-devel harfbuzz-devel
   ```
 
 ```bash
@@ -287,9 +289,8 @@ cargo build --release -p mkv-cli
 ./target/release/mkv-cli --help
 
 # Desktop app
-cargo install tauri-cli --version "^2" --locked
-cd desktop-tauri
-cargo tauri build
+cargo build --release -p mkv-anime-batch
+./target/release/mkv-anime-batch
 ```
 
 ---
@@ -301,27 +302,28 @@ The repository is a Cargo workspace:
 ```
 mkvanimebatch/
 ├── crates/
-│   ├── mkv-core/        # Media engine library: probing, matching, fonts, remux, extract, batch pipeline
-│   └── mkv-cli/         # Command-line front end
-├── desktop-tauri/
-│   ├── src-tauri/       # Tauri v2 host; runs mkv-core in-process
-│   └── ui/              # Frontend: plain ES modules and CSS, no framework or bundler
+│   ├── mkv-core/          # Media engine library: probing, matching, fonts, remux, extract, batch pipeline
+│   ├── mkv-cli/           # Command-line front end
+│   └── mkv-desktop-core/  # Toolkit-agnostic Desktop Core: Engine Bridge, actor, View State, telemetry
+├── desktop-slint/
+│   ├── src/               # Native Slint host (`mkv-anime-batch`), models, dialogs, window chrome
+│   ├── ui/                # Generated Slint UI crate (`mkv-anime-batch-ui`), `.slint` markup, fonts
+│   └── packaging/         # `.desktop` entry and AppImage build script
 ├── docs/
-│   ├── adr/             # Architecture Decision Records
-│   ├── agents/          # Conventions for coding agents (issue tracker, labels, domain docs)
+│   ├── adr/               # Architecture Decision Records
+│   ├── agents/            # Conventions for coding agents (issue tracker, labels, domain docs)
 │   └── release-notes.md
-├── scripts/             # Git hooks, the review-ledger script, and the release-page generator
-└── .github/             # CI and release workflows
+├── scripts/               # Git hooks, jj gates, review-ledger script, release-page generator, Node tests
+└── .github/               # CI and release workflows
 ```
 
-Run the same checks as CI (Node.js 20 or newer for the UI tests):
+Run the same checks as CI (Node.js 20 or newer for the script and invariant tests):
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-node --check desktop-tauri/ui/app.js
-node --test scripts/*.test.js desktop-tauri/ui/*.test.js
+node --test scripts/*.test.js
 ```
 
 `crates/mkv-core/tests/test_real_remux.rs` runs the real `ffmpeg`, `mkvmerge`, and `mkvextract` and is skipped when they are missing. Linux CI sets `MKV_REQUIRE_MEDIA_TOOLS=1`, which makes a missing tool a failure:
@@ -333,8 +335,8 @@ MKV_REQUIRE_MEDIA_TOOLS=1 cargo test -p mkv-core --test test_real_remux
 Design documents:
 
 - [architecture.md](architecture.md): the detailed system description.
-- [CONTEXT-MAP.md](CONTEXT-MAP.md), [crates/mkv-core/CONTEXT.md](crates/mkv-core/CONTEXT.md), and [desktop-tauri/CONTEXT.md](desktop-tauri/CONTEXT.md): the domain vocabulary.
-- [docs/adr/](docs/adr/): why the system is built the way it is (ADR-0001 to ADR-0017).
+- [CONTEXT-MAP.md](CONTEXT-MAP.md), [crates/mkv-core/CONTEXT.md](crates/mkv-core/CONTEXT.md), and [desktop-slint/CONTEXT.md](desktop-slint/CONTEXT.md): the domain vocabulary.
+- [docs/adr/](docs/adr/): why the system is built the way it is (ADR-0001 to ADR-0018).
 
 ---
 

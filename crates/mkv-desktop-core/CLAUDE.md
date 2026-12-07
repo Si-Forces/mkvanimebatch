@@ -1,6 +1,6 @@
 # crates/mkv-desktop-core/CLAUDE.md
 
-Toolkit-agnostic Desktop Core (ADR-0016). For host adapters, see `desktop-tauri/CLAUDE.md` and `desktop-slint/CLAUDE.md`.
+Toolkit-agnostic Desktop Core (ADR-0016). For the desktop host adapter, see `desktop-slint/CLAUDE.md`.
 
 ## Lifecycle & actor invariants
 
