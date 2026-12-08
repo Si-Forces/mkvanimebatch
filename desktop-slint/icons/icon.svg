@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- App icon master: the title-bar brand mark (ui/index.html .brand-mark) on a transparent
+  <!-- App icon master: the title-bar brand mark on a transparent
        background, so it looks the same on any panel or theme. Regenerate the PNG/ICO/ICNS files from this file. -->
   <defs>
     <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1">

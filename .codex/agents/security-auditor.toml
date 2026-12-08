@@ -17,7 +17,7 @@ A CLI and a desktop app that process local MKV files. There is no server, accoun
 - Media files are untrusted input: track names and languages, and attachment and font file names from an MKV reach file names and tool arguments.
 - Subprocess arguments to ffmpeg and MKVToolNix (`crates/mkv-core/src/media_tool.rs`): option injection, and paths that start with `-`.
 - Output paths: staging in `TempDir`s inside the destination, `promote_file`, how symlinks and missing folders resolve (`resolve_spelling`, `validate_destinations`), and the font registry (`crates/mkv-core/src/fonts.rs`).
-- The desktop hosts: for Tauri, the commands the webview can call and the webview's CSP; the Slint host (`desktop-slint`) has no webview.
+- The desktop host (`desktop-slint`, Slint, no webview): native file/folder dialogs via `rfd` and Linux GPU-fallback prompts via `zenity`/`kdialog`.
 - Dependencies: CI runs `cargo audit`, with its ignores in `.cargo/audit.toml`.
 
 ## Review Scope

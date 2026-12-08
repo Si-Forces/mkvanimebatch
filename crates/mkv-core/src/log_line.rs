@@ -7,8 +7,8 @@ use serde::Serialize;
 /// default. No engine code writes `Cache` lines; the Desktop Core's clear-cache line is their
 /// only producer.
 ///
-/// The serialized names are read by `desktop-tauri/ui/log-view.js`, whose `KIND_CLASS` must
-/// list the same names (its Node test checks this file).
+/// Serialized as lowercase names (`error`, `warning`, `skipped`, `succeeded`, `step`, `cache`,
+/// `note`); the desktop host maps the enum variants directly to console tones.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogKind {

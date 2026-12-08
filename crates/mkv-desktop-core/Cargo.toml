@@ -13,10 +13,6 @@ workspace = true
 [lib]
 name = "mkv_desktop_core"
 
-[features]
-# Exposes the test helpers (recording sink, fixtures) to the desktop adapter's own tests.
-test-support = ["tokio/rt-multi-thread"]
-
 [dependencies]
 mkv-core = { path = "../mkv-core" }
 # `rc` serializes the Arc that shares a ModeView's rows as its contents.

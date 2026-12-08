@@ -1,8 +1,11 @@
 # 0015. Per-Package WebKitGTK DMABUF Renderer Scoping
 
-> **Status**: Accepted (amended 2026-10-11; superseded by ADR-0017 at the Slint switch)
+> **Status**: Superseded by ADR-0017 (amended 2026-10-11)
 > **Date**: 2026-09-27
 > **Context**: Desktop Application Context
+
+> [!WARNING]
+> **SUPERSEDED** by ADR-0017. The Tauri/WebKitGTK host, `init_linux_env()`, and `APPIMAGE-RUNTIME.txt` have been removed; Linux packaging and runtime library requirements are now governed by ADR-0017.
 
 ## Context
 

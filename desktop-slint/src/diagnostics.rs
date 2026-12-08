@@ -1,8 +1,5 @@
-//! Engine Diagnostics for the Slint host: `tracing` output from `mkv-core` and this crate goes to
-//! `mkv-anime-batch.log` in the app log directory the Tauri host uses and to stderr (ADR-0017
-//! decision 9). A port of `desktop-tauri/src-tauri/src/diagnostics.rs`: until that file leaves with
-//! Tauri at P9 (#142), a fix to the truncation, the Windows append, ANSI handling or the path goes
-//! into both.
+//! Engine Diagnostics for the desktop host: `tracing` output from `mkv-core` and this crate goes
+//! to `mkv-anime-batch.log` under the local data directory and to stderr (ADR-0017 decision 9).
 
 use std::any::Any;
 use std::fs::{self, File, OpenOptions};
@@ -87,9 +84,10 @@ fn log_failed_text(dir: &Path, error: &io::Error) -> String {
 const NO_LOG_DIR_TEXT: &str =
     "The log directory could not be determined. Engine Diagnostics are not saved this session.";
 
-/// The log directory, as Tauri's `app_log_dir` computes it on Linux and Windows (macOS's is
-/// `~/Library/Logs`, no target here): `<local data>/<identifier>/logs` (`$XDG_DATA_HOME` on
-/// Linux, `%LOCALAPPDATA%` on Windows). `None` when the OS names none.
+/// The log directory on Linux and Windows (macOS's standard `~/Library/Logs` is not targeted
+/// here): `<local data>/<identifier>/logs` (`$XDG_DATA_HOME` on Linux, `%LOCALAPPDATA%` on
+/// Windows), keeping the same path used by the retired Tauri app (v1.1.0). `None` when the OS
+/// names none.
 pub fn log_dir() -> Option<PathBuf> {
     dirs::data_local_dir().map(|dir| dir.join(IDENTIFIER).join("logs"))
 }
@@ -234,9 +232,7 @@ mod tests {
         stderr.text()
     }
 
-    // Parity with the Tauri host is by inspection, not by this test: Tauri's `app_log_dir` is the
-    // local data directory joined with the identifier and `logs` (tauri path/desktop.rs), and the
-    // identifier is `tauri.conf.json`'s.
+    // Keeps the `<local data>/<identifier>/logs` layout used by the retired Tauri app (v1.1.0).
     #[test]
     fn test_the_log_dir_is_the_identifier_logs_dir_under_the_local_data_dir() {
         let dir = log_dir().expect("a local data directory");

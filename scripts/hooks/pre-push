@@ -66,7 +66,7 @@ source "$helper" || { echo "❌ [pre-push] cannot load $helper. Restore it: git 
 hidden=$(hidden_changes) || { echo "❌ [pre-push] cannot list the index to check for hidden edits." >&2; exit 1; }
 # HEAD's tree as pushed: a replace ref on HEAD would otherwise hide differences from it.
 dirty=$(git --no-replace-objects diff --name-only HEAD)
-untracked=$(git ls-files --others --exclude-standard -- '*.rs' '*Cargo.toml' 'desktop-slint/ui/*' 'desktop-tauri/ui/*' 'scripts/*')
+untracked=$(git ls-files --others --exclude-standard -- '*.rs' '*Cargo.toml' 'desktop-slint/ui/*' 'scripts/*')
 if [ -n "$dirty$untracked$hidden" ]; then
   echo "❌ [pre-push] the working tree differs from HEAD, so the tests would not run on the pushed commit." >&2
   if [ -n "$dirty$untracked" ]; then
@@ -81,5 +81,5 @@ fi
 
 echo "[pre-push] cargo test --workspace..."
 cargo test --workspace || { echo "❌ [pre-push] cargo test failed." >&2; exit 1; }
-echo "[pre-push] node --test scripts/*.test.js desktop-tauri/ui/*.test.js..."
-node --test "$root"/scripts/*.test.js "$root"/desktop-tauri/ui/*.test.js || { echo "❌ [pre-push] node --test failed." >&2; exit 1; }
+echo "[pre-push] node --test scripts/*.test.js..."
+node --test "$root"/scripts/*.test.js || { echo "❌ [pre-push] node --test failed." >&2; exit 1; }

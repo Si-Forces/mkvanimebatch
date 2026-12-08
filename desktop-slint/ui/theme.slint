@@ -1,6 +1,6 @@
-// Redesign C's tokens, hand-ported from desktop-tauri/ui/style.css (:root and [data-theme="dark"]).
+// Redesign C's light and dark tokens (ported from the retired Tauri app (v1.1.0)).
 // The host's contrast test reads them back through this global: keep every text and surface token
-// here, not inline in a component. Departures from style.css are marked "AA:" (WCAG AA contrast).
+// here, not inline in a component. Departures from the original tokens are marked "AA:" (WCAG AA contrast).
 import { Palette as StylePalette } from "std-widgets.slint";
 
 export global Theme {
@@ -35,13 +35,13 @@ export global Theme {
     in-out property <bool> reduce-motion;
     callback effects-changed();
 
-    // Whether the floating panes (GlassPane) draw the real backdrop blur: the host's, false while
-    // its REAL_BLUR is off (appearance.rs), on the software renderer (which cannot blur) and under
-    // Reduce transparency. Without it they draw the faked .glass, as style.css does.
+    // Whether the floating panes (GlassPane) draw the real backdrop blur: on for Skia OpenGL
+    // unless Reduce transparency is on, and off on the software renderer (which cannot blur).
+    // Without it they draw the faked .glass (solid under Reduce transparency).
     in-out property <bool> glass: false;
-    // The blur's strength: Skia's sigma is this length in physical pixels, so 30px is the spike's
-    // σ30 (ADR-0017's glass gate) at scale 1, as CSS's blur(30px).
-    out property <length> glass-blur: 30px;
+    // The blur's strength: Skia's sigma is this length in physical pixels, so 10px is σ10 at
+    // scale 1 (ADR-0017, 2026-12-07 amendment).
+    out property <length> glass-blur: 10px;
 
     // Line heights (style.css's line-height), as Text's line-height-factor: a factor of the font's
     // natural line height, (ascent - descent + line gap) / em: Onest 1.275, Unbounded 1.240,
@@ -90,13 +90,19 @@ export global Theme {
     // A select's open list (Select): opaque, as a native select's popup is, so the field under it
     // never shows through.
     out property <color> menu: dark ? #1a1f27 : #fafbfd;
-    // The float while the real blur draws under it, thin so the blur shows (60% light, 65% dark;
-    // the spike's was 55%): the log drawer's. AA: the contrast test passes it over what the blur
-    // leaves behind (the wallpaper, the panes and their tints), with the tints drawn on the pane,
-    // down to 56% light and 53% dark; this keeps a margin.
-    out property <color> glass-float: dark ? #1a1f27a6 : #fafbfd99;
+    // The float while the real blur draws under it, thin so the blur shows (78% light, 65% dark):
+    // the log drawer's and Appearance menu's. AA: Slint 1.19 paints both `GlassPaneShadows` drop
+    // shadows behind translucent fills, which darkens the light pane; 78% (`0xc7`) is the thinnest
+    // light fill that keeps every text token >= 4.5:1 under those shadows over what the σ10 blur
+    // leaves behind (the wallpaper, the panes and their tints) with the pane's tints on top; dark
+    // stays >= 4.8:1 down to 65% (`0xa6`, unshadowed top edge is the harder case there). That test
+    // assumes the σ10 blur averages the rows' text and small shapes away; a 20% residual model
+    // would need 85% light / 75% dark (worst 4.27:1 light, 4.09:1 dark here), and the maintainer
+    // kept 78% / 65% by eye (2026-12-07) against an 85% / 75% build.
+    out property <color> glass-float: dark ? #1a1f27a6 : #fafbfdc7;
     // The same under the modal dimmer (the sheet, and a dialog over it, with two dimmers behind):
-    // the dimmer darkens what the blur hands the light pane, so AA needs 89% there (90% light).
+    // the dimmer darkens what the blur hands the light pane, so 90% light (`0xe6`) keeps >= 4.5:1
+    // even with both drop shadows behind it.
     out property <color> glass-float-dim: dark ? #1a1f27a6 : #fafbfde6;
     // The modal backdrop behind the sheet and a dialog (.overlay::backdrop's dim).
     out property <color> dim: #080c1252;
@@ -203,11 +209,11 @@ export component GlassPaneShadows inherits Rectangle {
     }
 }
 
-// A floating pane (.glass): the log drawer, the settings sheet and the dialog card. While
-// `Theme.glass` holds, the real backdrop blur under the thinner glass-float; otherwise faked, as
-// style.css fakes it, with the near opaque float. Either way the edge, a top highlight
-// (.glass::before and the inset 1px line) and the shadow. Under Reduce transparency the float is
-// solid and the edge, highlight and inset line stay, as style.css keeps `.glass` there.
+// A floating pane (.glass): the log drawer, the settings sheet, the Appearance menu and the
+// dialog card. While `Theme.glass` holds, the real backdrop blur under the thinner glass-float;
+// otherwise faked, as style.css fakes it, with the near opaque float. Either way the edge, a top
+// highlight (.glass::before and the inset 1px line) and the shadow. Under Reduce transparency the
+// float is solid and the edge, highlight and inset line stay, as style.css keeps `.glass` there.
 export component GlassPane inherits Rectangle {
     // The blur drawn; out for the host's test that the panes follow `Theme.glass`.
     out property <length> blur: Theme.glass ? Theme.glass-blur : 0px;

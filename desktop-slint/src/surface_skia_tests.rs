@@ -5,14 +5,14 @@
 //! instead of bumping from a test-only notifier. Ignored in CI (needs a display and OpenGL).
 //! The row cache tests beside it run headless on the testing backend, in CI. Run the ignored
 //! test alone so winit + skia-opengl does not clash with `ui_tests`' testing backend:
-//! `cargo test -p mkv-anime-batch-slint surface_skia -- --ignored --test-threads=1 --nocapture`
+//! `cargo test -p mkv-anime-batch surface_skia -- --ignored --test-threads=1 --nocapture`
 
 use crate::renderer::GpuStart;
 use crate::watch_start;
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::items::{ComplexText, ItemRc, Orientation, SimpleText};
 use i_slint_core::window::WindowInner;
-use mkv_anime_batch_slint_ui::{App, QueueCounts, QueueFilter, QueueHead, Surface, Theme};
+use mkv_anime_batch_ui::{App, QueueCounts, QueueFilter, QueueHead, Surface, Theme};
 use slint::{ComponentHandle, LogicalSize, SharedString, Timer, TimerMode};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -248,7 +248,7 @@ fn record_err(slot: &RefCell<Option<String>>, result: Result<(), String>) {
 fn full_row_cache_is_used_only_for_static_unfocused_gpu_rows() {
     use i_slint_core::item_tree::ParentItemTraversalMode;
     use i_slint_core::items::Layer;
-    use mkv_anime_batch_slint_ui::{Focus, QueueRow, RowMark};
+    use mkv_anime_batch_ui::{Focus, QueueRow, RowMark};
     use slint::{ModelRc, VecModel};
 
     i_slint_backend_testing::init_no_event_loop();
@@ -313,7 +313,7 @@ fn episode_text_layer_stays_clean_through_progress_ticks_and_follows_resizes() {
     use crate::publisher::{install_models, SlintPublisher};
     use i_slint_core::items::{Layer, Opacity};
     use i_slint_core::properties::PropertyTracker;
-    use mkv_anime_batch_slint_ui::Focus;
+    use mkv_anime_batch_ui::Focus;
     use mkv_desktop_core::actor::ViewState;
     use mkv_desktop_core::presentation::{Bucket, Tone};
     use mkv_desktop_core::queue::Row;
@@ -505,7 +505,7 @@ fn episode_text_layer_stays_clean_through_progress_ticks_and_follows_resizes() {
 }
 
 #[test]
-#[ignore = "requires a display, Skia OpenGL and a 1200x660 logical work area; run alone with `cargo test -p mkv-anime-batch-slint surface_skia -- --ignored --test-threads=1`"]
+#[ignore = "requires a display, Skia OpenGL and a 1200x660 logical work area; run alone with `cargo test -p mkv-anime-batch surface_skia -- --ignored --test-threads=1`"]
 fn filter_chips_resize_and_do_not_overlap_on_skia() {
     slint::BackendSelector::new()
         .backend_name("winit".into())

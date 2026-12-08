@@ -31,14 +31,14 @@ set_alias gpush push
 
 # .gitattributes normalizes CRLF to LF; git applies it on its own, jj only when asked ("input":
 # CRLF to LF on check-in only; "input-output" would write CRLF into every checked-out file), and
-# otherwise shows every CRLF file (a Windows copy, a Tauri-generated schema) as modified.
+# otherwise shows every CRLF file (such as a Windows copy) as modified.
 jj config set --repo working-copy.eol-conversion input
 
 cat <<'MSG'
 jj repo config set (aliases, and working-copy.eol-conversion = input):
   jj gate           commit-msg trailer ban over trunk()..@, the home-path check on the stack's
                     diff, then cargo fmt/clippy when Rust, Cargo or desktop-slint/ui files
-                    changed, node --check on changed desktop-tauri/ui and scripts/ JavaScript.
+                    changed, node --check on changed scripts/ JavaScript.
                     Run before `jj new`.
   jj gpush [args]   the trailer ban, the home-path check, the review-gate ledger and the test
                     suites for what `jj git push [args]` would push, then the push. Use it

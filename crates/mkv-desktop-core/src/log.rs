@@ -1,5 +1,5 @@
 //! The Run Log (ADR-0016, S4): one per mode, the newest Log Channel lines and the lines the
-//! Desktop Core writes itself, kept across a webview reload. Each push or clear yields the
+//! Desktop Core writes itself, kept across view reconnects. Each push or clear yields the
 //! `LogBatch` a view appends; `get_log` reads the whole log back.
 
 use crate::text::is_js_whitespace;

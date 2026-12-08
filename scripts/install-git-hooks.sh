@@ -50,7 +50,7 @@ Hooks enabled (core.hooksPath = scripts/hooks):
                the like). A co-author naming a human is left alone.
   pre-commit : the home-path check on the staged diff, then cargo fmt --check + clippy
                -D warnings when Rust, Cargo or desktop-slint/ui files are staged, and
-               node --check on staged desktop-tauri/ui and scripts/ JavaScript
+               node --check on staged scripts/ JavaScript
   pre-push   : the home-path check on each published commit, the review-gate ledger
                check, then cargo test --workspace and node --test when HEAD is pushed
                (other pushed tips only get a warning)

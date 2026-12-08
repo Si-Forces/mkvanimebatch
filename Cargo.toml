@@ -4,7 +4,6 @@ members = [
     "crates/mkv-core",
     "crates/mkv-cli",
     "crates/mkv-desktop-core",
-    "desktop-tauri/src-tauri",
     "desktop-slint",
     "desktop-slint/ui",
 ]

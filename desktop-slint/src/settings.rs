@@ -1,9 +1,8 @@
 //! The settings sheet (P4): each mode's published Settings Draft mapped into the sheet's fields,
 //! the edits its fields send, the steppers' hold-to-repeat, the folder dialog behind Browse…, the
-//! Preset Profiles and the chips. `settings-draft.js`, `settings-chips.js`, `preset-menu.js` and
-//! `app.js` (`initSteppers`, `chooseInputDirectory`) are the reference.
+//! Preset Profiles and the chips (ported from the retired Tauri app (v1.1.0)).
 //!
-//! The write-back rules are `settings-draft.js`'s: a publication never writes a field that has the
+//! Write-back rules (`PendingEdits`): a publication never writes a field that has the
 //! focus, so typing keeps its caret, nor a key whose edit is still on its way to the core, since a
 //! state published before the core applied it holds the value from before the edit. Once the
 //! core answers the last pending edit of a key, a refused one puts the published value back (into
@@ -12,9 +11,7 @@
 
 use crate::intents::{pipeline, Intents, Picking};
 use crate::publisher::{index, show_rows};
-use mkv_anime_batch_slint_ui::{
-    App, ChipTexts, DraftForm, Focus, Mode, PresetItem, Sheet, SheetLimits,
-};
+use mkv_anime_batch_ui::{App, ChipTexts, DraftForm, Focus, Mode, PresetItem, Sheet, SheetLimits};
 use mkv_core::preset::PresetProfile;
 use mkv_core::request::{COMPLEXITY_RANGE, FFMPEG_THREADS_RANGE, IO_JOBS_RANGE, WORKERS_RANGE};
 use mkv_desktop_core::actor::{Intent, ViewState};
@@ -1811,7 +1808,7 @@ mod tests {
     /// the focus, and as it closes Done takes it, not a control behind the sheet.
     #[test]
     fn a_sheet_locked_under_a_dialog_gives_the_focus_to_done_as_it_closes() {
-        use mkv_anime_batch_slint_ui::{DialogTexts, Focus};
+        use mkv_anime_batch_ui::{DialogTexts, Focus};
         i_slint_backend_testing::init_no_event_loop();
         let app = new_app();
         app.window().set_size(slint::LogicalSize::new(920.0, 640.0));

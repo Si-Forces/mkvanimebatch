@@ -1,9 +1,9 @@
 //! System Telemetry in the bottom bar (P6): the core's CPU, RAM and disk write texts and its sample
-//! history (`mkv_desktop_core::telemetry`, which also sets the cadence), drawn as sparklines whose
-//! geometry is the host's (presentation.js `sparkPoints`); and whether the window shows, which the
-//! core is told (`Intent::ViewVisible`, app.js `sendVisibility`) so it samples nothing while hidden.
+//! history (`mkv_desktop_core::telemetry`, which also sets the cadence), drawn as 64x20 sparklines;
+//! and whether the window shows, which the core is told (`Intent::ViewVisible`) so it samples
+//! nothing while hidden.
 
-use mkv_anime_batch_slint_ui::{App, Telemetry};
+use mkv_anime_batch_ui::{App, Telemetry};
 use mkv_desktop_core::telemetry::TelemetryView;
 use slint::winit_030::winit::event::WindowEvent;
 use std::fmt::Write;

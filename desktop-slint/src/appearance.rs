@@ -1,13 +1,12 @@
-//! The appearance choices (P6): the theme picked with the toggle or Ctrl+T (theme.js), or in the
-//! title bar's Appearance menu, whose System follows the system's scheme live again; and the in-app
-//! reduced effects that stand in for the webview's `prefers-reduced-transparency` and
-//! `prefers-reduced-motion` (Q105). All three are saved together in
+//! The appearance choices (P6): the theme picked with the toggle, Ctrl+T, or the title bar's
+//! Appearance menu (whose System follows the system's scheme live again); and the in-app reduced
+//! effects (`Reduce transparency` and `Reduce motion`, Q105). All three are saved together in
 //! `<config dir>/com.mkvanimebatch.desktop/appearance` (Q96), as `key=value` lines. Unset effects
 //! are saved as `system` and seeded once at startup from the OS preference (never written as a
-//! choice). The webview's `mkv-theme` localStorage key is not migrated.
+//! choice). The retired Tauri app's `mkv-theme` localStorage key is not migrated.
 
 use crate::renderer::Renderer;
-use mkv_anime_batch_slint_ui::{App, Theme};
+use mkv_anime_batch_ui::{App, Theme};
 use slint::language::ColorScheme;
 use slint::winit_030::winit::window::Theme as WindowTheme;
 use slint::winit_030::WinitWindowAccessor;
@@ -108,24 +107,13 @@ impl Appearance {
         self.reduce_motion.unwrap_or(os.reduce_motion)
     }
 
-    /// `Theme.glass`: whether the panes draw the real backdrop blur, on the GPU renderer unless
-    /// transparency is reduced, and only while [`REAL_BLUR`] is on. Otherwise they draw the faked
+    /// `Theme.glass`: whether the panes draw the real σ10 backdrop blur — on Skia OpenGL unless
+    /// transparency is reduced (ADR-0017, 2026-12-07 amendment). Otherwise they draw the faked
     /// glass (ADR-0017 decision 3), solid under Reduce transparency through the theme's tokens.
     pub(crate) fn glass(&self, renderer: Renderer, os: OsEffects) -> bool {
-        REAL_BLUR && self.can_blur(renderer, os)
-    }
-
-    /// Whether the real blur could draw: on the GPU renderer, with full transparency.
-    fn can_blur(&self, renderer: Renderer, os: OsEffects) -> bool {
         renderer == Renderer::OpenGl && !self.effective_reduce_transparency(os)
     }
 }
-
-/// The real backdrop blur, off: the maintainer chose the webview's look on 2026-10-27, the faked
-/// glass whose rows show through sharp, where a σ30 blur smears them into one colour; it also
-/// missed ADR-0017 decision 8's 1% low on the HD 4000 (#142). P9's gate decides whether it comes
-/// back; the bench draws it with `MKV_BENCH_BLUR=1`.
-const REAL_BLUR: bool = false;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct State {
@@ -176,9 +164,9 @@ fn set_theme(app: &App, dark: Option<bool>) {
     }
 }
 
-/// Pins the native window's theme to the picked one (window.rs `set_window_theme`), or (`None`)
-/// unpins it, so winit follows the system's again: the window is frameless, so it only matters to
-/// the compositor and native dialogs. Nothing before the window exists.
+/// Pins the native window's theme to the picked one, or (`None`) unpins it so winit follows the
+/// system's again: the window is frameless, so it only matters to the compositor and native
+/// dialogs. Nothing before the window exists.
 fn pin_window_theme(app: &App, dark: Option<bool>) {
     let theme = dark.map(|dark| {
         if dark {
@@ -560,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn the_glass_needs_the_real_blur_the_gpu_and_full_transparency() {
+    fn the_glass_needs_the_gpu_and_full_transparency() {
         let os_off = OsEffects::default();
         let os_solid = OsEffects {
             reduce_transparency: true,
@@ -574,15 +562,8 @@ mod tests {
             reduce_transparency: Some(false),
             ..Appearance::default()
         };
-        assert_eq!(
-            Appearance::default().glass(Renderer::OpenGl, os_off),
-            REAL_BLUR
-        );
-        assert!(Appearance::default().can_blur(Renderer::OpenGl, os_off));
-        assert!(!Appearance::default().can_blur(Renderer::Software, os_off));
-        assert!(!saved_on.can_blur(Renderer::OpenGl, os_off));
-        assert!(!Appearance::default().can_blur(Renderer::OpenGl, os_solid));
-        assert!(saved_off.can_blur(Renderer::OpenGl, os_solid));
+        assert!(Appearance::default().glass(Renderer::OpenGl, os_off));
+        assert!(saved_off.glass(Renderer::OpenGl, os_solid));
         assert!(!Appearance::default().glass(Renderer::Software, os_off));
         assert!(!saved_on.glass(Renderer::OpenGl, os_off));
         assert!(!saved_on.glass(Renderer::Software, os_off));

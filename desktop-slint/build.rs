@@ -1,6 +1,6 @@
 //! On every target, the `slint_debug_info` cfg the UI tests check. On Windows, also the exe's icon
 //! and version resources (the version, product name and description from Cargo), compiled with
-//! tauri-winres, which the Tauri host's build already uses.
+//! tauri-winres.
 
 fn main() {
     println!("cargo:rerun-if-changed=icons/icon.ico");

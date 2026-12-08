@@ -1096,6 +1096,7 @@ export component Select inherits Pressable {
         // `focus-item`): the arrows are read out, entry by entry.
         list-keys := FocusScope {
             accessible-role: list;
+            accessible-label: root.accessible-label;
             accessible-delegate-focus: root.highlight;
             accessible-item-count: root.model.length;
             key-pressed(event) => {

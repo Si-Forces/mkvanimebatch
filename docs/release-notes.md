@@ -1,6 +1,54 @@
 # Release Notes
 
-<!-- scripts/release-body.sh, run by .github/workflows/release.yml, publishes each "## <version>" section on that release's page, without its "### Downloads" subsection: the page generates its own download table. A tag with no section here fails the release before it builds. -->
+<!-- scripts/release-body.sh, run by .github/workflows/release.yml, publishes each "## <version>" section on that release's page, without its intro (the text before its first "###") and its "### Downloads" subsection: the page generates its own intro and download table. Pre-release tags ("-" before any "+", such as v2.0.0-rc.1) fall back to their base "## <version>" section (## 2.0.0) when no exact pre-release heading exists. A tag with no matching section here fails the release before it builds. -->
+
+## 2.0.0
+
+A native Slint desktop app replaces the Tauri / WebKitGTK host ([ADR-0017](https://github.com/Si-Forces/mkvanimebatch/blob/main/docs/adr/0017-slint-native-desktop-host-and-packaging.md)). The batch engine that `mkv-cli` and the desktop app share has fixes too, under **Batch and CLI changes** below; some change what a batch writes or refuses. See the [README](https://github.com/Si-Forces/mkvanimebatch#readme) for installation and usage.
+
+### Downloads
+
+| Platform | Desktop app | CLI |
+| :--- | :--- | :--- |
+| Windows (x64) | `mkv-anime-batch.exe`, or `MKV_Anime_Batch_Portable_win64.zip` | `mkv-cli-x86_64-pc-windows-msvc.zip` |
+| Linux (x86_64) | `mkv-anime-batch-2.0.0-x86_64.AppImage`, `mkv-anime-batch_2.0.0_amd64.deb`, or `mkv-anime-batch-2.0.0-1.x86_64.rpm` | `mkv-cli-x86_64-unknown-linux-gnu.tar.gz` |
+
+Each CLI archive has a `.sha256` file. There is no macOS build.
+
+You also need `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.download/)) and `ffmpeg` with `libopus` on your `PATH`. On Windows, the desktop app and `mkv-cli` need the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (x64), which many PCs already have; the desktop app no longer needs the Microsoft Edge WebView2 Runtime. On Linux, the `.deb` and `.rpm` declare their required system libraries; the AppImage bundles no shared libraries and requires `glibc` and `libstdc++` at least as new as Ubuntu 24.04's (`glibc` 2.39+), with OpenGL/EGL, Wayland or X11, `xkbcommon`, `fontconfig`, `freetype`, and `harfbuzz` installed.
+
+### Native desktop app
+
+- **Slint replaces Tauri and WebKitGTK** ([ADR-0017](https://github.com/Si-Forces/mkvanimebatch/blob/main/docs/adr/0017-slint-native-desktop-host-and-packaging.md)): the window now draws directly with Skia OpenGL (offering to restart in software mode if OpenGL fails to start; on Linux the offer needs `zenity` or `kdialog`), with no embedded browser engine.
+- **Real backdrop blur glass and Appearance menu**: floating panes (the Log drawer, Settings sheet, Appearance menu, and dialogs) render with real backdrop blur on Skia OpenGL. A new **Appearance** menu in the title bar lets you choose **System**, **Light**, or **Dark** theme and toggle **Reduce transparency** (solid panes) and **Reduce motion**.
+- **Linux AppImage on host libraries**: the AppImage no longer bundles GTK or WebKitGTK libraries (and no longer ships `APPIMAGE-RUNTIME.txt`). It runs against the host's libraries and requires `glibc` and `libstdc++` at least as new as Ubuntu 24.04's (`glibc` 2.39+), with OpenGL/EGL, Wayland or X11, `xkbcommon`, `fontconfig`, `freetype`, and `harfbuzz` installed.
+- **No WebView2 on Windows**: the Windows desktop app no longer needs the Microsoft Edge WebView2 Runtime.
+- **Failed scans in the Run Log**: when a folder scan fails or is cancelled, the reason is written to that mode's Run Log.
+- **Stop stops only its own batch**: stopping a batch no longer cancels the other mode's folder scan, and a batch stopped before it started no longer leaves its mode stuck on Scanning.
+
+### Batch and CLI changes
+
+- **Default tracks in remux output**: the kept subtitle and audio tracks are now marked default, so players show and play them even when the source marked another language default.
+- **Colliding destinations are refused**: a batch whose outputs would land on one file (such as `Show - 01.mkv` and `Show - 01.MKV`, compared without case), or an extract batch whose subtitle, chapter or cover files would share names, now fails before probing, with exit code 1 from `mkv-cli`, `--plan` included. A remux `--out-dir` that is the input directory or inside it is refused too.
+- **Extraction keeps what it extracted**: when the subtitle file cannot be written to its destination, the chapters, cover art and fonts are still written; the episode still ends as an error.
+- **Episode numbers**: fewer names are misread. An OVA or Special word in an episode title, audio layouts such as `[AAC 2.0]`, ordinals, hyphenated title numbers, codec, bit-depth and frame-rate numbers, and CJK season or volume counters are no longer taken as the episode, and `Show-01` is read as episode 1.
+- **An unnumbered chapter file** goes to the one video in its own folder that has no chapters, judged over every episode in that folder, not only the selected ones. A chapter file in a parent folder or in `--assets-dir` is never claimed this way.
+- **Malformed MKV files**: a file whose track or attachment elements overrun their parent falls back to `mkvmerge -J` instead of a probe that could take minutes.
+- **Directory destinations**: an output is never written over a directory of the same name; that episode fails instead.
+
+### Upgrading from 1.x
+
+- **Linux download names**: Linux bundles are now named after the binary (`mkv-anime-batch-<version>-x86_64.AppImage`, `mkv-anime-batch_<version>_amd64.deb`, `mkv-anime-batch-<version>-1.x86_64.rpm`) instead of `MKV_Anime_Batch_…`.
+- **`.deb` and `.rpm` packages**: both keep the `mkv-anime-batch` package name so they upgrade 1.1.0 in place, and declare `Replaces`/`Conflicts` (`.deb`) and `Obsoletes` (`.rpm`) to replace the `mkv-anime-batch-slint` preview package.
+- **Saved theme choice**: the saved theme from 1.x (`mkv-theme` in webview storage) is not carried over. The app starts following your OS theme until you pick a theme in the Appearance menu or press `Ctrl+T`.
+- **Inspection cache and logs**: the inspection cache file and log directory stay in the same location, so existing cache entries load without rescanning.
+
+### Known issues
+
+- **NVIDIA GPUs**: the desktop app is not yet verified on NVIDIA GPUs; report results or issues on [#275](https://github.com/Si-Forces/mkvanimebatch/issues/275).
+- **Windows testing**: the tests that run the real `mkvmerge`, `mkvextract`, and `ffmpeg` run only on Linux in CI. Windows builds pass the rest of the test suite.
+- Stopping during a scan does not interrupt a file read already in progress. The batch stops, and that read finishes in the background.
+- The desktop app and the CLI share the inspection cache file, but neither sees entries the other writes while it is running, and its next save drops them. The only cost is that those files are scanned again.
 
 ## 1.1.0
 

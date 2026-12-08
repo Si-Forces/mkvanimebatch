@@ -6,7 +6,7 @@
 //! transparency hint gives the maximized window an opaque region. winit's X11
 //! `set_transparent` does nothing.
 
-use mkv_anime_batch_slint_ui::App;
+use mkv_anime_batch_ui::App;
 use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::WinitWindowAccessor;
 use slint::ComponentHandle;
@@ -44,7 +44,7 @@ fn follow_with(
 #[cfg(test)]
 mod tests {
     use super::follow_with;
-    use mkv_anime_batch_slint_ui::App;
+    use mkv_anime_batch_ui::App;
     use slint::winit_030::winit::dpi::PhysicalSize;
     use slint::winit_030::winit::event::WindowEvent;
     use slint::ComponentHandle;

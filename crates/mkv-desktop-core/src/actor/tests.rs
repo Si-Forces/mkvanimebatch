@@ -1183,17 +1183,17 @@ async fn test_a_scan_shows_scanning_then_accepts_the_inspection_of_the_identity(
 
 #[tokio::test(start_paused = true)]
 async fn test_a_failed_identity_preserves_verbatim_prefix_and_never_reuses_stripped_directory() {
-    let inspector = FakeInspector::default().with("desktop-tauri", manifest_of(&["ep1"]));
+    let inspector = FakeInspector::default().with("desktop-slint", manifest_of(&["ep1"]));
     let core = ready(RecordingPublisher::default(), inspector.clone());
 
     assert_eq!(
-        core.dispatch(scan(REMUX, "desktop-tauri", false)).await,
+        core.dispatch(scan(REMUX, "desktop-slint", false)).await,
         Ok(true)
     );
     // Resolution fails for a verbatim-prefixed path on non-Windows: keep the raw input verbatim
     // for inspection and never reuse the stripped directory's queue.
     assert_eq!(
-        core.dispatch(scan(REMUX, r"\\?\desktop-tauri", false))
+        core.dispatch(scan(REMUX, r"\\?\desktop-slint", false))
             .await,
         Ok(false)
     );
@@ -1201,8 +1201,8 @@ async fn test_a_failed_identity_preserves_verbatim_prefix_and_never_reuses_strip
     assert_eq!(
         inspector.inspected(),
         [
-            ("desktop-tauri".to_string(), false),
-            (r"\\?\desktop-tauri".to_string(), false),
+            ("desktop-slint".to_string(), false),
+            (r"\\?\desktop-slint".to_string(), false),
         ]
     );
 }

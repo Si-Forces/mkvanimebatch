@@ -2072,9 +2072,9 @@ mod tests {
         );
     }
 
-    /// `desktop-tauri/ui/log-view.js` KIND_CLASS keys on these names.
+    /// Pin the lowercase serialized wire names for `LogKind`.
     #[test]
-    fn log_kind_serializes_to_the_names_the_console_maps() {
+    fn log_kind_serializes_to_lowercase_wire_names() {
         let kinds = [
             LogKind::Error,
             LogKind::Warning,

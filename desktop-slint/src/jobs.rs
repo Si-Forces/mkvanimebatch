@@ -1,15 +1,11 @@
 //! The job controls (P5): each mode's published controls mapped into the bottom bar and its tab's
-//! status pill, Run and Stop, and the confirm dialog behind "Clear inspection cache…".
-//! `job-controller.js` and `app.js` (`showModal`) are the reference. The controls' labels,
-//! counts, status and progress are the core's (`presentation.rs`), as is the Close-failed
-//! notice's title and text; the cache dialog's texts mirror `index.html`'s markup, and the
-//! notice's OK mirrors `app.js` `showCleanupError`.
+//! status pill, Run and Stop, and the confirm dialog behind "Clear inspection cache…" (ported from
+//! the retired Tauri app (v1.1.0)). The controls' labels, counts, status and progress are the
+//! core's (`presentation.rs`), as is the Close-failed notice's title and text.
 
 use crate::intents::{pipeline, Intents};
 use crate::settings::open_on_flagged;
-use mkv_anime_batch_slint_ui::{
-    App, DialogTexts, JobControls, JobProgress, Mode, Sheet, StatusTone,
-};
+use mkv_anime_batch_ui::{App, DialogTexts, JobControls, JobProgress, Mode, Sheet, StatusTone};
 use mkv_desktop_core::actor::{Intent, ModeView, ViewState, RUN_BUSY, RUN_SCANNING};
 use mkv_desktop_core::presentation::{close_failed_text, CLOSE_FAILED_TITLE};
 use slint::ComponentHandle;
@@ -85,8 +81,8 @@ pub(crate) fn run_answered(app: &App, mode: Mode, answer: Result<bool, String>) 
     // Unlocked first, so the flagged field can take the focus.
     app.set_run_pending(false);
     if let Err(error) = answer {
-        // ponytail: told by the core's exported texts (pinned by start.rs's tests), as the answer
-        // is the Tauri contract's `Result<bool, String>`; a typed refusal if a third kind comes.
+        // ponytail: told by the core's exported texts (pinned by start.rs's tests), as
+        // `CoreHandle::dispatch` returns `Result<bool, String>`; a typed refusal if a third kind comes.
         if error != RUN_BUSY && error != RUN_SCANNING {
             open_on_flagged(app, mode);
         }

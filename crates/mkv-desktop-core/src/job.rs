@@ -569,9 +569,9 @@ fn bridge_terminal(cancelled: bool, problem: Option<(&str, String)>) -> JobEvent
     }
 }
 
-/// Test helpers, also exported to the desktop adapter's tests through the `test-support` feature.
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support {
+/// Test helpers shared across `mkv-desktop-core`'s unit tests.
+#[cfg(test)]
+pub(crate) mod test_support {
     use super::*;
     use serde_json::Value;
     use std::sync::{Condvar, OnceLock};
@@ -638,7 +638,7 @@ pub mod test_support {
         }
     }
 
-    /// Everything a `RecordingSink` was given, in order; events and dones as the webview's JSON.
+    /// Everything a `RecordingSink` was given, in order; events and dones as serialized JSON.
     /// `snapshot` is the last job's Job Snapshot, begun on `started` and built from its events
     /// by `JobSnapshot::apply`, as the Desktop Core actor builds the published one.
     #[derive(Default)]
@@ -847,7 +847,7 @@ mod tests {
             .collect()
     }
 
-    /// Waits until the webview has been sent `target` as the progress of `id`. The sink
+    /// Waits until the sink has recorded `target` as the progress of `id`. The sink
     /// applies each event to its snapshot as it records it, so the snapshot has it too.
     fn wait_for_progress(sink: &RecordingSink, id: &str, target: f64) {
         assert!(
@@ -1058,7 +1058,7 @@ mod tests {
         assert!(terminal["source"].is_null());
         assert_eq!(done_for(&sink, job_id)["code"], -1);
 
-        // Item Settlement reached the webview before the terminal, in batch order, tagged like
+        // Item Settlement reached the sink before the terminal, in batch order, tagged like
         // the engine's events. ep2 had started, so it reports how long it ran; ep1 had not.
         let emitted = emitted_for(&sink, job_id);
         assert_eq!(

@@ -7,7 +7,7 @@
 
 ## Context
 
-In [ADR-0008](./0008-typed-engine-bridge-and-track-assignment-model.md) and [ADR-0011](./0011-selected-items-queue-and-concurrency-pipelining.md), the system established the `TrackAssignment` domain entity across the [Media Engine Context](../../crates/mkv-core/CONTEXT.md) and [Desktop Application Context](../../desktop-tauri/CONTEXT.md), and upgraded the desktop track assignment modal to capture rich override attributes including millisecond time synchronization offsets (`offset_ms`), custom ISO-639-2 language codes (`language`), and descriptive track labels (`title`).
+In [ADR-0008](./0008-typed-engine-bridge-and-track-assignment-model.md) and [ADR-0011](./0011-selected-items-queue-and-concurrency-pipelining.md), the system established the `TrackAssignment` domain entity across the [Media Engine Context](../../crates/mkv-core/CONTEXT.md) and [Desktop Application Context](../../desktop-slint/CONTEXT.md), and upgraded the desktop track assignment modal to capture rich override attributes including millisecond time synchronization offsets (`offset_ms`), custom ISO-639-2 language codes (`language`), and descriptive track labels (`title`).
 
 However, the internal pipeline flattened them to `sub_assignments: HashMap<String, PathBuf>`, dropping these attributes (`offset_ms`, `language`, `title`). Consequently, the downstream remux executor only received the subtitle file path and fell back to global defaults (`sub_offset`, default language, and default label). Furthermore, the standalone CLI retained a legacy `--sub-assignments` flag alongside `--assignments`, exposing an inconsistent parameter seam across execution interfaces.
 

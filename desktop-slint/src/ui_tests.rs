@@ -4,7 +4,7 @@
 use crate::inspector::sample_view;
 use crate::publisher::{install_models, SlintPublisher};
 use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
-use mkv_anime_batch_slint_ui::{App, Focus, FontProbe, Mode, QueueFilter, Sheet, Surface, Theme};
+use mkv_anime_batch_ui::{App, Focus, FontProbe, Mode, QueueFilter, Sheet, Surface, Theme};
 use mkv_desktop_core::actor::{Publisher, ScanView, ViewState};
 use mkv_desktop_core::presentation::{self, Bucket, Tone};
 use mkv_desktop_core::queue::Row;
@@ -96,7 +96,7 @@ fn the_window_shows_published_values_and_its_title_bar_buttons_answer() {
     only(&app, "12 episodes");
 
     let mut controls = app.get_remux_controls();
-    controls.tone = mkv_anime_batch_slint_ui::StatusTone::Running;
+    controls.tone = mkv_anime_batch_ui::StatusTone::Running;
     controls.status = "Running".into();
     app.set_remux_controls(controls);
     frame(&app);
@@ -477,7 +477,7 @@ fn the_bar_shows_its_own_labels_before_the_first_publication() {
 /// An accessibility action uses the current mode even before its button has been repainted.
 #[test]
 fn a_job_button_action_reads_the_current_mode_before_paint() {
-    use mkv_anime_batch_slint_ui::JobControls;
+    use mkv_anime_batch_ui::JobControls;
 
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
@@ -661,7 +661,7 @@ fn each_mode_marks_its_own_pick() {
         view.empty = None;
     }
     apply(&app, &state);
-    app.set_extract_head(mkv_anime_batch_slint_ui::QueueHead {
+    app.set_extract_head(mkv_anime_batch_ui::QueueHead {
         inspected: "b".into(),
         ..app.get_extract_head()
     });
@@ -2827,6 +2827,54 @@ fn over(top: Color, below: Color) -> Color {
     )
 }
 
+/// `GlassPaneShadows`'s interior composite over `below`: Slint 1.19 paints each rectangle's drop
+/// shadow unclipped behind its translucent fill (weighted by the casting fill's alpha), so the
+/// split fills layer as outer shadow -> outer fill -> near shadow -> inner fill.
+fn over_glass_shadows(fill: Color, below: Color, shadow: Color, shadow_near: Color) -> Color {
+    let fill_a = f64::from(fill.alpha()) / 255.0;
+    let shadow_a = f64::from(shadow.alpha()) / 255.0;
+    let near_a = f64::from(shadow_near.alpha()) / 255.0;
+    let (outer_a, inner_a) = if fill_a >= 1.0 {
+        (1.0, 1.0)
+    } else {
+        let outer = fill_a.min(shadow_a).max(0.01);
+        let inner = ((fill_a - outer) / (1.0 - outer)).max(0.01);
+        (outer, inner)
+    };
+    let with_a = |c: Color, a: f64| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let alpha = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Color::from_argb_u8(alpha, c.red(), c.green(), c.blue())
+    };
+    // Match `GlassPaneShadows`: each shadow colour divides by its casting layer's alpha and Skia
+    // (`SrcIn`) / the software renderer weight it back by that alpha.
+    let outer_shadow_a = (shadow_a / outer_a).min(1.0) * outer_a;
+    let near_shadow_a = (near_a / inner_a).min(1.0) * inner_a;
+    let c = over(with_a(shadow, outer_shadow_a), below);
+    let c = over(with_a(fill, outer_a), c);
+    let c = over(with_a(shadow_near, near_shadow_a), c);
+    over(with_a(fill, inner_a), c)
+}
+
+/// Appends `(label, composite)` pairs for one glass pane fill over `behind`, both unshadowed and
+/// with Slint 1.19's interior drop shadows ([`over_glass_shadows`]).
+fn push_glass_pane_surfaces(
+    out: &mut Vec<(String, Color)>,
+    fill: &str,
+    float: Color,
+    behind: &[(String, Color)],
+    shadow: Color,
+    shadow_near: Color,
+) {
+    for (under, below) in behind {
+        out.push((format!("{fill} over {under}"), over(float, *below)));
+        out.push((
+            format!("{fill} (shadowed) over {under}"),
+            over_glass_shadows(float, *below, shadow, shadow_near),
+        ));
+    }
+}
+
 /// Every text token over every surface, bare or under each tint drawn on it (field, sel, hover and
 /// the soft tones), each surface over each colour of the wallpaper (its base and the three
 /// gradients' peaks), the placeholder hint on the fields, the glass panes over a full queue and
@@ -2849,171 +2897,199 @@ fn every_text_token_meets_wcag_aa_on_every_surface_in_both_themes() {
             (false, true) => "light, reduced transparency",
             (true, true) => "dark, reduced transparency",
         };
-        let walls = [
-            ("wall-base", theme.get_wall_base()),
-            ("wall-a", theme.get_wall_a()),
-            ("wall-b", theme.get_wall_b()),
-            ("wall-c", theme.get_wall_c()),
-        ];
-        let texts = [
-            ("fg", theme.get_fg()),
-            ("mute", theme.get_mute()),
-            ("path", theme.get_path()),
-            ("accent", theme.get_accent()),
-            ("ok", theme.get_ok()),
-            ("warn", theme.get_warn()),
-            ("err", theme.get_err()),
-            ("info", theme.get_info()),
-            ("done", theme.get_done()),
-        ];
-        let surfaces = [
-            ("bg", theme.get_bg()),
-            ("side", theme.get_side()),
-            ("panel", theme.get_panel()),
-            ("content", theme.get_content()),
-            ("head", theme.get_head()),
-            ("float", theme.get_float()),
-            ("glass-float", theme.get_glass_float()),
-            ("menu", theme.get_menu()),
-        ];
-        let tints = [
-            ("field", theme.get_field()),
-            ("sel", theme.get_sel()),
-            ("hover", theme.get_hover()),
-            ("accent-soft", theme.get_accent_soft()),
-            ("err-soft", theme.get_err_soft()),
-            ("info-soft", theme.get_info_soft()),
-            ("ok-soft", theme.get_ok_soft()),
-        ];
-        let mut pairs = Vec::new();
-        for (surface, fill) in surfaces {
-            for (wall, below) in walls {
-                let pane = over(fill, below);
-                let mut backgrounds = vec![(format!("{surface} over {wall}"), pane)];
-                for (tint, tinted) in tints {
-                    backgrounds.push((
-                        format!("{tint} on {surface} over {wall}"),
-                        over(tinted, pane),
-                    ));
-                }
-                for (on, background) in backgrounds {
-                    for (text, color) in texts {
-                        pairs.push((text, on.clone(), color, background));
-                    }
-                }
-            }
-        }
-        // A placeholder (hint) is drawn on the sheet's fields (field on float) and the
-        // Inspector's (field on panel).
-        for (wall, below) in walls {
-            for (surface, fill) in [
-                ("float", theme.get_float()),
-                ("glass-float", theme.get_glass_float()),
-                ("panel", theme.get_panel()),
-            ] {
-                let field = over(theme.get_field(), over(fill, below));
-                let on = format!("field on {surface} over {wall}");
-                pairs.push(("hint", on, theme.get_hint(), field));
-            }
-        }
-        // The glass panes (GlassPane), under their top highlight at its strongest. The faked
-        // float over a full queue behind, sharp: any text colour under it. The real blur's
-        // glass-float over what a σ30 blur leaves of the queue behind a pane: the wallpaper, the
-        // panes over it and their tints. Text and the small solid shapes (rings, checkboxes)
-        // average out into those, and no large solid fill sits behind a pane (the bar's buttons
-        // are below the drawer); the modal dimmer is, behind the sheet and a dialog. Note: this
-        // models CSS-style exterior shadows; Slint 1.19 paints drop shadows behind translucent
-        // fills (negligible on shipped faked `float` and `glass-float-dim`, which stay >= 4.55:1,
-        // while `REAL_BLUR` light `glass-float` drops to 4.00:1 on accent-soft — tracked for P9's
-        // `REAL_BLUR` gate in PARITY.md).
-        let sharp: Vec<(String, Color)> = texts
-            .iter()
-            .chain(&walls)
-            .map(|&(name, color)| (name.to_string(), color))
-            .collect();
-        let mut blurred = Vec::new();
-        for (wall, below) in walls {
-            blurred.push((wall.to_string(), below));
-            for &(surface, fill) in surfaces.iter().filter(|(name, _)| !name.ends_with("float")) {
-                let pane = over(fill, below);
-                blurred.push((format!("{surface} over {wall}"), pane));
-                for (tint, tinted) in tints {
-                    blurred.push((
-                        format!("{tint} on {surface} over {wall}"),
-                        over(tinted, pane),
-                    ));
-                }
-            }
-        }
-        // The sheet and a dialog sit under the modal dimmer, the dialog over the sheet under two;
-        // the faked float and glass-float-dim (the panes' `dimmed`) are judged over those too.
-        let dimmed = |behind: &[(String, Color)], times: usize| {
-            let mut out = behind.to_vec();
-            for _ in 0..times {
-                for (name, color) in &mut out {
-                    *name = format!("dim over {name}");
-                    *color = over(theme.get_dim(), *color);
-                }
-            }
-            out
-        };
-        let sharp_all = [sharp.clone(), dimmed(&sharp, 1), dimmed(&sharp, 2)].concat();
-        let blurred_dim = [dimmed(&blurred, 1), dimmed(&blurred, 2)].concat();
-        // The tints drawn on a pane, with the sheet's lock note (warn at 14%, settings.slint).
-        let pane_tints: Vec<(&str, Color)> = tints
-            .iter()
-            .copied()
-            .chain([("warn 14%", theme.get_warn().transparentize(0.86))])
-            .collect();
-        for (fill, float, behind) in [
-            ("float", theme.get_float(), &sharp_all),
-            ("glass-float", theme.get_glass_float(), &blurred),
-            ("glass-float-dim", theme.get_glass_float_dim(), &blurred_dim),
-        ] {
-            for (under, below) in behind {
-                let pane = over(float, *below);
-                let mut backgrounds = vec![
-                    (format!("{fill} over {under}"), pane),
-                    (
-                        format!("glass-hi on {fill} over {under}"),
-                        over(theme.get_glass_hi(), pane),
-                    ),
-                ];
-                for (tint, tinted) in &pane_tints {
-                    backgrounds.push((
-                        format!("{tint} on {fill} over {under}"),
-                        over(*tinted, pane),
-                    ));
-                }
-                for (on, background) in backgrounds {
-                    for (text, color) in texts {
-                        pairs.push((text, on.clone(), color, background));
-                    }
-                }
-            }
-        }
-        for (text, fill, color, background) in [
-            (
-                "accent-fg",
-                "accent",
-                theme.get_accent_fg(),
-                theme.get_accent(),
-            ),
-            ("run-fg", "run", theme.get_run_fg(), theme.get_run()),
-            ("err-fg", "err", theme.get_err_fg(), theme.get_err()),
-            // The filter chip that is on.
-            ("bg", "fg", theme.get_bg(), theme.get_fg()),
-        ] {
-            pairs.push((text, fill.to_string(), color, background));
-        }
-        for (text, surface, color, background) in pairs {
-            let ratio = contrast(color, background);
-            if ratio < 4.5 {
-                failures.push(format!("{name}: {text} on {surface}: {ratio:.2}"));
-            }
-        }
+        failures.extend(
+            theme_contrast_pairs(&theme)
+                .into_iter()
+                .map(|(text, surface, color, background)| {
+                    (text, surface, contrast(color, background))
+                })
+                .filter(|&(_, _, ratio)| ratio < 4.5)
+                .map(|(text, surface, ratio)| format!("{name}: {text} on {surface}: {ratio:.2}")),
+        );
     }
     assert!(failures.is_empty(), "below 4.5:1:\n{}", failures.join("\n"));
+}
+
+/// A text token, the surface it is drawn on, its colour and that surface's composite colour.
+type ContrastPair = (&'static str, String, Color, Color);
+
+/// Every text-on-surface pair the current theme draws, for
+/// `every_text_token_meets_wcag_aa_on_every_surface_in_both_themes`.
+fn theme_contrast_pairs(theme: &Theme<'_>) -> Vec<ContrastPair> {
+    let walls = [
+        ("wall-base", theme.get_wall_base()),
+        ("wall-a", theme.get_wall_a()),
+        ("wall-b", theme.get_wall_b()),
+        ("wall-c", theme.get_wall_c()),
+    ];
+    let texts = [
+        ("fg", theme.get_fg()),
+        ("mute", theme.get_mute()),
+        ("path", theme.get_path()),
+        ("accent", theme.get_accent()),
+        ("ok", theme.get_ok()),
+        ("warn", theme.get_warn()),
+        ("err", theme.get_err()),
+        ("info", theme.get_info()),
+        ("done", theme.get_done()),
+    ];
+    let surfaces = [
+        ("bg", theme.get_bg()),
+        ("side", theme.get_side()),
+        ("panel", theme.get_panel()),
+        ("content", theme.get_content()),
+        ("head", theme.get_head()),
+        ("float", theme.get_float()),
+        ("glass-float", theme.get_glass_float()),
+        ("menu", theme.get_menu()),
+    ];
+    let tints = [
+        ("field", theme.get_field()),
+        ("sel", theme.get_sel()),
+        ("hover", theme.get_hover()),
+        ("accent-soft", theme.get_accent_soft()),
+        ("err-soft", theme.get_err_soft()),
+        ("info-soft", theme.get_info_soft()),
+        ("ok-soft", theme.get_ok_soft()),
+    ];
+    let mut pairs = Vec::new();
+    for ((surface, fill), (wall, below)) in surfaces.iter().flat_map(|s| walls.map(|w| (*s, w))) {
+        let backgrounds = with_tints(format!("{surface} over {wall}"), over(fill, below), &tints);
+        push_text_pairs(&mut pairs, backgrounds, &texts);
+    }
+    pairs.extend(hint_pairs(theme, &walls));
+    // The glass panes (GlassPane), under their top highlight at its strongest. The faked
+    // float over a full queue behind, sharp: any text colour under it. The real blur's
+    // glass-float over what a σ10 blur leaves of the queue behind a pane: the wallpaper, the
+    // panes over it and their tints. Text and the small solid shapes (rings, checkboxes)
+    // average out into those, and no large solid fill sits behind a pane (the bar's buttons
+    // are below the drawer); the modal dimmer is, behind the sheet and a dialog. Checked both
+    // unshadowed (near the top edge above the downward-shifted shadows, the harder case in
+    // dark) and with Slint 1.19's unclipped interior drop shadows behind the split translucent
+    // fills (`over_glass_shadows`, matching `GlassPaneShadows`, the harder case in light).
+    let (shadow, shadow_near) = (theme.get_shadow(), theme.get_shadow_near());
+    let sharp: Vec<(String, Color)> = texts
+        .iter()
+        .chain(&walls)
+        .map(|&(name, color)| (name.to_string(), color))
+        .collect();
+    let mut blurred = Vec::new();
+    for (wall, below) in walls {
+        blurred.push((wall.to_string(), below));
+        for &(surface, fill) in surfaces.iter().filter(|(name, _)| !name.ends_with("float")) {
+            blurred.extend(with_tints(
+                format!("{surface} over {wall}"),
+                over(fill, below),
+                &tints,
+            ));
+        }
+    }
+    // The sheet and a dialog sit under the modal dimmer, the dialog over the sheet under two;
+    // the faked float and glass-float-dim (the panes' `dimmed`) are judged over those too.
+    let dim = theme.get_dim();
+    let sharp_all = [
+        sharp.clone(),
+        dimmed(dim, &sharp, 1),
+        dimmed(dim, &sharp, 2),
+    ]
+    .concat();
+    let blurred_dim = [dimmed(dim, &blurred, 1), dimmed(dim, &blurred, 2)].concat();
+    // The top highlight and the tints drawn on a pane, with the sheet's lock note (warn at 14%,
+    // settings.slint).
+    let pane_tints: Vec<(&str, Color)> = [("glass-hi", theme.get_glass_hi())]
+        .into_iter()
+        .chain(tints)
+        .chain([("warn 14%", theme.get_warn().transparentize(0.86))])
+        .collect();
+    let mut pane_surfaces = Vec::new();
+    for (fill, float, behind) in [
+        ("float", theme.get_float(), &sharp_all),
+        ("glass-float", theme.get_glass_float(), &blurred),
+        ("glass-float-dim", theme.get_glass_float_dim(), &blurred_dim),
+    ] {
+        push_glass_pane_surfaces(&mut pane_surfaces, fill, float, behind, shadow, shadow_near);
+    }
+    for (label, pane) in pane_surfaces {
+        push_text_pairs(&mut pairs, with_tints(label, pane, &pane_tints), &texts);
+    }
+    for (text, fill, color, background) in [
+        (
+            "accent-fg",
+            "accent",
+            theme.get_accent_fg(),
+            theme.get_accent(),
+        ),
+        ("run-fg", "run", theme.get_run_fg(), theme.get_run()),
+        ("err-fg", "err", theme.get_err_fg(), theme.get_err()),
+        // The filter chip that is on.
+        ("bg", "fg", theme.get_bg(), theme.get_fg()),
+    ] {
+        pairs.push((text, fill.to_string(), color, background));
+    }
+    pairs
+}
+
+/// Each of `behind` under the modal dimmer `dim`, `times` over.
+fn dimmed(dim: Color, behind: &[(String, Color)], times: usize) -> Vec<(String, Color)> {
+    let mut out = behind.to_vec();
+    for _ in 0..times {
+        for (name, color) in &mut out {
+            *name = format!("dim over {name}");
+            *color = over(dim, *color);
+        }
+    }
+    out
+}
+
+/// A placeholder (hint) is drawn on the sheet's fields (field on float / glass-float /
+/// glass-float-dim, also under the glass panes' interior shadows) and the Inspector's (field on
+/// panel).
+fn hint_pairs(theme: &Theme<'_>, walls: &[(&str, Color)]) -> Vec<ContrastPair> {
+    let (shadow, shadow_near) = (theme.get_shadow(), theme.get_shadow_near());
+    let surfaces = [
+        ("float", theme.get_float()),
+        ("glass-float", theme.get_glass_float()),
+        ("glass-float-dim", theme.get_glass_float_dim()),
+        ("panel", theme.get_panel()),
+    ];
+    let mut pairs = Vec::new();
+    for (&(wall, below), (surface, fill)) in walls.iter().flat_map(|w| surfaces.map(|s| (w, s))) {
+        let field = over(theme.get_field(), over(fill, below));
+        let on = format!("field on {surface} over {wall}");
+        pairs.push(("hint", on, theme.get_hint(), field));
+        if surface != "panel" {
+            let shadowed = over_glass_shadows(fill, below, shadow, shadow_near);
+            let field = over(theme.get_field(), shadowed);
+            let on = format!("field on {surface} (shadowed) over {wall}");
+            pairs.push(("hint", on, theme.get_hint(), field));
+        }
+    }
+    pairs
+}
+
+/// `label` over `pane`, then each tint drawn on it.
+fn with_tints(label: String, pane: Color, tints: &[(&str, Color)]) -> Vec<(String, Color)> {
+    let tinted = tints
+        .iter()
+        .map(|&(tint, color)| (format!("{tint} on {label}"), over(color, pane)));
+    let mut out: Vec<(String, Color)> = tinted.collect();
+    out.insert(0, (label, pane));
+    out
+}
+
+/// Every text token on every one of `backgrounds`.
+fn push_text_pairs(
+    pairs: &mut Vec<ContrastPair>,
+    backgrounds: Vec<(String, Color)>,
+    texts: &[(&'static str, Color)],
+) {
+    for (on, background) in backgrounds {
+        pairs.extend(
+            texts
+                .iter()
+                .map(|&(text, color)| (text, on.clone(), color, background)),
+        );
+    }
 }
 
 /// Renders the probe line in `family` at `weight` and sums its ink: black text on white.
@@ -3452,9 +3528,9 @@ fn the_toggle_and_ctrl_t_flip_the_theme_and_save_the_choice() {
 }
 
 /// The Appearance menu's two reduced effects apply at once and are saved with the theme: Reduce
-/// transparency solidifies the panes, Reduce motion stops the spinners. The real blur is off
-/// (`appearance::REAL_BLUR`), so OpenGL draws the faked glass (a translucent float) as the software
-/// renderer does; the panes still follow `Theme.glass` (the Log drawer's blur reads it).
+/// transparency disables the real blur (`Theme.glass`) and solidifies the panes, Reduce motion
+/// stops the spinners. OpenGL draws the real σ10 blur when transparency is not reduced; the
+/// software renderer draws the faked glass (`Theme.glass` off).
 #[test]
 fn the_reduced_effects_apply_at_once_and_are_saved() {
     use crate::appearance::Appearance;
@@ -3465,13 +3541,9 @@ fn the_reduced_effects_apply_at_once_and_are_saved() {
     app.window().set_size(slint::LogicalSize::new(760.0, 520.0));
     wire_appearance(&app, dir.path(), Renderer::OpenGl);
     let theme = app.global::<Theme>();
-    assert!(!theme.get_glass());
-    assert!(theme.get_float().alpha() < 255, "the faked glass");
-    assert_eq!(app.get_log_blur(), 0.0);
-    // The panes follow `Theme.glass`: set, the drawer draws the real blur.
-    theme.set_glass(true);
-    assert!(app.get_log_blur() > 0.0);
-    theme.set_glass(false);
+    assert!(theme.get_glass(), "real blur on Skia OpenGL");
+    assert_eq!(theme.get_glass_blur(), 10.0);
+    assert_eq!(app.get_log_blur(), 10.0);
     apply(&app, &ViewState::new(None));
     app.show().unwrap();
 
@@ -3502,7 +3574,8 @@ fn the_reduced_effects_apply_at_once_and_are_saved() {
         }
     );
     only(&app, "Reduce transparency (solid panes)").invoke_accessible_default_action();
-    assert!(theme.get_float().alpha() < 255, "the faked glass again");
+    assert!(theme.get_glass(), "real blur restored on OpenGL");
+    assert_eq!(app.get_log_blur(), 10.0);
     assert_eq!(
         Appearance::load(dir.path()),
         Appearance {
@@ -3513,7 +3586,7 @@ fn the_reduced_effects_apply_at_once_and_are_saved() {
     );
     app.hide().unwrap();
 
-    // A restart on the software renderer keeps the saved effects and draws no glass.
+    // A restart on the software renderer keeps the saved effects and draws the faked glass.
     let app = new_app();
     wire_appearance(&app, dir.path(), Renderer::Software);
     let theme = app.global::<Theme>();
@@ -3796,7 +3869,7 @@ fn click_at(app: &App, x: f32, y: f32) {
 /// Log drawer.
 #[test]
 fn the_appearance_menu_opens_from_its_button_and_closes_every_way() {
-    use mkv_anime_batch_slint_ui::DialogTexts;
+    use mkv_anime_batch_ui::DialogTexts;
     use slint::platform::Key;
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
@@ -3937,10 +4010,15 @@ fn the_appearance_menu_picks_system_light_or_dark_and_saves_it() {
             })
             .unwrap_or_else(|| panic!("the {label:?} choice"))
     };
+    // As AccessKit reads it: a checked state reaches a screen reader only from a checkable element.
     let checked = || {
         ["System", "Light", "Dark"]
             .into_iter()
-            .filter(|label| choice(label).accessible_checked() == Some(true))
+            .filter(|label| {
+                let element = choice(label);
+                element.accessible_checkable() == Some(true)
+                    && element.accessible_checked() == Some(true)
+            })
             .collect::<Vec<_>>()
     };
 
@@ -3984,6 +4062,89 @@ fn the_appearance_menu_picks_system_light_or_dark_and_saves_it() {
         .context()
         .set_color_scheme(ColorScheme::Dark);
     assert!(theme.get_dark());
+}
+
+/// A checked, selected or expanded state, true or false, reaches a screen reader only from an
+/// element that declares it checkable, selectable or expandable (Slint's AccessKit adapter drops
+/// it otherwise, and Orca then reads every theme choice as not selected), and the episode list
+/// has a name, as do the subtitle ladder and an open Select's list. The sweep covers the window
+/// with rows, the Episode Inspector and the Appearance menu open; the sheet stays closed.
+#[test]
+fn checked_and_selected_states_reach_screen_readers() {
+    use i_slint_backend_testing::{AccessibleRole, ElementQuery};
+    i_slint_backend_testing::init_no_event_loop();
+    let app = new_app();
+    app.window().set_size(slint::LogicalSize::new(760.0, 520.0));
+    let mut state = ViewState::new(None);
+    state.remux.rows = Arc::new(vec![row("Frieren - 01.mkv")]);
+    state.remux.manifest_rev = 1;
+    state.remux.empty = None;
+    state.remux.inspector = Some(sample_view());
+    SlintPublisher::new(&app).show(&state);
+    app.show().unwrap();
+    appearance_button(&app).invoke_accessible_default_action();
+
+    let all = ElementQuery::from_root(&app).match_descendants().find_all();
+    let unexposed: std::collections::BTreeSet<String> = all
+        .iter()
+        .filter(|element| {
+            (element.accessible_checked().is_some() && element.accessible_checkable() != Some(true))
+                || (element.accessible_item_selected().is_some()
+                    && element.accessible_item_selectable() != Some(true))
+                || (element.accessible_expanded().is_some()
+                    && element.accessible_expandable() != Some(true))
+        })
+        .map(|element| {
+            format!(
+                "{:?} {:?}",
+                element.accessible_role(),
+                element.accessible_label().unwrap_or_default()
+            )
+        })
+        .collect();
+    assert!(
+        unexposed.is_empty(),
+        "states AccessKit drops: {unexposed:?}"
+    );
+    assert!(
+        all.iter().any(
+            |element| element.accessible_role() == Some(AccessibleRole::RadioButton)
+                && element.accessible_checked() == Some(true)
+        ),
+        "the sweep reached the open Appearance menu"
+    );
+    assert!(
+        all.iter().any(
+            |element| element.accessible_role() == Some(AccessibleRole::Tab)
+                && element.accessible_item_selected() == Some(true)
+        ),
+        "the sweep reached the selected mode tab"
+    );
+    assert!(
+        all.iter().any(
+            |element| element.accessible_role() == Some(AccessibleRole::Combobox)
+                && element.accessible_expanded() == Some(false)
+        ),
+        "the sweep reached a closed Select"
+    );
+    let named_list = |label: &str| {
+        ElementHandle::find_by_accessible_label(&app, label)
+            .any(|element| element.accessible_role() == Some(AccessibleRole::List))
+    };
+    assert!(named_list("Episodes"), "the episode list is named");
+    assert!(
+        named_list("Why this subtitle"),
+        "the subtitle ladder is named"
+    );
+    ElementHandle::find_by_accessible_label(&app, "Assign subtitle")
+        .find(|element| element.accessible_role() == Some(AccessibleRole::Combobox))
+        .expect("the Inspector's subtitle Select")
+        .invoke_accessible_expand_action();
+    assert!(
+        named_list("Assign subtitle"),
+        "an open Select's list is named after it"
+    );
+    app.hide().unwrap();
 }
 
 /// The `Focus` key of the custom control with the focus; empty for none of them.
@@ -4413,7 +4574,7 @@ fn shift_tab_in_a_one_release_queue_lands_each_row_at_the_lists_top() {
 /// field's menu and the Appearance menu close as a layer opens over them.
 #[test]
 fn a_sheet_or_a_dialog_makes_the_window_behind_it_inert() {
-    use mkv_anime_batch_slint_ui::DialogTexts;
+    use mkv_anime_batch_ui::DialogTexts;
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
     // Tall enough for the sheet's Run options to show unscrolled.
@@ -4747,7 +4908,7 @@ const WINDOW_CONTROLS: [&str; 6] = [
 /// here by name.
 #[test]
 fn the_accessibility_tree_reads_every_control_behind_the_top_layer_as_disabled() {
-    use mkv_anime_batch_slint_ui::DialogTexts;
+    use mkv_anime_batch_ui::DialogTexts;
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
     app.window()
@@ -4835,7 +4996,7 @@ fn the_accessibility_tree_reads_every_control_behind_the_top_layer_as_disabled()
 /// Slint gives a closed popup's focus back to the control that opened it, which is inert by then.
 #[test]
 fn a_layer_keeps_its_focus_when_a_popup_under_it_closes() {
-    use mkv_anime_batch_slint_ui::DialogTexts;
+    use mkv_anime_batch_ui::DialogTexts;
     use slint::platform::Key;
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
@@ -4979,7 +5140,7 @@ fn the_ring_shows_for_keyboard_focus_not_after_a_pointer_press() {
 /// control locked meanwhile leaves it with the window, where Esc still closes the Log drawer.
 #[test]
 fn a_closing_dialog_or_sheet_gives_the_focus_back_to_the_control_that_had_it() {
-    use mkv_anime_batch_slint_ui::DialogTexts;
+    use mkv_anime_batch_ui::DialogTexts;
     use slint::platform::Key;
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
@@ -5069,7 +5230,7 @@ fn a_closing_dialog_or_sheet_gives_the_focus_back_to_the_control_that_had_it() {
     // Select all, locked while the dialog shows: the window keeps the focus, Esc still works.
     tab_to(&app, "remux:Select all");
     show_notice();
-    app.set_remux_head(mkv_anime_batch_slint_ui::QueueHead {
+    app.set_remux_head(mkv_anime_batch_ui::QueueHead {
         selection_locked: true,
         ..app.get_remux_head()
     });
@@ -5084,7 +5245,7 @@ fn a_closing_dialog_or_sheet_gives_the_focus_back_to_the_control_that_had_it() {
 /// A notice's hidden Cancel takes no focus: neither a restore nor Tab reaches it.
 #[test]
 fn a_notices_hidden_cancel_takes_no_focus() {
-    use mkv_anime_batch_slint_ui::DialogTexts;
+    use mkv_anime_batch_ui::DialogTexts;
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
     app.window().set_size(slint::LogicalSize::new(920.0, 640.0));
@@ -5471,7 +5632,7 @@ fn the_appearance_button_reports_its_menu_expanded() {
 /// line that wraps, the brand's subtitle, a crumb, and the Inspector's number and error.
 #[test]
 fn text_takes_the_webviews_line_heights() {
-    use mkv_anime_batch_slint_ui::{LogRow, LogTone};
+    use mkv_anime_batch_ui::{LogRow, LogTone};
     i_slint_backend_testing::init_no_event_loop();
     let app = new_app();
     app.window().set_size(slint::LogicalSize::new(920.0, 640.0));
@@ -6903,7 +7064,7 @@ fn tooltips_hide_on_removal_exit_key_press_scroll_and_view_changes() {
     // does not revive it.
     let clear_rows = || {
         app.set_remux_rows(slint::ModelRc::new(slint::VecModel::<
-            mkv_anime_batch_slint_ui::QueueRow,
+            mkv_anime_batch_ui::QueueRow,
         >::default()));
         frame(&app);
     };
@@ -8334,7 +8495,7 @@ fn the_bottom_bars_contents_fit_its_fixed_height() {
     state.remux.count_text = "1000 episodes".into();
     state.remux.clock = "12:34 elapsed".into();
     apply(&app, &state);
-    app.set_telemetry(mkv_anime_batch_slint_ui::Telemetry {
+    app.set_telemetry(mkv_anime_batch_ui::Telemetry {
         cpu: "37%".into(),
         ram: "412 MB".into(),
         disk: "48.2 MB/s".into(),
@@ -8342,7 +8503,7 @@ fn the_bottom_bars_contents_fit_its_fixed_height() {
         ram_line: "M0 10 L64 10".into(),
         disk_line: "M0 10 L64 10".into(),
     });
-    app.set_remux_log_badge(mkv_anime_batch_slint_ui::LogBadge {
+    app.set_remux_log_badge(mkv_anime_batch_ui::LogBadge {
         count: "3".into(),
         description: "3 errors".into(),
     });

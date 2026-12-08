@@ -53,7 +53,7 @@ use timers::Telemetry;
 /// The shortest gap between two View State publications: at most about 15 a second.
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(66);
 
-/// Where the actor publishes: a UI adapter's seam (the Tauri one emits to the webview).
+/// Where the actor publishes: the desktop host's seam (`SlintPublisher` in `desktop-slint`).
 pub trait Publisher: Send + 'static {
     /// The whole View State, at most once per `PUBLISH_INTERVAL` except for the flush before a
     /// `done` or the reply to an Intent that is not a draft Intent.
@@ -234,8 +234,8 @@ pub struct ModeView {
     pub scan: ScanView,
     /// Changes whenever the manifest behind `rows` is replaced.
     pub manifest_rev: u64,
-    /// Shared, so a copy of an unchanged mode, such as the one a webview adapter keeps to diff
-    /// against, is a pointer copy. Serializes as the list itself.
+    /// Shared, so a copy of an unchanged mode (such as a view keeping the previous state to diff
+    /// against) is a pointer copy. Serializes as the list itself.
     pub rows: Arc<Vec<Row>>,
     pub vanished_selected_ids: Vec<String>,
     /// Track Assignments by item ID (remux only).
