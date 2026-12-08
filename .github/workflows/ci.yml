@@ -67,14 +67,14 @@ jobs:
       - name: Set up the build directory
         uses: ./.github/actions/setup-build-dir
 
-      # Skia links libstdc++, fontconfig, freetype and harfbuzz; EGL, Wayland, X11 and xkbcommon
+      # Skia links libstdc++, fontconfig and freetype; EGL, Wayland, X11 and xkbcommon
       # are loaded at run time.
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         uses: ./.github/actions/install-linux-deps
         with:
           packages: >-
-            build-essential curl libfontconfig-dev libfreetype-dev libharfbuzz-dev
+            build-essential curl libfontconfig-dev libfreetype-dev
             ffmpeg mkvtoolnix
 
       # rustup ships on the runner images, so this needs no third-party action.

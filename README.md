@@ -241,7 +241,7 @@ One audio track is kept. Japanese is preferred, then undetermined language (`und
 
 ## Troubleshooting
 
-**The desktop app cannot start OpenGL or has graphics issues.** By default it renders with Skia on OpenGL. If OpenGL fails at startup, it offers to restart in software mode (on Linux the prompt needs `zenity` or `kdialog`) and remembers that choice once a frame draws. You can also force software mode with `MKV_RENDERER=software`, or retry OpenGL and clear a saved fallback with `MKV_RENDERER=opengl` ([ADR-0017](docs/adr/0017-slint-native-desktop-host-and-packaging.md)).
+**The desktop app cannot start OpenGL or has graphics issues.** By default it renders with Skia on OpenGL. If OpenGL fails at startup, it offers to restart in software mode (on Linux the prompt needs `zenity` or `kdialog`) and remembers that choice once a frame draws. You can also force software mode with `MKV_RENDERER=software`, or retry OpenGL and clear a saved fallback with `MKV_RENDERER=opengl` ([ADR-0017](docs/adr/0017-slint-native-desktop-host-and-packaging.md)). If the glass panes stutter on a slow GPU, turn on **Reduce transparency** in the Appearance menu: the panes turn solid and the blur stops.
 
 **An episode was skipped or failed.** The log line for that episode says why, for example no matching subtitle, or the `mkvmerge` or `ffmpeg` error.
 
@@ -273,14 +273,14 @@ RUST_LOG=debug ./mkv-anime-batch-*-x86_64.AppImage
 Requirements:
 
 - [Rust](https://rustup.rs/), the current stable toolchain (CI builds with the latest stable).
-- A C++ toolchain and font libraries on Linux (Skia links `libstdc++`, `fontconfig`, `freetype`, and `harfbuzz`, and `skia-bindings` downloads a prebuilt Skia archive at build time with `curl`):
+- A C++ toolchain and font libraries on Linux (Skia links `libstdc++`, `fontconfig`, and `freetype`, and `skia-bindings` downloads a prebuilt Skia archive at build time with `curl`):
 
   ```bash
   # Debian, Ubuntu, Mint
-  sudo apt install build-essential curl libfontconfig-dev libfreetype-dev libharfbuzz-dev
+  sudo apt install build-essential curl libfontconfig-dev libfreetype-dev
 
   # Fedora
-  sudo dnf install gcc-c++ curl fontconfig-devel freetype-devel harfbuzz-devel
+  sudo dnf install gcc-c++ curl fontconfig-devel freetype-devel
   ```
 
 ```bash

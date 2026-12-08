@@ -1,6 +1,6 @@
 # Release Notes
 
-<!-- scripts/release-body.sh, run by .github/workflows/release.yml, publishes each "## <version>" section on that release's page, without its "### Downloads" subsection: the page generates its own download table. Pre-release tags ("-" before any "+", such as v2.0.0-rc.1) fall back to their base "## <version>" section (## 2.0.0) when no exact pre-release heading exists. A tag with no matching section here fails the release before it builds. -->
+<!-- scripts/release-body.sh, run by .github/workflows/release.yml, publishes each "## <version>" section on that release's page, without its intro (the text before its first "###") and its "### Downloads" subsection: the page generates its own intro and download table. Pre-release tags ("-" before any "+", such as v2.0.0-rc.1) fall back to their base "## <version>" section (## 2.0.0) when no exact pre-release heading exists. A tag with no matching section here fails the release before it builds. -->
 
 ## 2.0.0
 
@@ -19,7 +19,7 @@ You also need `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.downl
 
 ### Native desktop app
 
-- **Slint replaces Tauri and WebKitGTK** ([ADR-0017](https://github.com/Si-Forces/mkvanimebatch/blob/main/docs/adr/0017-slint-native-desktop-host-and-packaging.md)): the window now draws directly with Skia OpenGL (falling back to the software renderer if the GPU fails to start), with no embedded browser engine.
+- **Slint replaces Tauri and WebKitGTK** ([ADR-0017](https://github.com/Si-Forces/mkvanimebatch/blob/main/docs/adr/0017-slint-native-desktop-host-and-packaging.md)): the window now draws directly with Skia OpenGL (offering to restart in software mode if OpenGL fails to start; on Linux the offer needs `zenity` or `kdialog`), with no embedded browser engine.
 - **Real backdrop blur glass and Appearance menu**: floating panes (the Log drawer, Settings sheet, Appearance menu, and dialogs) render with real backdrop blur on Skia OpenGL. A new **Appearance** menu in the title bar lets you choose **System**, **Light**, or **Dark** theme and toggle **Reduce transparency** (solid panes) and **Reduce motion**.
 - **Linux AppImage on host libraries**: the AppImage no longer bundles GTK or WebKitGTK libraries (and no longer ships `APPIMAGE-RUNTIME.txt`). It runs against the host's libraries and requires `glibc` and `libstdc++` at least as new as Ubuntu 24.04's (`glibc` 2.39+), with OpenGL/EGL, Wayland or X11, `xkbcommon`, `fontconfig`, `freetype`, and `harfbuzz` installed.
 - **Windows standalone binary**: the Windows desktop app no longer needs the Microsoft Edge WebView2 Runtime.

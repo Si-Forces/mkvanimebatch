@@ -218,14 +218,14 @@ jobs:
           persist-credentials: false
 
       # ── Linux system deps ─────────────────────────────────────────────────────
-      # Skia links libstdc++, fontconfig, freetype and harfbuzz. `rpm` provides
+      # Skia links libstdc++, fontconfig and freetype. `rpm` provides
       # /usr/lib/rpm/find-requires so cargo-generate-rpm inspects DT_NEEDED rather than
       # ldd's Ubuntu-specific transitive libs.
       - name: Install Linux system dependencies
         uses: ./.github/actions/install-linux-deps
         with:
           packages: >-
-            build-essential curl libfontconfig-dev libfreetype-dev libharfbuzz-dev rpm
+            build-essential curl libfontconfig-dev libfreetype-dev rpm
 
       # ── Rust + Packaging Tools ───────────────────────────────────────────────
       # rustup ships on the runner images, so this needs no third-party action.

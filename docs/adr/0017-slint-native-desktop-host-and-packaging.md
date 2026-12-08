@@ -104,6 +104,8 @@ Both flicker while resizing under Xwayland and are smooth on native Wayland. X11
 
 ## Amendment — 2026-10-23 (CI during the port)
 
+> **Closed** by the 2026-12-07 amendment below (CI folded back into `workspace-checks`); body preserved as history.
+
 **Decision 7's "CI during the port" is narrowed.** It says CI and the release job build both hosts, and that `cargo clippy` and `cargo test --workspace` build Slint and Skia beside Tauri "locally on the 4-core, 8 GB laptop and in CI". From P0 on:
 
 - **Locally, unchanged.** `jj gate`, the git hooks and `jj gpush` still run workspace-wide, so they compile Slint and download the Skia prebuilt beside Tauri.
@@ -192,7 +194,7 @@ Remove either workaround once Slint does the same itself; until then a Slint upg
 
 **Replaces the 2026-10-27 amendment (the faked glass ships until the gate), whose body stays above as history.**
 
-**Why.** The October rejection (rows smeared into one colour under σ30) was a judgement on looks, now reversed after #273's GPU cuts brought real-blur render max on the HD 4000 from 17.7 ms (2026-11-20) down to ~5 ms and the maintainer chose **σ10** by eye from σ10, σ15 and σ30 builds (#142). Idle runs on `main` (`ae90a7a`, `queue_scroll`, 1000 rows, glass third, with no other window animating):
+**Why.** The October rejection (rows smeared into one colour under σ30) was a judgement on looks, now reversed after #273's GPU cuts brought real-blur render max on the HD 4000 from 17.7 ms (2026-11-20) down to ~5 ms and the maintainer chose **σ10** by eye from σ10, σ15 and σ30 builds (#142). Idle runs on `main` (`ae90a7a`, `queue_scroll`, 1000 rows, glass third, with no other window animating; the real-blur rows ran with `MKV_BENCH_BLUR=1`, and the σ10 ones also set `Theme.glass-blur` to `10px` locally, as `main` had `30px`):
 
 | Run | Avg fps | 1% low | Glass frames > 25 ms | Glass render max |
 | --- | --- | --- | --- | --- |
@@ -207,7 +209,7 @@ Two faked runs failed P2's own `budget_frame` with one late frame each; that bud
 
 **Decision.**
 
-- **Real blur σ10 ships.** `Appearance::glass` (`desktop-slint/src/appearance.rs`, with the `REAL_BLUR` gate removed) enables `Theme.glass-blur: 10px` (`desktop-slint/ui/theme.slint`, σ10 at scale 1) on Skia OpenGL whenever transparency is not reduced. The faked glass stays only for the software renderer (decision 3) and Reduce transparency (solid panes, the opt-out).
+- **Real blur σ10 ships.** `Appearance::glass` (`desktop-slint/src/appearance.rs`, with the `REAL_BLUR` gate removed) turns on `Theme.glass`, so `GlassPane` blurs at `Theme.glass-blur: 10px` (`desktop-slint/ui/theme.slint`, σ10 at scale 1) on Skia OpenGL whenever transparency is not reduced. The faked glass stays only for the software renderer (decision 3) and Reduce transparency (solid panes, the opt-out).
 - **CI folded back into `workspace-checks`.** Closing the 2026-10-23 CI amendment, the separate `desktop-slint` job, `skip-desktop-slint` input, and `windows-desktop` job are removed; `workspace-checks` builds and tests the whole workspace including `mkv-anime-batch` and `mkv-anime-batch-ui` on Linux and Windows.
 - **Preview workflow retired.** Pre-releases (any version with `-` before `+`, such as `v2.0.0-rc.N`) now go through `.github/workflows/release.yml`; `.github/workflows/slint-prerelease.yml`, the `slint-preview.N` scheme, and `scripts/release-body.sh prerelease-page` are deleted.
 - **Decision 8's bound is unchanged** (≥ 50 fps average and ≥ 45 fps 1% low on the OpenGL path with no other window animating).
