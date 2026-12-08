@@ -384,6 +384,77 @@ async fn test_real_remux_transcoded_flac_keeps_chapters_once() {
     assert_eq!(audio_defaults, [true], "{:?}", summary.log);
 }
 
+/// ffmpeg's libopus refuses more than 256k for a mono track, so a 320k request (the Hi-Fi
+/// preset's) is capped to 256k and the item completes.
+#[tokio::test]
+async fn test_real_remux_caps_the_opus_bitrate_of_a_mono_flac() {
+    if !media_tools_available() {
+        return;
+    }
+    let tmp = tempdir().unwrap();
+    let input = tmp.path().join("input");
+    fs::create_dir_all(&input).unwrap();
+    // lavfi's sine source is mono.
+    media_command(
+        Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=16x16:r=1:d=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=d=1",
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "flac",
+                "-y",
+            ])
+            .arg(input.join("Show - 01.mkv")),
+    );
+    fs::write(
+        input.join("Show - 01.eng.srt"),
+        b"1\n00:00:00,000 --> 00:00:00,900\nENGLISH\n",
+    )
+    .unwrap();
+
+    let summary = BatchPipeline::new(
+        PipelineConfig {
+            mode: PipelineMode::Remux,
+            input_dir: input,
+            out_dir: Some(tmp.path().join("out")),
+            no_cache: true,
+            bitrate: "320k".to_string(),
+            ..Default::default()
+        },
+        None,
+        CancellationToken::new(),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(
+        (summary.completed, summary.errors),
+        (1, 0),
+        "{:?}",
+        summary.log
+    );
+    // The 320k request reached the transcode and was capped there.
+    assert!(
+        summary
+            .log
+            .iter()
+            .any(|line| line.text.contains("Opus bitrate 320k")
+                && line.text.contains("encoding at 256k")),
+        "{:?}",
+        summary.log
+    );
+}
+
 /// Each track of `mkv` as (type, language, default flag), read from `mkvmerge -J`, since
 /// `MkvTrack` does not carry the default flag.
 fn track_default_flags(mkv: &Path) -> Vec<(String, String, bool)> {

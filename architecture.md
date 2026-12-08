@@ -365,7 +365,7 @@ sequenceDiagram
 
 1. **Audio transcoding (FLAC to Opus)**:
    - When the selected audio track is `A_FLAC`, `ffmpeg` encodes it to `audio.opus` in the item's scratch directory: `-y -analyzeduration 0 -probesize 1M -v warning -threads <n> -i <video> -map 0:a:<index> -c:a libopus -b:a <bitrate> -vbr on -compression_level <complexity> -application audio <output>` (`-threads` is an input option, so it precedes `-i`).
-     - Bitrate: preset or `--bitrate` (default `192k`).
+     - Bitrate: preset or `--bitrate` (default `192k`), capped at libopus's ceiling of 256k per channel of the selected track (`capped_opus_bitrate`), so the Hi-Fi preset's 320k encodes a mono track at 256k and logs a note; an unknown channel count is left uncapped.
      - Complexity: `0-10` (default `5`; `10` in the Hi-Fi preset).
      - Threads: `-threads` caps the FLAC decoder's threads; libopus is single-threaded, so each transcode encodes on about one core whatever the value, and `workers` is the only lever on encode CPU use. Without `--ffmpeg-threads`, the governor default is `(physical_cores / workers).clamp(1, 4)`, which keeps ffmpeg from sizing decoder threads to all cores in every process (ADR-0013).
      - Timeout: 30 minutes (`SUBPROCESS_TIMEOUT`), which also applies to `mkvmerge` and `mkvextract` (§4.6).
