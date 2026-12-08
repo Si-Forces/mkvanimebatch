@@ -2897,176 +2897,191 @@ fn every_text_token_meets_wcag_aa_on_every_surface_in_both_themes() {
             (false, true) => "light, reduced transparency",
             (true, true) => "dark, reduced transparency",
         };
-        let walls = [
-            ("wall-base", theme.get_wall_base()),
-            ("wall-a", theme.get_wall_a()),
-            ("wall-b", theme.get_wall_b()),
-            ("wall-c", theme.get_wall_c()),
-        ];
-        let texts = [
-            ("fg", theme.get_fg()),
-            ("mute", theme.get_mute()),
-            ("path", theme.get_path()),
-            ("accent", theme.get_accent()),
-            ("ok", theme.get_ok()),
-            ("warn", theme.get_warn()),
-            ("err", theme.get_err()),
-            ("info", theme.get_info()),
-            ("done", theme.get_done()),
-        ];
-        let surfaces = [
-            ("bg", theme.get_bg()),
-            ("side", theme.get_side()),
-            ("panel", theme.get_panel()),
-            ("content", theme.get_content()),
-            ("head", theme.get_head()),
-            ("float", theme.get_float()),
-            ("glass-float", theme.get_glass_float()),
-            ("menu", theme.get_menu()),
-        ];
-        let tints = [
-            ("field", theme.get_field()),
-            ("sel", theme.get_sel()),
-            ("hover", theme.get_hover()),
-            ("accent-soft", theme.get_accent_soft()),
-            ("err-soft", theme.get_err_soft()),
-            ("info-soft", theme.get_info_soft()),
-            ("ok-soft", theme.get_ok_soft()),
-        ];
-        let mut pairs = Vec::new();
-        for (surface, fill) in surfaces {
-            for (wall, below) in walls {
-                let pane = over(fill, below);
-                let mut backgrounds = vec![(format!("{surface} over {wall}"), pane)];
-                for (tint, tinted) in tints {
-                    backgrounds.push((
-                        format!("{tint} on {surface} over {wall}"),
-                        over(tinted, pane),
-                    ));
-                }
-                for (on, background) in backgrounds {
-                    for (text, color) in texts {
-                        pairs.push((text, on.clone(), color, background));
-                    }
-                }
-            }
-        }
-        // A placeholder (hint) is drawn on the sheet's fields (field on float / glass-float /
-        // glass-float-dim) and the Inspector's (field on panel).
-        let (shadow, shadow_near) = (theme.get_shadow(), theme.get_shadow_near());
-        for (wall, below) in walls {
-            for (surface, fill) in [
-                ("float", theme.get_float()),
-                ("glass-float", theme.get_glass_float()),
-                ("glass-float-dim", theme.get_glass_float_dim()),
-                ("panel", theme.get_panel()),
-            ] {
-                let field = over(theme.get_field(), over(fill, below));
-                let on = format!("field on {surface} over {wall}");
-                pairs.push(("hint", on, theme.get_hint(), field));
-                if surface != "panel" {
-                    let shadowed = over_glass_shadows(fill, below, shadow, shadow_near);
-                    let field = over(theme.get_field(), shadowed);
-                    let on = format!("field on {surface} (shadowed) over {wall}");
-                    pairs.push(("hint", on, theme.get_hint(), field));
-                }
-            }
-        }
-        // The glass panes (GlassPane), under their top highlight at its strongest. The faked
-        // float over a full queue behind, sharp: any text colour under it. The real blur's
-        // glass-float over what a σ10 blur leaves of the queue behind a pane: the wallpaper, the
-        // panes over it and their tints. Text and the small solid shapes (rings, checkboxes)
-        // average out into those, and no large solid fill sits behind a pane (the bar's buttons
-        // are below the drawer); the modal dimmer is, behind the sheet and a dialog. Checked both
-        // unshadowed (near the top edge above the downward-shifted shadows, the harder case in
-        // dark) and with Slint 1.19's unclipped interior drop shadows behind the split translucent
-        // fills (`over_glass_shadows`, matching `GlassPaneShadows`, the harder case in light).
-        let sharp: Vec<(String, Color)> = texts
-            .iter()
-            .chain(&walls)
-            .map(|&(name, color)| (name.to_string(), color))
-            .collect();
-        let mut blurred = Vec::new();
-        for (wall, below) in walls {
-            blurred.push((wall.to_string(), below));
-            for &(surface, fill) in surfaces.iter().filter(|(name, _)| !name.ends_with("float")) {
-                let pane = over(fill, below);
-                blurred.push((format!("{surface} over {wall}"), pane));
-                for (tint, tinted) in tints {
-                    blurred.push((
-                        format!("{tint} on {surface} over {wall}"),
-                        over(tinted, pane),
-                    ));
-                }
-            }
-        }
-        // The sheet and a dialog sit under the modal dimmer, the dialog over the sheet under two;
-        // the faked float and glass-float-dim (the panes' `dimmed`) are judged over those too.
-        let dimmed = |behind: &[(String, Color)], times: usize| {
-            let mut out = behind.to_vec();
-            for _ in 0..times {
-                for (name, color) in &mut out {
-                    *name = format!("dim over {name}");
-                    *color = over(theme.get_dim(), *color);
-                }
-            }
-            out
-        };
-        let sharp_all = [sharp.clone(), dimmed(&sharp, 1), dimmed(&sharp, 2)].concat();
-        let blurred_dim = [dimmed(&blurred, 1), dimmed(&blurred, 2)].concat();
-        // The tints drawn on a pane, with the sheet's lock note (warn at 14%, settings.slint).
-        let pane_tints: Vec<(&str, Color)> = tints
-            .iter()
-            .copied()
-            .chain([("warn 14%", theme.get_warn().transparentize(0.86))])
-            .collect();
-        let mut pane_surfaces = Vec::new();
-        for (fill, float, behind) in [
-            ("float", theme.get_float(), &sharp_all),
-            ("glass-float", theme.get_glass_float(), &blurred),
-            ("glass-float-dim", theme.get_glass_float_dim(), &blurred_dim),
-        ] {
-            push_glass_pane_surfaces(&mut pane_surfaces, fill, float, behind, shadow, shadow_near);
-        }
-        for (label, pane) in pane_surfaces {
-            let mut backgrounds = vec![
-                (label.clone(), pane),
-                (
-                    format!("glass-hi on {label}"),
-                    over(theme.get_glass_hi(), pane),
-                ),
-            ];
-            for (tint, tinted) in &pane_tints {
-                backgrounds.push((format!("{tint} on {label}"), over(*tinted, pane)));
-            }
-            for (on, background) in backgrounds {
-                for (text, color) in texts {
-                    pairs.push((text, on.clone(), color, background));
-                }
-            }
-        }
-        for (text, fill, color, background) in [
-            (
-                "accent-fg",
-                "accent",
-                theme.get_accent_fg(),
-                theme.get_accent(),
-            ),
-            ("run-fg", "run", theme.get_run_fg(), theme.get_run()),
-            ("err-fg", "err", theme.get_err_fg(), theme.get_err()),
-            // The filter chip that is on.
-            ("bg", "fg", theme.get_bg(), theme.get_fg()),
-        ] {
-            pairs.push((text, fill.to_string(), color, background));
-        }
-        for (text, surface, color, background) in pairs {
-            let ratio = contrast(color, background);
-            if ratio < 4.5 {
-                failures.push(format!("{name}: {text} on {surface}: {ratio:.2}"));
-            }
-        }
+        failures.extend(
+            theme_contrast_pairs(&theme)
+                .into_iter()
+                .map(|(text, surface, color, background)| {
+                    (text, surface, contrast(color, background))
+                })
+                .filter(|&(_, _, ratio)| ratio < 4.5)
+                .map(|(text, surface, ratio)| format!("{name}: {text} on {surface}: {ratio:.2}")),
+        );
     }
     assert!(failures.is_empty(), "below 4.5:1:\n{}", failures.join("\n"));
+}
+
+/// A text token, the surface it is drawn on, its colour and that surface's composite colour.
+type ContrastPair = (&'static str, String, Color, Color);
+
+/// Every text-on-surface pair the current theme draws, for
+/// `every_text_token_meets_wcag_aa_on_every_surface_in_both_themes`.
+fn theme_contrast_pairs(theme: &Theme<'_>) -> Vec<ContrastPair> {
+    let walls = [
+        ("wall-base", theme.get_wall_base()),
+        ("wall-a", theme.get_wall_a()),
+        ("wall-b", theme.get_wall_b()),
+        ("wall-c", theme.get_wall_c()),
+    ];
+    let texts = [
+        ("fg", theme.get_fg()),
+        ("mute", theme.get_mute()),
+        ("path", theme.get_path()),
+        ("accent", theme.get_accent()),
+        ("ok", theme.get_ok()),
+        ("warn", theme.get_warn()),
+        ("err", theme.get_err()),
+        ("info", theme.get_info()),
+        ("done", theme.get_done()),
+    ];
+    let surfaces = [
+        ("bg", theme.get_bg()),
+        ("side", theme.get_side()),
+        ("panel", theme.get_panel()),
+        ("content", theme.get_content()),
+        ("head", theme.get_head()),
+        ("float", theme.get_float()),
+        ("glass-float", theme.get_glass_float()),
+        ("menu", theme.get_menu()),
+    ];
+    let tints = [
+        ("field", theme.get_field()),
+        ("sel", theme.get_sel()),
+        ("hover", theme.get_hover()),
+        ("accent-soft", theme.get_accent_soft()),
+        ("err-soft", theme.get_err_soft()),
+        ("info-soft", theme.get_info_soft()),
+        ("ok-soft", theme.get_ok_soft()),
+    ];
+    let mut pairs = Vec::new();
+    for ((surface, fill), (wall, below)) in surfaces.iter().flat_map(|s| walls.map(|w| (*s, w))) {
+        let backgrounds = with_tints(format!("{surface} over {wall}"), over(fill, below), &tints);
+        push_text_pairs(&mut pairs, backgrounds, &texts);
+    }
+    pairs.extend(hint_pairs(theme, &walls));
+    // The glass panes (GlassPane), under their top highlight at its strongest. The faked
+    // float over a full queue behind, sharp: any text colour under it. The real blur's
+    // glass-float over what a σ10 blur leaves of the queue behind a pane: the wallpaper, the
+    // panes over it and their tints. Text and the small solid shapes (rings, checkboxes)
+    // average out into those, and no large solid fill sits behind a pane (the bar's buttons
+    // are below the drawer); the modal dimmer is, behind the sheet and a dialog. Checked both
+    // unshadowed (near the top edge above the downward-shifted shadows, the harder case in
+    // dark) and with Slint 1.19's unclipped interior drop shadows behind the split translucent
+    // fills (`over_glass_shadows`, matching `GlassPaneShadows`, the harder case in light).
+    let (shadow, shadow_near) = (theme.get_shadow(), theme.get_shadow_near());
+    let sharp: Vec<(String, Color)> = texts
+        .iter()
+        .chain(&walls)
+        .map(|&(name, color)| (name.to_string(), color))
+        .collect();
+    let mut blurred = Vec::new();
+    for (wall, below) in walls {
+        blurred.push((wall.to_string(), below));
+        for &(surface, fill) in surfaces.iter().filter(|(name, _)| !name.ends_with("float")) {
+            blurred.extend(with_tints(
+                format!("{surface} over {wall}"),
+                over(fill, below),
+                &tints,
+            ));
+        }
+    }
+    // The sheet and a dialog sit under the modal dimmer, the dialog over the sheet under two;
+    // the faked float and glass-float-dim (the panes' `dimmed`) are judged over those too.
+    let dimmed = |behind: &[(String, Color)], times: usize| {
+        let mut out = behind.to_vec();
+        for _ in 0..times {
+            for (name, color) in &mut out {
+                *name = format!("dim over {name}");
+                *color = over(theme.get_dim(), *color);
+            }
+        }
+        out
+    };
+    let sharp_all = [sharp.clone(), dimmed(&sharp, 1), dimmed(&sharp, 2)].concat();
+    let blurred_dim = [dimmed(&blurred, 1), dimmed(&blurred, 2)].concat();
+    // The top highlight and the tints drawn on a pane, with the sheet's lock note (warn at 14%,
+    // settings.slint).
+    let pane_tints: Vec<(&str, Color)> = [("glass-hi", theme.get_glass_hi())]
+        .into_iter()
+        .chain(tints)
+        .chain([("warn 14%", theme.get_warn().transparentize(0.86))])
+        .collect();
+    let mut pane_surfaces = Vec::new();
+    for (fill, float, behind) in [
+        ("float", theme.get_float(), &sharp_all),
+        ("glass-float", theme.get_glass_float(), &blurred),
+        ("glass-float-dim", theme.get_glass_float_dim(), &blurred_dim),
+    ] {
+        push_glass_pane_surfaces(&mut pane_surfaces, fill, float, behind, shadow, shadow_near);
+    }
+    for (label, pane) in pane_surfaces {
+        push_text_pairs(&mut pairs, with_tints(label, pane, &pane_tints), &texts);
+    }
+    for (text, fill, color, background) in [
+        (
+            "accent-fg",
+            "accent",
+            theme.get_accent_fg(),
+            theme.get_accent(),
+        ),
+        ("run-fg", "run", theme.get_run_fg(), theme.get_run()),
+        ("err-fg", "err", theme.get_err_fg(), theme.get_err()),
+        // The filter chip that is on.
+        ("bg", "fg", theme.get_bg(), theme.get_fg()),
+    ] {
+        pairs.push((text, fill.to_string(), color, background));
+    }
+    pairs
+}
+
+/// A placeholder (hint) is drawn on the sheet's fields (field on float / glass-float /
+/// glass-float-dim, also under the glass panes' interior shadows) and the Inspector's (field on
+/// panel).
+fn hint_pairs(theme: &Theme<'_>, walls: &[(&str, Color)]) -> Vec<ContrastPair> {
+    let (shadow, shadow_near) = (theme.get_shadow(), theme.get_shadow_near());
+    let surfaces = [
+        ("float", theme.get_float()),
+        ("glass-float", theme.get_glass_float()),
+        ("glass-float-dim", theme.get_glass_float_dim()),
+        ("panel", theme.get_panel()),
+    ];
+    let mut pairs = Vec::new();
+    for (&(wall, below), (surface, fill)) in walls.iter().flat_map(|w| surfaces.map(|s| (w, s))) {
+        let field = over(theme.get_field(), over(fill, below));
+        let on = format!("field on {surface} over {wall}");
+        pairs.push(("hint", on, theme.get_hint(), field));
+        if surface != "panel" {
+            let shadowed = over_glass_shadows(fill, below, shadow, shadow_near);
+            let field = over(theme.get_field(), shadowed);
+            let on = format!("field on {surface} (shadowed) over {wall}");
+            pairs.push(("hint", on, theme.get_hint(), field));
+        }
+    }
+    pairs
+}
+
+/// `label` over `pane`, then each tint drawn on it.
+fn with_tints(label: String, pane: Color, tints: &[(&str, Color)]) -> Vec<(String, Color)> {
+    let tinted = tints
+        .iter()
+        .map(|&(tint, color)| (format!("{tint} on {label}"), over(color, pane)));
+    let mut out: Vec<(String, Color)> = tinted.collect();
+    out.insert(0, (label, pane));
+    out
+}
+
+/// Every text token on every one of `backgrounds`.
+fn push_text_pairs(
+    pairs: &mut Vec<ContrastPair>,
+    backgrounds: Vec<(String, Color)>,
+    texts: &[(&'static str, Color)],
+) {
+    for (on, background) in backgrounds {
+        pairs.extend(
+            texts
+                .iter()
+                .map(|&(text, color)| (text, on.clone(), color, background)),
+        );
+    }
 }
 
 /// Renders the probe line in `family` at `weight` and sums its ink: black text on white.
@@ -4041,10 +4056,11 @@ fn the_appearance_menu_picks_system_light_or_dark_and_saves_it() {
     assert!(theme.get_dark());
 }
 
-/// A checked or selected state reaches a screen reader only from an element that declares it
-/// checkable or selectable (Slint's AccessKit adapter drops it otherwise, and Orca then reads
-/// every theme choice as not selected), and the episode list has a name. The sweep covers the
-/// window with rows and the Appearance menu open; the sheet and the Select popups stay closed.
+/// A checked, selected or expanded state, true or false, reaches a screen reader only from an
+/// element that declares it checkable, selectable or expandable (Slint's AccessKit adapter drops
+/// it otherwise, and Orca then reads every theme choice as not selected), and the episode list
+/// has a name. The sweep covers the window with rows and the Appearance menu open; the sheet and
+/// the Select popups stay closed.
 #[test]
 fn checked_and_selected_states_reach_screen_readers() {
     use i_slint_backend_testing::{AccessibleRole, ElementQuery};
@@ -4063,10 +4079,11 @@ fn checked_and_selected_states_reach_screen_readers() {
     let unexposed: std::collections::BTreeSet<String> = all
         .iter()
         .filter(|element| {
-            (element.accessible_checked() == Some(true)
-                && element.accessible_checkable() != Some(true))
-                || (element.accessible_item_selected() == Some(true)
+            (element.accessible_checked().is_some() && element.accessible_checkable() != Some(true))
+                || (element.accessible_item_selected().is_some()
                     && element.accessible_item_selectable() != Some(true))
+                || (element.accessible_expanded().is_some()
+                    && element.accessible_expandable() != Some(true))
         })
         .map(|element| {
             format!(
@@ -4086,6 +4103,13 @@ fn checked_and_selected_states_reach_screen_readers() {
                 && element.accessible_checked() == Some(true)
         ),
         "the sweep reached the open Appearance menu"
+    );
+    assert!(
+        all.iter().any(
+            |element| element.accessible_role() == Some(AccessibleRole::Tab)
+                && element.accessible_item_selected() == Some(true)
+        ),
+        "the sweep reached the selected mode tab"
     );
     assert!(
         ElementHandle::find_by_accessible_label(&app, "Episodes")
