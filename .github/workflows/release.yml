@@ -40,7 +40,8 @@ jobs:
   # Fail before any build if the release page could not be generated: publish
   # needs a "## <version>" section in docs/release-notes.md (a pre-release tag falls back
   # to its base section), and the tag must be the workspace version or, on a plain
-  # MAJOR.MINOR.PATCH one, its release candidate rc.N (v2.0.0-rc.1 on 2.0.0).
+  # MAJOR.MINOR.PATCH one, its release candidate rc.N (v2.0.0-rc.1 on 2.0.0). A tag with
+  # '+' build metadata fails: GitHub renames a '+' in uploaded asset names.
   #
   # A tag that already exists on origin must peel to the commit this run builds, so a
   # dispatch from main cannot overwrite a published release with unreleased code. To

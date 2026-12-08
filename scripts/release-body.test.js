@@ -215,8 +215,8 @@ test("check passes when the tag does not exist yet", () => {
   assert.equal(r.status, 0, r.stderr);
 });
 
-test("check derives prerelease from a '-' in the version, ignoring build metadata", () => {
-  for (const [version, pre] of [["1.2.0", false], ["1.2.0-rc.1", true], ["1.2.0+build", false], ["1.2.0+build-7", false]]) {
+test("check derives prerelease from a '-' in the version", () => {
+  for (const [version, pre] of [["1.2.0", false], ["1.2.0-rc.1", true]]) {
     const { dir, head } = repo(version);
     const r = check(dir, `v${version}`, head);
     assert.equal(r.status, 0, r.stderr);
@@ -299,9 +299,15 @@ test("check refuses a workspace pre-release version with a '-' inside its pre-re
   // A dotted one passes on its own version.
   const dotted = repo("2.1.0-beta.1");
   assert.equal(check(dotted.dir, "v2.1.0-beta.1", dotted.head).stdout, "prerelease=true\n");
-  // Build metadata is not part of the pre-release.
-  const build = repo("2.0.0-rc.1+build-7");
-  assert.equal(check(build.dir, "v2.0.0-rc.1+build-7", build.head).stdout, "prerelease=true\n");
+});
+
+test("check refuses build metadata, as GitHub renames a '+' in asset names", () => {
+  for (const version of ["2.0.0+build", "2.0.0-rc.1+build.7"]) {
+    const { dir, head } = repo(version);
+    const r = check(dir, `v${version}`, head);
+    assert.notEqual(r.status, 0, version);
+    assert.match(r.stderr, /::error::tag v\S+ has build metadata \('\+'\)/, version);
+  }
 });
 
 test("check reads the workspace version's dots literally", () => {
@@ -311,8 +317,15 @@ test("check reads the workspace version's dots literally", () => {
   assert.match(r.stderr, /does not match the workspace version 2\.0\.0/);
 });
 
+test("check reads the workspace version whole, so a longer version does not end in it", () => {
+  const { dir, head } = repo("2.0.0", "## 2.0.0\n\n### Fixes\n\n- x\n\n## 12.0.0\n\n### Fixes\n\n- y\n");
+  const r = check(dir, "v12.0.0-rc.1", head);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /tag v12\.0\.0-rc\.1 does not match the workspace version 2\.0\.0/);
+});
+
 test("check gives a pre-release fallback only to a plain release workspace version", () => {
-  for (const [version, tag] of [["1.2.0+build", "v1.2.0build-rc.1"], ["1.2.0+build", "v1.2.000build-rc.1"], ["2.0.0-rc.1", "v2.0.0-rc.1-rc.2"]]) {
+  for (const [version, tag] of [["2.0.0-rc.1", "v2.0.0-rc.1-rc.2"]]) {
     const notes = `## ${version}\n\n### Fixes\n\n- x\n\n## ${tag.slice(1)}\n\n### Fixes\n\n- y\n`;
     const { dir, head } = repo(version, notes);
     const r = check(dir, tag, head);
@@ -331,7 +344,7 @@ test("check fails closed when Cargo.toml has no workspace version", () => {
 
 test("check refuses any tag on the release version but rc.N, as rpm would confuse other spellings", () => {
   const { dir, head } = repo("2.0.0", "## 2.0.0\n\n### Fixes\n\n- x\n\n## 2.0.0+build.7\n\n### Fixes\n\n- y\n");
-  for (const tag of ["v2.0.0-", "v2.0.0-rc.01", "v2.0.0-rc..1", "v2.0.0+build.7", "v2.0.0-rc.1+build.7",
+  for (const tag of ["v2.0.0-", "v2.0.0-rc.01", "v2.0.0-rc..1",
     "v2.0.0-rc1", "v2.0.0-rc-1", "v2.0.0-rc.1.alpha2", "v2.0.0-01a", "v2.0.0-beta.1"]) {
     const r = check(dir, tag, head);
     assert.notEqual(r.status, 0, tag);

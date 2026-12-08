@@ -158,6 +158,11 @@ check() {
     return 1
   fi
   version="${tag#v}"
+  # GitHub renames a '+' in an uploaded asset's name, which would break the page's download table.
+  if [[ "$version" == *+* ]]; then
+    echo "::error::tag $tag has build metadata ('+'), which GitHub renames in uploaded asset names" >&2
+    return 1
+  fi
   notes "$version" "$root/docs/release-notes.md" > /dev/null
   cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")"
   cargo_version="${cargo_version%%$'\n'*}"
@@ -167,8 +172,8 @@ check() {
   fi
   # A release candidate tag also passes on its release's version (v2.0.0-rc.1 on 2.0.0), so the
   # release can be tagged on the commit its last rc passed on (ADR-0017). Only a plain
-  # MAJOR.MINOR.PATCH workspace version has such tags, spelt rc.N (N without a leading zero, no
-  # build metadata) and no other way: they package as 2.0.0~rc.N, and rpm reads rc1 as rc.1.
+  # MAJOR.MINOR.PATCH workspace version has such tags, spelt rc.N (N without a leading zero)
+  # and no other way: they package as 2.0.0~rc.N, and rpm reads rc1 as rc.1.
   local rc_re="^${cargo_version//./\\.}-rc\\.(0|[1-9][0-9]*)\$"
   if [ "$version" != "$cargo_version" ] &&
     ! { [[ "$cargo_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$version" =~ $rc_re ]]; }; then
@@ -177,7 +182,7 @@ check() {
   fi
   # deb and rpm versions write a pre-release's first '-' as '~' (release.yml), and an RPM version
   # holds no other '-', so a workspace pre-release version with one (2.1.0-beta-1) cannot package.
-  if [[ "${version%%+*}" == *-*-* ]]; then
+  if [[ "$version" == *-*-* ]]; then
     echo "::error::tag $tag has a '-' inside its pre-release, which an RPM version cannot hold; use dots (v2.0.0-rc.1)" >&2
     return 1
   fi
@@ -194,7 +199,7 @@ check() {
     return 1
   fi
 
-  if [[ "${version%%+*}" == *-* ]]; then
+  if [[ "$version" == *-* ]]; then
     echo "prerelease=true"
   else
     echo "prerelease=false"
