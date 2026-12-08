@@ -1,10 +1,9 @@
 # Fonts
 
-The variable TrueType fonts the Slint host embeds in its binary (`import` in `app.slint`, Q108):
-the same three families as the webview's `desktop-tauri/ui/fonts`, whose `.woff2` files are latin
-subsets that Slint cannot load. These are the full upstream fonts, every script included, each
-with one `wght` axis. All three are under the SIL Open Font License 1.1; the `OFL-*.txt` texts
-are copied from `desktop-tauri/ui/fonts` and ship in every package.
+The variable TrueType fonts the desktop app embeds in its binary (`import` in `app.slint`, Q108):
+full upstream variable fonts (every script included, each with one `wght` axis) for Onest, Unbounded,
+and JetBrains Mono. All three are under the SIL Open Font License 1.1; the `OFL-*.txt` texts ship
+in every package (Linux deb/rpm/AppImage and Windows portable zip).
 
 Fetched on 2026-10-23 from [google/fonts](https://github.com/google/fonts) at commit
 `e7db6ca603fd4862010383ff17ffd6cc4ffac1c0`, renamed without the brackets:

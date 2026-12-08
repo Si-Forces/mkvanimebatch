@@ -14,7 +14,7 @@ staged_js=()
 for f in "${staged[@]}"; do
   case "$f" in
     *.rs | Cargo.toml | */Cargo.toml | Cargo.lock | clippy.toml | desktop-slint/ui/*) rust=1 ;; # .slint and fonts compile into the crate; clippy.toml sets lints
-    desktop-tauri/ui/*.js | scripts/*.js) staged_js+=("$f") ;;
+    scripts/*.js) staged_js+=("$f") ;;
   esac
 done
 
@@ -25,7 +25,7 @@ fail=0
 
 if [ "$rust" -eq 1 ]; then
   # cargo reads the working tree, so it must hold exactly what is being committed.
-  # Scoped to the paths cargo reads; the UI check below reads staged blobs, not the tree.
+  # Scoped to the paths cargo reads; the script check below reads staged blobs, not the tree.
   # Staged blobs as stored: a replace ref on one would otherwise match the working tree.
   unstaged=$(git --no-replace-objects diff --name-only -- '*.rs' '*Cargo.toml' Cargo.lock clippy.toml 'desktop-slint/ui/*')
   untracked=$(git ls-files --others --exclude-standard -- '*.rs' '*Cargo.toml' clippy.toml 'desktop-slint/ui/*')
@@ -53,9 +53,7 @@ fi
 # so a replace ref on it cannot either.
 for f in "${staged_js[@]}"; do
   git cat-file -e ":$f" 2> /dev/null || continue # staged deletion
-  # theme-init.js and os-detect.js load as classic scripts in index.html; the rest are modules.
-  case "$f" in desktop-tauri/ui/os-detect.js | desktop-tauri/ui/theme-init.js) input_type=commonjs ;; *) input_type=module ;; esac
-  git --no-replace-objects show ":$f" | node --check --input-type="$input_type" ||
+  git --no-replace-objects show ":$f" | node --check --input-type=module ||
     { echo "❌ [pre-commit] node --check failed: $f" >&2; fail=1; }
 done
 

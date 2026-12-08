@@ -88,10 +88,10 @@ check_messages() {
   return "$fail"
 }
 
-# Keep the path globs, the classic-script rule and the test commands in sync with
-# scripts/hooks/pre-commit and scripts/hooks/pre-push: both copies must gate the same files.
+# Keep the path globs and the test commands in sync with scripts/hooks/pre-commit and
+# scripts/hooks/pre-push: both copies must gate the same files.
 check() {
-  local f fail=0 rust=0 input_type baseline checked conflicts
+  local f fail=0 rust=0 baseline checked conflicts
   local -a changed js=()
   # Every file the stack touches since trunk, deletions included: removing a .rs file can
   # break the build as surely as editing one. -t, not the hook's -z: jj prints paths
@@ -102,7 +102,7 @@ check() {
   for f in "${changed[@]}"; do
     case "$f" in
       *.rs | Cargo.toml | */Cargo.toml | Cargo.lock | clippy.toml | desktop-slint/ui/*) rust=1 ;; # .slint and fonts compile into the crate; clippy.toml sets lints
-      desktop-tauri/ui/*.js | scripts/*.js) [ -f "$f" ] && js+=("$f") ;; # skip deletions
+      scripts/*.js) [ -f "$f" ] && js+=("$f") ;; # skip deletions
     esac
   done
 
@@ -123,9 +123,7 @@ check() {
   fi
 
   for f in "${js[@]}"; do
-    # theme-init.js and os-detect.js load as classic scripts in index.html; the rest are modules.
-    case "$f" in desktop-tauri/ui/os-detect.js | desktop-tauri/ui/theme-init.js) input_type=commonjs ;; *) input_type=module ;; esac
-    node --check --input-type="$input_type" < "$f" ||
+    node --check --input-type=module < "$f" ||
       { echo "❌ [jj-gate] node --check failed: $f" >&2; fail=1; }
   done
 
@@ -287,8 +285,8 @@ slow_gates() {
 
   echo "[jj-gate] cargo test --workspace..."
   cargo test --workspace || die "cargo test failed."
-  echo "[jj-gate] node --test scripts/*.test.js desktop-tauri/ui/*.test.js..."
-  node --test scripts/*.test.js desktop-tauri/ui/*.test.js || die "node --test failed."
+  echo "[jj-gate] node --test scripts/*.test.js..."
+  node --test scripts/*.test.js || die "node --test failed."
 }
 
 case "${1:-}" in

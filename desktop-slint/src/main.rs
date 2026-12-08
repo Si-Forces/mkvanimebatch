@@ -1,7 +1,6 @@
-//! MKV Anime Batch desktop host on Slint (ADR-0017), beside the Tauri host until the switch.
+//! MKV Anime Batch desktop host on Slint (ADR-0017).
 
-// No console window on Windows in a release build. desktop-tauri's main.rs hides it in a debug
-// build too; this host keeps it there for stderr.
+// No console window on Windows in a release build; debug builds keep it for stderr.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod appearance;
@@ -22,7 +21,7 @@ mod telemetry;
 #[cfg(test)]
 mod ui_tests;
 
-use mkv_anime_batch_slint_ui::{App, Focus, Surface, Tip};
+use mkv_anime_batch_ui::{App, Focus, Surface, Tip};
 use mkv_desktop_core::actor::{Core, Intent, Ports};
 use mkv_desktop_core::control::{
     begin_shutdown, cancel_shutdown, cleanup_owned_processes, InspectCacheState, ScanState,
@@ -41,8 +40,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// XDG desktop entry / Wayland app id and X11 WM_CLASS (ADR-0017, 2026-11-27 amendment).
-/// Installs beside the shipped `mkv-anime-batch` package until P9 renames it.
-const APP_ID: &str = "mkv-anime-batch-slint";
+const APP_ID: &str = "mkv-anime-batch";
 
 fn main() -> Result<(), Box<dyn Error>> {
     let log_failed = diagnostics::init(diagnostics::log_dir().as_deref());
@@ -191,8 +189,8 @@ fn run(
     if let Some(text) = log_failed.filter(|_| cfg!(target_os = "windows")) {
         app.invoke_notice(diagnostics::LOG_FAILED_TITLE.into(), text.into());
     }
-    // Rounded corners over a transparent window on Linux alone, as the webview's `is-linux`
-    // styling; Windows and macOS draw a square, opaque window (tauri.conf.json `transparent`).
+    // Rounded corners over a transparent window on Linux alone; Windows and macOS draw a square,
+    // opaque window.
     app.set_rounded(cfg!(target_os = "linux"));
     let (window, boot) = (app.as_weak(), core.state());
     slint::spawn_local(async move {
@@ -647,7 +645,7 @@ fn toggle_maximize(app: &App, fit: &FitState) {
         .with_winit_window(|window| window.set_maximized(!window.is_maximized()));
 }
 
-/// Default minimum logical window size from `app.slint` (matching `tauri.conf.json`).
+/// Default minimum logical window size from `app.slint`.
 const DEFAULT_MIN_WIDTH: f32 = 760.0;
 const DEFAULT_MIN_HEIGHT: f32 = 520.0;
 
@@ -742,7 +740,7 @@ struct FitState {
 /// state, as in [`toggle_maximize`]) also shrinks it when it is larger than the monitor's usable
 /// area. Every fit recomputes the minimum, so a logically bigger monitor (or a lower scale) raises
 /// it back towards the 760x520 the layout is made for, and Slint grows a smaller window to the
-/// raised minimum, as Tauri's fixed minimum keeps it. Returns the window's physical size, the
+/// raised minimum. Returns the window's physical size, the
 /// requested one after a shrink (the frameless window's inner and outer sizes are the same), or
 /// `None` when there is no monitor to fit.
 fn fit_to_monitor(app: &App, state: &FitState) -> Option<(u32, u32)> {
@@ -788,7 +786,7 @@ fn monitor_of(
 }
 
 /// Fits the window's minimum and initial size to its monitor, then centres it once winit has
-/// created it (`center` in tauri.conf.json). Wayland lets no client place its window, and knows
+/// created it. Wayland lets no client place its window, and knows
 /// its output only after the first frame: `watch_window`'s poll fits it then.
 async fn fit_and_centre(app: &App, fit: &FitState) {
     let Ok(window) = app.window().winit_window().await else {
@@ -932,13 +930,14 @@ mod tests {
             "expected desktop entry at {}",
             path.display()
         );
-        let desktop = include_str!("../packaging/mkv-anime-batch-slint.desktop");
+        let desktop = include_str!("../packaging/mkv-anime-batch.desktop");
         let field = |key: &str| {
             desktop
                 .lines()
                 .find_map(|line| line.strip_prefix(&format!("{key}=")))
                 .unwrap_or_else(|| panic!("missing {key}= in {rel}"))
         };
+        assert_eq!(field("Name"), "MKV Anime Batch");
         assert_eq!(field("Exec"), APP_ID);
         assert_eq!(field("Icon"), APP_ID);
         assert_eq!(field("StartupWMClass"), APP_ID);

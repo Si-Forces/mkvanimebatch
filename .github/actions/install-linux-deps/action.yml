@@ -9,11 +9,6 @@ inputs:
   packages:
     description: Space-separated apt package names.
     required: true
-  install-recommends:
-    description: >
-      "true" to install recommended packages too. The release AppImage bundles what is
-      installed, so its build keeps them; test jobs skip them to download less.
-    default: "false"
 
 runs:
   using: composite
@@ -22,7 +17,6 @@ runs:
       shell: bash
       env:
         PACKAGES: ${{ inputs.packages }}
-        RECOMMENDS: ${{ inputs.install-recommends == 'true' && '--install-recommends' || '--no-install-recommends' }}
       run: |
         # Each attempt gets 3 minutes to refresh the indexes and download: apt keeps finished
         # files, so a retry on a fresh connection fetches only the rest. Three attempts bound a
@@ -45,9 +39,9 @@ runs:
               echo "::warning::could not switch apt mirrors; retrying the current list"
             fi
           fi
-          if sudo timeout -k 10 180 sh -c 'apt-get update -y && apt-get install -y --download-only "$0" $1' \
-              "$RECOMMENDS" "$PACKAGES"; then
-            sudo apt-get install -y "$RECOMMENDS" $PACKAGES
+          if sudo timeout -k 10 180 sh -c 'apt-get update -y && apt-get install -y --download-only --no-install-recommends $1' \
+              sh "$PACKAGES"; then
+            sudo apt-get install -y --no-install-recommends $PACKAGES
             exit 0
           fi
           # For the log only: apt may have moved past the first listed mirror, and a file it

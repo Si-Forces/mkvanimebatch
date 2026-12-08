@@ -1,11 +1,10 @@
 // Mechanically enforced workspace invariants (M1-M4, M6).
-// Runs in CI `ui-tests`, `pre-push`, and `jj gpush` via `node --test scripts/*.test.js`.
+// Runs in CI `script-tests`, `pre-push`, and `jj gpush` via `node --test scripts/*.test.js`.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import vm from "node:vm";
 import { execFileSync, spawnSync } from "node:child_process";
 
 function resolveRepoRoot(entryArg, metaFilename) {
@@ -405,218 +404,33 @@ function checkNoPythonOrNodeToolchain(files) {
   );
 }
 
-const FORBIDDEN_BUILD_HOOK_RE =
-  /\b(?:node|npm|npx|pnpm|yarn|bun|bunx|vite|webpack|rollup|esbuild|parcel|babel|tsc|py|python|python3|pip|pip3|uv|poetry)\b/i;
-
-const TAURI_CONFIG_RE =
-  /^desktop-tauri\/src-tauri\/tauri(?:\.[^/]+)?(?:\.conf\.json5?|\.toml)$/i;
-const TAURI_JSON_CONFIG_RE =
-  /^desktop-tauri\/src-tauri\/tauri(?:\.[^/]+)?\.conf\.json$/;
-
-function collectTauriConfigPaths(files) {
-  return files.filter((f) => TAURI_CONFIG_RE.test(f));
-}
-
-const TAURI_BUILD_HOOK_KEYS = [
-  "beforeBuildCommand",
-  "before-build-command",
-  "beforeDevCommand",
-  "before-dev-command",
-  "beforeBundleCommand",
-  "before-bundle-command",
-];
-
-function checkTauriBuildConfigs(tauriConfs) {
-  assert.ok(
-    Object.hasOwn(tauriConfs, "desktop-tauri/src-tauri/tauri.conf.json"),
-    "desktop-tauri/src-tauri/tauri.conf.json must be checked for build hooks (ADR-0010)",
-  );
-  for (const [confPath, tauriConfText] of Object.entries(tauriConfs)) {
-    if (!TAURI_JSON_CONFIG_RE.test(confPath)) {
-      assert.fail(
-        `${confPath} uses an unchecked Tauri config format; keep Tauri configs as JSON (*.conf.json) so ADR-0010 build-hook checks cover them`,
-      );
-    }
-    const conf = JSON.parse(tauriConfText);
-    const build = conf.build ?? {};
-    for (const hookKey of TAURI_BUILD_HOOK_KEYS) {
-      const raw = build[hookKey];
-      const cmd = typeof raw === "string" ? raw : typeof raw?.script === "string" ? raw.script : "";
-      if (cmd && FORBIDDEN_BUILD_HOOK_RE.test(cmd)) {
-        assert.fail(
-          `${confPath} build.${hookKey} invokes a forbidden bundler/interpreter/package-manager command (ADR-0010): ${cmd}`,
-        );
-      }
-    }
-  }
-}
-
-test("M3: repository contains no Python or Node toolchain/bundler files or Tauri build hooks (ADR-0010)", () => {
-  const files = repoFiles();
-  checkNoPythonOrNodeToolchain(files);
-  const tauriConfs = Object.fromEntries(
-    collectTauriConfigPaths(files).map((f) => [f, readUtf8(f)]),
-  );
-  checkTauriBuildConfigs(tauriConfs);
+test("M3: repository contains no Python or Node toolchain/bundler files (ADR-0010)", () => {
+  checkNoPythonOrNodeToolchain(repoFiles());
 });
 
-// ── M4: Classic vs ES-module script loading, full JS syntax check & hook sync ─
+// ── M4: Full script JS syntax check ──────────────────────────────────────────
 
-function parseHtmlAttrs(attrText) {
-  const attrs = new Map();
-  const re = /([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-  for (const m of attrText.matchAll(re)) {
-    const name = m[1].toLowerCase();
-    const value = m[2] ?? m[3] ?? m[4] ?? "";
-    attrs.set(name, value);
-  }
-  return attrs;
-}
-
-function stripHtmlComments(html) {
-  return html.replace(/<!--[\s\S]*?-->/g, "");
-}
-
-// A tag's attribute text up to its closing '>', skipping any '>' inside quoted values.
-const TAG_ATTRS = String.raw`((?:[^>"']|"[^"]*"|'[^']*')*)`;
-
-function parseUiScriptTags(html) {
-  const scripts = [];
-  for (const m of html.matchAll(new RegExp(String.raw`<script\b${TAG_ATTRS}>`, "gi"))) {
-    const attrs = parseHtmlAttrs(m[1]);
-    const src = attrs.get("src");
-    if (!src) continue;
-    scripts.push({
-      attrs,
-      index: m.index,
-      repoPath: path.posix.normalize(`desktop-tauri/ui/${src}`),
-      type: (attrs.get("type") ?? "").trim().toLowerCase(),
-    });
-  }
-  return scripts;
-}
-
-function extractClassicUiScripts(indexHtml) {
-  return parseUiScriptTags(stripHtmlComments(indexHtml))
-    .filter((s) => s.type !== "module")
-    .map((s) => s.repoPath)
-    .sort();
-}
-
-function checkThemeInitPrePaint(indexHtml) {
-  const activeHtml = stripHtmlComments(indexHtml);
-  const headMatch = activeHtml.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i);
-  assert.ok(headMatch, "desktop-tauri/ui/index.html must contain a <head> section");
-  const head = headMatch[1];
-
-  const themeScript = parseUiScriptTags(head).find(
-    (s) => s.repoPath === "desktop-tauri/ui/theme-init.js",
-  );
-  assert.ok(
-    themeScript,
-    "desktop-tauri/ui/index.html <head> must load theme-init.js synchronously before paint",
-  );
-  assert.ok(
-    themeScript.type === "" || themeScript.type === "text/javascript",
-    `theme-init.js must load as a classic script before paint, found type="${themeScript.type}"`,
-  );
-  assert.ok(!themeScript.attrs.has("defer"), "theme-init.js must not use defer (must run before paint)");
-  assert.ok(!themeScript.attrs.has("async"), "theme-init.js must not use async (must run before paint)");
-  assert.ok(
-    !themeScript.attrs.has("nomodule"),
-    "theme-init.js must not use nomodule (skipped by modern webviews)",
-  );
-
-  let firstStylesheetPos = -1;
-  for (const m of head.matchAll(new RegExp(String.raw`<link\b${TAG_ATTRS}>`, "gi"))) {
-    const attrs = parseHtmlAttrs(m[1]);
-    const rels = (attrs.get("rel") ?? "").toLowerCase().split(/\s+/);
-    if (rels.includes("stylesheet")) {
-      firstStylesheetPos = m.index;
-      break;
-    }
-  }
-  assert.notEqual(
-    firstStylesheetPos,
-    -1,
-    "desktop-tauri/ui/index.html <head> must include a stylesheet <link>",
-  );
-  assert.ok(
-    themeScript.index < firstStylesheetPos,
-    "theme-init.js must appear in <head> before the stylesheet so the saved theme applies before first paint",
-  );
-}
-
-function extractHookClassicPaths(scriptText, scriptName) {
-  const m = scriptText.match(/case\s+"\$f"\s+in\s+([^\n)]+)\)\s+input_type=commonjs\s*;;/);
-  assert.ok(m, `${scriptName} must classify classic scripts with input_type=commonjs`);
-  const patterns = m[1]
-    .split("|")
-    .map((p) => p.trim())
-    .filter(Boolean);
-  for (const p of patterns) {
-    assert.ok(
-      !p.includes("*"),
-      `${scriptName} commonjs case must list exact repo-relative paths, not globs: ${p}`,
-    );
-  }
-  return patterns.sort();
-}
-
-function syntaxCheckJs(relPath, content, inputType) {
+function syntaxCheckJs(relPath, content) {
   const res = spawnSync(
     process.execPath,
-    ["--check", `--input-type=${inputType}`],
+    ["--check", "--input-type=module"],
     { input: content, encoding: "utf8" },
   );
   assert.equal(
     res.status,
     0,
-    `node --check --input-type=${inputType} failed for ${relPath}:\n${res.stderr}`,
+    `node --check --input-type=module failed for ${relPath}:\n${res.stderr}`,
   );
-  if (inputType === "commonjs") {
-    // node --check --input-type=commonjs wraps sources in a CJS function body, so top-level
-    // `return;` would slip past it even though browsers reject it in classic <script> tags.
-    new vm.Script(content, { filename: relPath });
-  }
 }
 
-function checkHookClassicSync(classicScripts, hookTexts) {
-  for (const [hookPath, scriptText] of Object.entries(hookTexts)) {
-    const hookClassic = extractHookClassicPaths(scriptText, hookPath);
-    assert.deepEqual(
-      hookClassic,
-      classicScripts,
-      `${hookPath} commonjs case must match classic <script> paths in desktop-tauri/ui/index.html`,
-    );
-  }
-}
-
-test("M4: all UI and script JS files pass node --check in their actual script mode and hooks match index.html", () => {
-  const uiJs = listCheckedTree(ROOT, "desktop-tauri/ui", "desktop-tauri/ui").filter((f) =>
-    f.endsWith(".js"),
-  );
+test("M4: all script JS files pass node --check as ES modules", () => {
   const scriptJs = listCheckedTree(ROOT, "scripts", "scripts").filter((f) =>
     f.endsWith(".js"),
   );
-
-  const classicScripts = extractClassicUiScripts(readUtf8("desktop-tauri/ui/index.html"));
-  assert.ok(classicScripts.length > 0, "expected classic <script> tags in desktop-tauri/ui/index.html");
-
-  checkHookClassicSync(classicScripts, {
-    "scripts/hooks/pre-commit": readUtf8("scripts/hooks/pre-commit"),
-    "scripts/jj-gate.sh": readUtf8("scripts/jj-gate.sh"),
-  });
-
-  const classicSet = new Set(classicScripts);
-  for (const relPath of [...uiJs, ...scriptJs]) {
-    const inputType = classicSet.has(relPath) ? "commonjs" : "module";
-    syntaxCheckJs(relPath, readUtf8(relPath), inputType);
+  assert.ok(scriptJs.length > 0, "expected JS files under scripts/");
+  for (const relPath of scriptJs) {
+    syntaxCheckJs(relPath, readUtf8(relPath));
   }
-});
-
-test("M4: theme-init.js loads synchronously in <head> before the stylesheet so the saved theme applies before first paint", () => {
-  checkThemeInitPrePaint(readUtf8("desktop-tauri/ui/index.html"));
 });
 
 // ── M6: mkv-core routes all external tools through MediaToolRunner + kill_on_drop ─
@@ -787,8 +601,8 @@ test('self-check: M2 guard rejects panic = "abort" in any profile', () => {
       "crates/mkv-core/Cargo.toml",
       ".cargo/config.toml",
       ".cargo/config",
-      "desktop-tauri/.cargo/config.toml",
-      "desktop-tauri/.cargo/config",
+      "desktop-slint/.cargo/config.toml",
+      "desktop-slint/.cargo/config",
       "README.md",
     ]),
     [
@@ -796,8 +610,8 @@ test('self-check: M2 guard rejects panic = "abort" in any profile', () => {
       "crates/mkv-core/Cargo.toml",
       ".cargo/config.toml",
       ".cargo/config",
-      "desktop-tauri/.cargo/config.toml",
-      "desktop-tauri/.cargo/config",
+      "desktop-slint/.cargo/config.toml",
+      "desktop-slint/.cargo/config",
     ],
   );
   for (const [manifest, body] of [
@@ -825,11 +639,11 @@ test('self-check: M2 guard rejects panic = "abort" in any profile', () => {
   );
 });
 
-test("self-check: M3 guard rejects Python/Node toolchain files and Tauri build hooks", () => {
-  // M3: every Python & Node toolchain filename/pattern branch + Tauri build hooks
+test("self-check: M3 guard rejects Python/Node toolchain files", () => {
+  // M3: every Python & Node toolchain filename/pattern branch
   for (const bad of [
     "scripts/helper.py",
-    "desktop-tauri/ui/package.json",
+    "desktop-slint/ui/package.json",
     "vite.config.js",
     "pyproject.toml",
     "requirements-dev.txt",
@@ -838,158 +652,11 @@ test("self-check: M3 guard rejects Python/Node toolchain files and Tauri build h
   ]) {
     assert.throws(() => checkNoPythonOrNodeToolchain([bad]), bad);
   }
-  const cleanTauriConf = JSON.stringify({ build: { frontendDist: "../ui" } });
-  assert.throws(
-    () => checkTauriBuildConfigs({ "desktop-tauri/src-tauri/tauri.linux.conf.json": cleanTauriConf }),
-    /tauri\.conf\.json must be checked/,
-  );
-  for (const [confPath, badConf] of [
-    ["desktop-tauri/src-tauri/tauri.conf.json", { build: { beforeBuildCommand: "npx esbuild ui/app.js" } }],
-    ["desktop-tauri/src-tauri/tauri.conf.json", { build: { "before-build-command": "npm run build" } }],
-    ["desktop-tauri/src-tauri/tauri.conf.json", { build: { beforeDevCommand: { script: "npm run dev" } } }],
-    ["desktop-tauri/src-tauri/tauri.conf.json", { build: { "before-dev-command": { script: "npm run dev" } } }],
-    ["desktop-tauri/src-tauri/tauri.conf.json", { build: { beforeBundleCommand: "yarn bundle" } }],
-    ["desktop-tauri/src-tauri/tauri.conf.json", { build: { "before-bundle-command": "yarn bundle" } }],
-    ["desktop-tauri/src-tauri/tauri.conf.json", { build: { beforeBuildCommand: "node scripts/prepare-ui.js" } }],
-    ["desktop-tauri/src-tauri/tauri.linux.conf.json", { build: { beforeBuildCommand: "py -3 build.py" } }],
-  ]) {
-    const confs = { "desktop-tauri/src-tauri/tauri.conf.json": cleanTauriConf, [confPath]: JSON.stringify(badConf) };
-    assert.throws(
-      () => checkTauriBuildConfigs(confs),
-      /forbidden bundler\/interpreter\/package-manager command/,
-    );
-  }
-  for (const unchecked of [
-    "desktop-tauri/src-tauri/tauri.windows.conf.json5",
-    "desktop-tauri/src-tauri/Tauri.toml",
-    "desktop-tauri/src-tauri/Tauri.windows.toml",
-  ]) {
-    assert.deepEqual(
-      collectTauriConfigPaths(["desktop-tauri/src-tauri/tauri.conf.json", "desktop-tauri/src-tauri/Cargo.toml", unchecked]),
-      ["desktop-tauri/src-tauri/tauri.conf.json", unchecked],
-      unchecked,
-    );
-    assert.throws(
-      () =>
-        checkTauriBuildConfigs({
-          "desktop-tauri/src-tauri/tauri.conf.json": cleanTauriConf,
-          [unchecked]: cleanTauriConf,
-        }),
-      /unchecked Tauri config format/,
-    );
-  }
 });
 
-test("self-check: M4 guard rejects syntax errors, theme-init.js placement, and hook drift", () => {
-  // M4: syntax error (incl. browser-invalid top-level return), spaced HTML attrs, HTML comments, pre-paint theme-init, exact hook paths
-  assert.throws(() => syntaxCheckJs("bad.js", "export const x = 1;\n", "commonjs"));
-  assert.throws(() => syntaxCheckJs("bad.js", "return;\n", "commonjs"));
-  assert.throws(() => syntaxCheckJs("bad.js", "const = ;\n", "module"));
-  assert.deepEqual(
-    extractClassicUiScripts(
-      '<!--<script src="./commented.js"></script>--><script>inline()</script><script src = "./a.js"></script><script type = "module" src = "b.js"></script>',
-    ),
-    ["desktop-tauri/ui/a.js"],
-  );
-  assert.doesNotThrow(() =>
-    checkThemeInitPrePaint(
-      '<head><link rel="icon" href="icon.png" /><script type="text/javascript" src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
-    ),
-  );
-  // rel is a token list: a token that merely contains "stylesheet" is not a stylesheet.
-  assert.doesNotThrow(() =>
-    checkThemeInitPrePaint(
-      '<head><link rel="x-stylesheet-preview" href="p.css" /><script src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
-    ),
-  );
-  for (const [label, badHtml, expectedErr] of [
-    [
-      "missing head",
-      '<body><script src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></body>',
-      /must contain a <head>/,
-    ],
-    [
-      "missing stylesheet",
-      '<head><script src="./theme-init.js"></script></head>',
-      /must include a stylesheet <link>/,
-    ],
-    [
-      "commented out",
-      '<head><!-- <script src="./theme-init.js"></script> --><link rel="stylesheet" href="style.css" /></head>',
-      /must load theme-init\.js synchronously/,
-    ],
-    [
-      "defer attribute",
-      '<head><script defer src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
-      /must not use defer/,
-    ],
-    [
-      "async attribute",
-      '<head><script async src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
-      /must not use async/,
-    ],
-    [
-      "async after a quoted '>'",
-      '<head><script src="./theme-init.js" data-label=">" async></script><link rel="stylesheet" href="style.css" /></head>',
-      /must not use async/,
-    ],
-    [
-      "stylesheet rel after a quoted '>'",
-      "<head><link href='a>b.css' rel=\"stylesheet\" /><script src=\"./theme-init.js\"></script></head>",
-      /before the stylesheet/,
-    ],
-    [
-      "other head script only",
-      '<head><script src="./os-detect.js"></script><link rel="stylesheet" href="style.css" /></head>',
-      /must load theme-init\.js synchronously/,
-    ],
-    [
-      "nomodule attribute",
-      '<head><script nomodule src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
-      /must not use nomodule/,
-    ],
-    [
-      "module type",
-      '<head><script type="module" src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
-      /must load as a classic script/,
-    ],
-    [
-      "non-js type",
-      '<head><script type="application/json" src="./theme-init.js"></script><link rel="stylesheet" href="style.css" /></head>',
-      /must load as a classic script/,
-    ],
-    [
-      "after stylesheet",
-      '<head><link rel="stylesheet" href="style.css" /><script src="./theme-init.js"></script><link rel="stylesheet" href="extra.css" /></head>',
-      /before the stylesheet/,
-    ],
-    [
-      "after padded, mixed-case stylesheet rel",
-      '<head><link rel=" Stylesheet" href="style.css" /><script src="./theme-init.js"></script><link rel="stylesheet" href="extra.css" /></head>',
-      /before the stylesheet/,
-    ],
-    [
-      "outside head",
-      '<head><link rel="stylesheet" href="style.css" /></head><body><script src="./theme-init.js"></script></body>',
-      /must load theme-init\.js synchronously/,
-    ],
-  ]) {
-    assert.throws(() => checkThemeInitPrePaint(badHtml), expectedErr, label);
-  }
-  assert.deepEqual(
-    extractHookClassicPaths(
-      'case "$f" in desktop-tauri/ui/a.js | desktop-tauri/ui/b.js) input_type=commonjs ;;',
-      "hook",
-    ),
-    ["desktop-tauri/ui/a.js", "desktop-tauri/ui/b.js"],
-  );
-  assert.throws(() => extractHookClassicPaths('case "$f" in */a.js) input_type=commonjs ;;', "hook"));
-  assert.throws(() => extractHookClassicPaths("echo no-case-here\n", "hook"));
-  assert.throws(() =>
-    checkHookClassicSync(["desktop-tauri/ui/a.js", "desktop-tauri/ui/b.js"], {
-      hook: 'case "$f" in desktop-tauri/ui/a.js) input_type=commonjs ;;',
-    }),
-  );
+test("self-check: M4 guard rejects JS module syntax errors", () => {
+  assert.throws(() => syntaxCheckJs("bad.js", "const = ;\n"));
+  assert.doesNotThrow(() => syntaxCheckJs("good.js", "export const x = 1;\n"));
 });
 
 test("self-check: M6 guard rejects direct Command spawns outside MediaToolRunner", () => {

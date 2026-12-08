@@ -93,9 +93,7 @@ mod tests {
         let value = serde_json::to_value(&preset).expect("preset serializes");
         let object = value.as_object().expect("preset serializes as an object");
 
-        // Pin the fields the desktop reads by name, not the exhaustive key set: adding a field
-        // is a legitimate change, whereas renaming or dropping one breaks
-        // `createPresetMenu().load` in desktop-tauri/ui/preset-menu.js.
+        // Pin the fields consumers read by name, not the exhaustive key set.
         for key in ["id", "name", "bitrate", "complexity"] {
             assert!(
                 object.contains_key(key),

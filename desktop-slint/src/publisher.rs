@@ -10,7 +10,7 @@ use crate::queue::{map_counts, map_rows, ModeList, RowPatch, Update};
 use crate::run_log::{self, Console, LogPatch};
 use crate::settings::{self, Edits, BITRATES};
 use crate::telemetry;
-use mkv_anime_batch_slint_ui::{App, Focus, Mode, QueueFilter, QueueRow, Tip};
+use mkv_anime_batch_ui::{App, Focus, Mode, QueueFilter, QueueRow, Tip};
 use mkv_core::pipeline::PipelineMode;
 use mkv_desktop_core::actor::{Publisher, ViewState};
 use mkv_desktop_core::job::JobDone;
@@ -180,8 +180,8 @@ impl Coalescer {
         !std::mem::replace(&mut pending.scheduled, true)
     }
 
-    /// Loads `mode`'s console with `get_log`'s answer. Returns whether to schedule a hop: not for
-    /// a second load, which changes nothing.
+    /// Loads `mode`'s console with `CoreHandle::log`'s answer. Returns whether to schedule a hop:
+    /// not for a second load, which changes nothing.
     pub(crate) fn load_log(&self, mode: PipelineMode, view: Option<LogView>) -> bool {
         let mut pending = self.lock();
         pending.logs[run_log::slot(mode)].load(view)
@@ -276,7 +276,7 @@ impl SlintPublisher {
         pushed.current
     }
 
-    /// Loads `mode`'s console with `get_log`'s answer (`None` when it failed).
+    /// Loads `mode`'s console with `CoreHandle::log`'s answer (`None` when it failed).
     pub(crate) fn load_log(&self, mode: PipelineMode, view: Option<LogView>) {
         if self.pending.load_log(mode, view) {
             self.schedule();

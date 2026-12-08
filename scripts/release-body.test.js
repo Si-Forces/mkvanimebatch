@@ -86,20 +86,46 @@ test("notes matches the version literally, so + and . are not patterns", () => {
   assert.match(run(["notes", "1x0x0", file]).stderr, /has no '## 1x0x0' section/);
 });
 
+test("notes falls back to the base version for '-' pre-releases unless an exact section exists", () => {
+  const file = fixture(NOTES);
+  // Pre-release without its own heading falls back to "## 2.0.0".
+  const rc = run(["notes", "2.0.0-rc.1", file]);
+  assert.equal(rc.status, 0, rc.stderr);
+  assert.equal(rc.stdout, "## Features\n\n- one\n\n## Known issues\n\n- two\n");
+  // Build metadata with a hyphen is not a pre-release and does not fall back.
+  const meta = run(["notes", "2.0.0+build-1", file]);
+  assert.notEqual(meta.status, 0);
+  assert.match(meta.stderr, /::error::.*has no '## 2\.0\.0\+build-1' section/);
+  // Missing both pre-release and base headings names both.
+  const missing = run(["notes", "9.9.9-rc.1", file]);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /::error::.*has no '## 9\.9\.9-rc\.1' or '## 9\.9\.9' section/);
+  // An exact pre-release section wins over the base heading.
+  const exactFile = fixture(`${NOTES}\n## 2.0.0-rc.1\n\n### RC notes\n\n- rc only\n`);
+  const exact = run(["notes", "2.0.0-rc.1", exactFile]);
+  assert.equal(exact.status, 0, exact.stderr);
+  assert.equal(exact.stdout, "## RC notes\n\n- rc only\n");
+  // A version that is all pre-release has no base to fall back to, not even a blank heading.
+  const blank = run(["notes", "-rc.1", fixture("## \n\n### Fixes\n\n- x\n")]);
+  assert.notEqual(blank.status, 0);
+  assert.match(blank.stderr, /::error::.*has no '## -rc\.1' section/);
+});
+
 // The release fails on a tag whose version has no notes, so a bump without them fails here first.
-test("the real release notes have a usable section for the workspace version", () => {
+test("the real release notes have usable sections for the workspace version and 2.0.0 / rc tags", () => {
   const cargo = fs.readFileSync(new URL("../Cargo.toml", import.meta.url), "utf8");
   const version = cargo.match(/^version = "([^"]+)"/m)?.[1];
   assert.ok(version, "no workspace version in Cargo.toml");
-  const r = run(["notes", version, realNotes]);
-  assert.equal(r.status, 0, r.stderr);
+  for (const v of [version, "2.0.0", "2.0.0-rc.1"]) {
+    const r = run(["notes", v, realNotes]);
+    assert.equal(r.status, 0, `${v}: ${r.stderr}`);
+  }
 });
 
-const runtimeEnv = { WEBKIT: "2.52.6-w", JSC: "2.52.6-j", GTK: "3.24.41-g" };
 const bundles = [
-  "MKV_Anime_Batch_2.0.0_amd64.AppImage",
-  "MKV_Anime_Batch_2.0.0_amd64.deb",
-  "MKV_Anime_Batch-2.0.0-1.x86_64.rpm",
+  "mkv-anime-batch_2.0.0_amd64.deb",
+  "mkv-anime-batch-2.0.0-1.x86_64.rpm",
+  "mkv-anime-batch-2.0.0-x86_64.AppImage",
 ];
 const bundleDir = names => {
   const dir = fs.mkdtempSync(path.join(tmp, "bundles-"));
@@ -107,20 +133,28 @@ const bundleDir = names => {
   return dir;
 };
 
-test("page names the version's Linux bundles and the runtime versions", () => {
-  const r = run(["page", "2.0.0", bundleDir(bundles), fixture(NOTES)], runtimeEnv);
+test("page names the version's Slint Linux bundles, library floor and Slint badge without WebKitGTK", () => {
+  const r = run(["page", "2.0.0", bundleDir(bundles), fixture(NOTES)]);
   assert.equal(r.status, 0, r.stderr);
   for (const n of bundles) assert.ok(r.stdout.includes(`| \`${n}\` |`), n);
-  assert.ok(r.stdout.includes("| `libwebkit2gtk-4.1.so.0` | `2.52.6-w` |"));
-  assert.ok(r.stdout.includes("| `libjavascriptcoregtk-4.1.so.0` | `2.52.6-j` |"));
-  assert.ok(r.stdout.includes("| `libgtk-3.so.0` | `3.24.41-g` |"));
   assert.ok(r.stdout.includes("\n## Features\n"));
+  assert.ok(r.stdout.includes("Ubuntu 24.04"));
+  assert.ok(r.stdout.includes("`glibc` 2.39+"));
+  assert.ok(r.stdout.includes("harfbuzz"));
+  assert.ok(r.stdout.includes("https://raw.githubusercontent.com/slint-ui/slint/v1.19.0/logo/MadeWithSlint-logo-whitebg.png"));
+  assert.ok(r.stdout.includes("](https://slint.dev)"));
+  assert.ok(r.stdout.includes("https://github.com/slint-ui/slint/blob/v1.19.0/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md"));
+  assert.ok(!r.stdout.includes("APPIMAGE-RUNTIME.txt"));
+  assert.ok(!r.stdout.includes("WebKitGTK"));
+  assert.ok(!r.stdout.includes("WebView2"));
+  assert.ok(!r.stdout.includes("libwebkit2gtk"));
+  assert.ok(!r.stdout.includes("RHEL"));
 });
 
 test("page fails when a bundle is missing", () => {
-  const r = run(["page", "2.0.0", bundleDir(bundles.slice(0, 2)), fixture(NOTES)], runtimeEnv);
+  const r = run(["page", "2.0.0", bundleDir(bundles.slice(0, 2)), fixture(NOTES)]);
   assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /::error::expected bundle .*\.rpm is missing/);
+  assert.match(r.stderr, /::error::expected bundle .*\.AppImage is missing/);
 });
 
 // check runs against a fixture repo: a copy of this script under scripts/, a Cargo.toml at
@@ -181,8 +215,8 @@ test("check passes when the tag does not exist yet", () => {
   assert.equal(r.status, 0, r.stderr);
 });
 
-test("check derives prerelease from a '-' in the version, ignoring build metadata", () => {
-  for (const [version, pre] of [["1.2.0", false], ["1.2.0-rc.1", true], ["1.2.0+build", false], ["1.2.0+build-7", false]]) {
+test("check derives prerelease from a '-' in the version", () => {
+  for (const [version, pre] of [["1.2.0", false], ["1.2.0-rc.1", true]]) {
     const { dir, head } = repo(version);
     const r = check(dir, `v${version}`, head);
     assert.equal(r.status, 0, r.stderr);
@@ -220,137 +254,108 @@ for (const [what, notes, error] of [
   });
 }
 
+test("page and check accept a pre-release tag using the base version section", () => {
+  const rcBundles = [
+    "mkv-anime-batch_2.0.0-rc.1_amd64.deb",
+    "mkv-anime-batch-2.0.0-rc.1-1.x86_64.rpm",
+    "mkv-anime-batch-2.0.0-rc.1-x86_64.AppImage",
+  ];
+  const p = run(["page", "2.0.0-rc.1", bundleDir(rcBundles), fixture(NOTES)]);
+  assert.equal(p.status, 0, p.stderr);
+  for (const n of rcBundles) assert.ok(p.stdout.includes(`| \`${n}\` |`), n);
+  assert.ok(p.stdout.includes("\n## Features\n"));
+
+  const { dir, head } = repo("2.0.0-rc.1", "## 2.0.0\n\n### Features\n\n- x\n");
+  const c = check(dir, "v2.0.0-rc.1", head);
+  assert.equal(c.status, 0, c.stderr);
+  assert.equal(c.stdout, "prerelease=true\n");
+});
+
+test("check passes an rc tag and its release tag on one commit at the release version", () => {
+  const { dir, tagged } = repo("2.0.0", "## 2.0.0\n\n### Fixes\n\n- x\n\n## 2.0.1\n\n### Fixes\n\n- y\n");
+  git(dir, "tag", "v2.0.0-rc.1", tagged);
+  git(dir, "tag", "v2.0.0", tagged);
+  assert.equal(check(dir, "v2.0.0-rc.1", tagged).stdout, "prerelease=true\n");
+  assert.equal(check(dir, "v2.0.0", tagged).stdout, "prerelease=false\n");
+  const other = check(dir, "v2.0.1-rc.1", tagged);
+  assert.notEqual(other.status, 0);
+  assert.match(other.stderr, /::error::tag v2\.0\.1-rc\.1 does not match the workspace version 2\.0\.0/);
+});
+
+test("check accepts an rc.N tag on the release version", () => {
+  const { dir, head } = repo("2.0.0");
+  for (const tag of ["v2.0.0-rc.0", "v2.0.0-rc.12"]) {
+    const r = check(dir, tag, head);
+    assert.equal(r.status, 0, `${tag}: ${r.stderr}`);
+    assert.equal(r.stdout, "prerelease=true\n", tag);
+  }
+});
+
+test("check refuses a workspace pre-release version with a '-' inside its pre-release", () => {
+  const exact = repo("2.1.0-beta-1");
+  const r = check(exact.dir, "v2.1.0-beta-1", exact.head);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /::error::tag v2\.1\.0-beta-1 has a '-' inside its pre-release/);
+  // A dotted one passes on its own version.
+  const dotted = repo("2.1.0-beta.1");
+  assert.equal(check(dotted.dir, "v2.1.0-beta.1", dotted.head).stdout, "prerelease=true\n");
+});
+
+test("check refuses build metadata, as GitHub renames a '+' in asset names", () => {
+  for (const version of ["2.0.0+build", "2.0.0-rc.1+build.7"]) {
+    const { dir, head } = repo(version);
+    const r = check(dir, `v${version}`, head);
+    assert.notEqual(r.status, 0, version);
+    assert.match(r.stderr, /::error::tag v\S+ has build metadata \('\+'\)/, version);
+  }
+});
+
+test("check reads the workspace version's dots literally", () => {
+  const { dir, head } = repo("2.0.0", "## 2.0.0\n\n### Fixes\n\n- x\n\n## 2x0x0\n\n### Fixes\n\n- y\n");
+  const r = check(dir, "v2x0x0-rc.1", head);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /does not match the workspace version 2\.0\.0/);
+});
+
+test("check reads the workspace version whole, so a longer version does not end in it", () => {
+  const { dir, head } = repo("2.0.0", "## 2.0.0\n\n### Fixes\n\n- x\n\n## 12.0.0\n\n### Fixes\n\n- y\n");
+  const r = check(dir, "v12.0.0-rc.1", head);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /tag v12\.0\.0-rc\.1 does not match the workspace version 2\.0\.0/);
+});
+
+test("check gives a pre-release fallback only to a plain release workspace version", () => {
+  for (const [version, tag] of [["2.0.0-rc.1", "v2.0.0-rc.1-rc.2"]]) {
+    const notes = `## ${version}\n\n### Fixes\n\n- x\n\n## ${tag.slice(1)}\n\n### Fixes\n\n- y\n`;
+    const { dir, head } = repo(version, notes);
+    const r = check(dir, tag, head);
+    assert.notEqual(r.status, 0, `${tag} on ${version}`);
+    assert.match(r.stderr, /does not match the workspace version/, tag);
+  }
+});
+
+test("check fails closed when Cargo.toml has no workspace version", () => {
+  const { dir, head } = repo("2.0.0");
+  fs.writeFileSync(path.join(dir, "Cargo.toml"), "[workspace]\n");
+  const r = check(dir, "v2.0.0", head);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /::error::could not read the workspace version from Cargo\.toml/);
+});
+
+test("check refuses any tag on the release version but rc.N, as rpm would confuse other spellings", () => {
+  const { dir, head } = repo("2.0.0", "## 2.0.0\n\n### Fixes\n\n- x\n\n## 2.0.0+build.7\n\n### Fixes\n\n- y\n");
+  for (const tag of ["v2.0.0-", "v2.0.0-rc.01", "v2.0.0-rc..1",
+    "v2.0.0-rc1", "v2.0.0-rc-1", "v2.0.0-rc.1.alpha2", "v2.0.0-01a", "v2.0.0-beta.1"]) {
+    const r = check(dir, tag, head);
+    assert.notEqual(r.status, 0, tag);
+    assert.match(r.stderr, /does not match the workspace version 2\.0\.0/, tag);
+  }
+});
+
 test("check fails closed when origin cannot be listed", () => {
   const { dir, head } = repo("2.0.0");
   git(dir, "remote", "set-url", "origin", path.join(dir, "missing"));
   const r = check(dir, "v2.0.0", head);
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /::error::could not list tag v2\.0\.0 on origin/);
-});
-
-const cargoFixture = version => {
-  const dir = fs.mkdtempSync(path.join(tmp, "cargo-"));
-  const file = path.join(dir, "Cargo.toml");
-  fs.writeFileSync(file, `[workspace.package]\nversion = "${version}"\n`);
-  return file;
-};
-const prereleaseBundles = fileVer => [
-  `mkv-anime-batch-slint_${fileVer}_amd64.deb`,
-  `mkv-anime-batch-slint-${fileVer}-1.x86_64.rpm`,
-  `mkv-anime-batch-slint-${fileVer}-x86_64.AppImage`,
-  "SHA256SUMS",
-];
-
-test("prerelease-page renders downloads, install commands, floor, checklist, issue link and Slint badge", () => {
-  const fileVer = "2.0.0-slint.3";
-  const files = prereleaseBundles(fileVer);
-  const r = run(
-    ["prerelease-page", "slint-preview.3", bundleDir(files), cargoFixture("2.0.0")],
-    { TRACKING_ISSUE: "270" },
-  );
-  assert.equal(r.status, 0, r.stderr);
-  for (const n of files) assert.ok(r.stdout.includes(`| \`${n}\` |`), n);
-  assert.ok(r.stdout.includes("sha256sum --ignore-missing -c SHA256SUMS"));
-  assert.ok(r.stdout.includes("needs `zenity` or `kdialog`"));
-  assert.ok(r.stdout.includes(`sudo apt install ./${files[0]}`));
-  assert.ok(r.stdout.includes(`sudo dnf install ./${files[1]}`));
-  assert.ok(r.stdout.includes(`chmod +x ${files[2]}`));
-  assert.ok(r.stdout.includes("Ubuntu 24.04+"));
-  assert.ok(r.stdout.includes("Debian 13+"));
-  assert.ok(r.stdout.includes("Fedora 40+"));
-  assert.ok(r.stdout.includes("`glibc` 2.39+"));
-  assert.ok(!r.stdout.includes("RHEL"));
-  assert.ok(!r.stdout.includes("harfbuzz"));
-  assert.ok(r.stdout.includes("software renderer"));
-  assert.ok(r.stdout.includes("(`~/.local/share` when `XDG_DATA_HOME` is unset)"));
-  assert.ok(r.stdout.includes("https://github.com/Si-Forces/mkvanimebatch/issues/270"));
-  assert.ok(r.stdout.includes("https://raw.githubusercontent.com/slint-ui/slint/v1.19.0/logo/MadeWithSlint-logo-whitebg.png"));
-  assert.ok(r.stdout.includes("](https://slint.dev)"));
-  assert.ok(r.stdout.includes("https://github.com/slint-ui/slint/blob/v1.19.0/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md"));
-});
-
-test("prerelease-page uses GitHub-safe file names with no '~'", () => {
-  const files = prereleaseBundles("2.0.0-slint.3");
-  const r = run(
-    ["prerelease-page", "slint-preview.3", bundleDir(files), cargoFixture("2.0.0")],
-    { TRACKING_ISSUE: "270" },
-  );
-  assert.equal(r.status, 0, r.stderr);
-  const tableFiles = [...r.stdout.matchAll(/^\| `([^`]+)` \|/gm)].map(m => m[1]);
-  assert.deepEqual(tableFiles, files);
-  for (const name of tableFiles) {
-    assert.ok(!name.includes("~"), `unexpected '~' in download file name: ${name}`);
-  }
-  const installBlock = r.stdout.match(/## Install\n\n```bash\n([\s\S]*?)\n```/)?.[1] ?? "";
-  assert.ok(installBlock.length > 0, "missing Install block");
-  assert.ok(!installBlock.includes("~"), "unexpected '~' in Install commands");
-});
-
-test("prerelease-page fails when a bundle is missing", () => {
-  const files = prereleaseBundles("2.0.0-slint.1").slice(0, 2);
-  const r = run(
-    ["prerelease-page", "slint-preview.1", bundleDir(files), cargoFixture("2.0.0")],
-    { TRACKING_ISSUE: "270" },
-  );
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /::error::expected bundle .*\.AppImage is missing/);
-});
-
-test("prerelease-page fails when SHA256SUMS is missing", () => {
-  const files = prereleaseBundles("2.0.0-slint.1").filter(n => n !== "SHA256SUMS");
-  const r = run(
-    ["prerelease-page", "slint-preview.1", bundleDir(files), cargoFixture("2.0.0")],
-    { TRACKING_ISSUE: "270" },
-  );
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /::error::expected bundle .*SHA256SUMS is missing/);
-});
-
-test("prerelease-page fails cleanly when cargo-toml is a directory", () => {
-  const files = prereleaseBundles("2.0.0-slint.1");
-  const r = run(
-    ["prerelease-page", "slint-preview.1", bundleDir(files), fs.mkdtempSync(path.join(tmp, "dir-"))],
-    { TRACKING_ISSUE: "270" },
-  );
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /::error::could not read /);
-  assert.doesNotMatch(r.stderr, /^sed:/m);
-});
-
-test("prerelease-page fails cleanly when cargo-toml is unreadable", () => {
-  const files = prereleaseBundles("2.0.0-slint.1");
-  const r = run(
-    ["prerelease-page", "slint-preview.1", bundleDir(files), path.join(tmp, "does-not-exist.toml")],
-    { TRACKING_ISSUE: "270" },
-  );
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /::error::could not read /);
-  assert.doesNotMatch(r.stderr, /^sed:/m);
-});
-
-test("prerelease-page fails when TRACKING_ISSUE is missing or non-numeric", () => {
-  const files = prereleaseBundles("2.0.0-slint.1");
-  const dir = bundleDir(files);
-  const cargo = cargoFixture("2.0.0");
-
-  const missing = run(["prerelease-page", "slint-preview.1", dir, cargo], { TRACKING_ISSUE: "" });
-  assert.notEqual(missing.status, 0);
-  assert.match(missing.stderr, /::error::TRACKING_ISSUE is not set/);
-
-  for (const bad of ["0", "abc", "12\n::warning::x"]) {
-    const r = run(["prerelease-page", "slint-preview.1", dir, cargo], { TRACKING_ISSUE: bad });
-    assert.notEqual(r.status, 0, bad);
-    assert.match(r.stderr, /::error::TRACKING_ISSUE must be a positive issue number/);
-  }
-});
-
-test("prerelease-page refuses a malformed tag", () => {
-  const files = prereleaseBundles("2.0.0-slint.1");
-  const dir = bundleDir(files);
-  const cargo = cargoFixture("2.0.0");
-  for (const tag of ["v2.0.0", "slint-preview.", "slint-preview.1\n::warning::x"]) {
-    const r = run(["prerelease-page", tag, dir, cargo], { TRACKING_ISSUE: "270" });
-    assert.notEqual(r.status, 0, tag);
-    assert.match(r.stderr, /::error::the pre-release tag is not of the form slint-preview\.<N>/);
-  }
 });

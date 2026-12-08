@@ -9,7 +9,7 @@ docs/
 .agents/
 
 # Static image/media assets
-desktop-tauri/src-tauri/icons/
+desktop-slint/icons/
 *.png
 *.svg
 *.ico

@@ -1,6 +1,6 @@
-// Redesign C's episode list (desktop-tauri/ui/index.html .main, queue-view.js, style.css). Layout
-// and bindings only: the host maps every row and the header (desktop-slint/src/queue.rs) and does
-// what the controls ask.
+// Redesign C's episode list (ported from the retired Tauri app (v1.1.0)). Layout and bindings
+// only: the host maps every row and the header (desktop-slint/src/queue.rs) and does what the
+// controls ask.
 import { ListView } from "std-widgets.slint";
 import { Surface, Theme } from "theme.slint";
 import { Focus, Pressable, TipArea } from "focus.slint";
@@ -993,6 +993,7 @@ export component QueuePane inherits Rectangle {
                 focus-gained => { root.hand-focus(root.head.first, true); }
             }
             list := ListView {
+                accessible-label: "Episodes";
                 // The pane's own width, set from the window (app.slint): the same value as
                 // `parent.width` here, without a dependency on the layout the list head changes.
                 width: root.width;

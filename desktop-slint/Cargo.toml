@@ -1,11 +1,11 @@
 [package]
-name = "mkv-anime-batch-slint"
+name = "mkv-anime-batch"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Batch anime fansub processing desktop application (Slint host, ADR-0017)"
+description = "Batch anime fansub processing desktop application (Slint, ADR-0017)"
 publish = false
 
 [lints]
@@ -21,18 +21,16 @@ dirs = "6"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi", "std"] }
 # The generated UI (`App`), in its own crate because of its `unsafe_code` lint (ADR-0017 amendment).
-mkv-anime-batch-slint-ui = { path = "ui" }
+mkv-anime-batch-ui = { path = "ui" }
 
 # Slint's version and features are the workspace's (root Cargo.toml), shared with ui/Cargo.toml.
-# Cargo.lock: gpu-allocator (via Skia's wgpu-30) must resolve `windows` 0.62, as wgpu-hal does. Its
-# range also allows 0.61, which Tauri's tao and wry hold, and the resolver reuses that; the Windows
-# build then fails in wgpu-hal (E0277, two `windows_core`). The desktop-slint CI job checks it
-# ("gpu-allocator and wgpu-hal share one windows crate"); after a `cargo update` that fails, point
-# gpu-allocator's `windows` entry in Cargo.lock back at wgpu-hal's version.
+# Cargo.lock: gpu-allocator (via Skia's wgpu-30) accepts windows 0.61 or 0.62, while wgpu-hal
+# needs 0.62; CI checks they share one windows crate so a future dep pulling 0.61 cannot break
+# the Windows build (E0277, two `windows_core`).
 slint = { workspace = true }
 
-# The folder picker (XDG portal on Linux, as the Tauri host's), and the GPU fallback dialog's
-# MessageBoxW on Windows; Linux runs zenity or kdialog for that dialog itself (renderer.rs).
+# The folder picker (XDG portal on Linux), and the GPU fallback dialog's MessageBoxW on Windows;
+# Linux runs zenity or kdialog for that dialog itself (renderer.rs).
 rfd = "0.15"
 # Copy in the Run Log drawer: Slint has no app-level clipboard call (only its backends' own,
 # which drop the write's error). Already in the tree through Slint's winit backend.
@@ -50,7 +48,7 @@ winreg = "0.55"
 # Reads the OS motion preference Slint's winit backend already mirrors into `SlintContext`.
 i-slint-core = { workspace = true }
 
-# The Windows exe's icon and version resources (build.rs), as the Tauri host's tauri-build does.
+# The Windows exe's icon and version resources (build.rs).
 [build-dependencies]
 tauri-winres = "0.3"
 
@@ -71,40 +69,45 @@ harness = false
 # The binary dlopens EGL/GL, Wayland, X11/xcb/Xcursor/Xi and xkbcommon at runtime, so automatic
 # shlib/ELF discovery misses them; both packages declare them explicitly (Vulkan is omitted).
 [package.metadata.deb]
-name = "mkv-anime-batch-slint"
+name = "mkv-anime-batch"
 section = "video"
 priority = "optional"
 license-file = ["../LICENSE", "0"]
+replaces = "mkv-anime-batch-slint"
+conflicts = "mkv-anime-batch-slint"
 depends = "$auto, libegl1, libgl1, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0"
 assets = [
-    ["target/release/mkv-anime-batch-slint", "usr/bin/", "755"],
-    ["packaging/mkv-anime-batch-slint.desktop", "usr/share/applications/", "644"],
-    ["icons/32x32.png", "usr/share/icons/hicolor/32x32/apps/mkv-anime-batch-slint.png", "644"],
-    ["icons/128x128.png", "usr/share/icons/hicolor/128x128/apps/mkv-anime-batch-slint.png", "644"],
-    ["icons/128x128@2x.png", "usr/share/icons/hicolor/256x256/apps/mkv-anime-batch-slint.png", "644"],
-    ["icons/icon.png", "usr/share/icons/hicolor/512x512/apps/mkv-anime-batch-slint.png", "644"],
-    ["icons/icon.svg", "usr/share/icons/hicolor/scalable/apps/mkv-anime-batch-slint.svg", "644"],
-    ["ui/fonts/OFL-JetBrainsMono.txt", "usr/share/doc/mkv-anime-batch-slint/", "644"],
-    ["ui/fonts/OFL-Onest.txt", "usr/share/doc/mkv-anime-batch-slint/", "644"],
-    ["ui/fonts/OFL-Unbounded.txt", "usr/share/doc/mkv-anime-batch-slint/", "644"],
-    ["../LICENSE", "usr/share/doc/mkv-anime-batch-slint/", "644"],
+    ["target/release/mkv-anime-batch", "usr/bin/", "755"],
+    ["packaging/mkv-anime-batch.desktop", "usr/share/applications/", "644"],
+    ["icons/32x32.png", "usr/share/icons/hicolor/32x32/apps/mkv-anime-batch.png", "644"],
+    ["icons/128x128.png", "usr/share/icons/hicolor/128x128/apps/mkv-anime-batch.png", "644"],
+    ["icons/128x128@2x.png", "usr/share/icons/hicolor/256x256/apps/mkv-anime-batch.png", "644"],
+    ["icons/icon.png", "usr/share/icons/hicolor/512x512/apps/mkv-anime-batch.png", "644"],
+    ["icons/icon.svg", "usr/share/icons/hicolor/scalable/apps/mkv-anime-batch.svg", "644"],
+    ["ui/fonts/OFL-JetBrainsMono.txt", "usr/share/doc/mkv-anime-batch/", "644"],
+    ["ui/fonts/OFL-Onest.txt", "usr/share/doc/mkv-anime-batch/", "644"],
+    ["ui/fonts/OFL-Unbounded.txt", "usr/share/doc/mkv-anime-batch/", "644"],
+    ["../LICENSE", "usr/share/doc/mkv-anime-batch/", "644"],
 ]
 
 [package.metadata.generate-rpm]
 release = "1"
 assets = [
-    { source = "target/release/mkv-anime-batch-slint", dest = "/usr/bin/mkv-anime-batch-slint", mode = "755" },
-    { source = "packaging/mkv-anime-batch-slint.desktop", dest = "/usr/share/applications/mkv-anime-batch-slint.desktop", mode = "644" },
-    { source = "icons/32x32.png", dest = "/usr/share/icons/hicolor/32x32/apps/mkv-anime-batch-slint.png", mode = "644" },
-    { source = "icons/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/mkv-anime-batch-slint.png", mode = "644" },
-    { source = "icons/128x128@2x.png", dest = "/usr/share/icons/hicolor/256x256/apps/mkv-anime-batch-slint.png", mode = "644" },
-    { source = "icons/icon.png", dest = "/usr/share/icons/hicolor/512x512/apps/mkv-anime-batch-slint.png", mode = "644" },
-    { source = "icons/icon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/mkv-anime-batch-slint.svg", mode = "644" },
-    { source = "ui/fonts/OFL-JetBrainsMono.txt", dest = "/usr/share/licenses/mkv-anime-batch-slint/OFL-JetBrainsMono.txt", mode = "644" },
-    { source = "ui/fonts/OFL-Onest.txt", dest = "/usr/share/licenses/mkv-anime-batch-slint/OFL-Onest.txt", mode = "644" },
-    { source = "ui/fonts/OFL-Unbounded.txt", dest = "/usr/share/licenses/mkv-anime-batch-slint/OFL-Unbounded.txt", mode = "644" },
-    { source = "../LICENSE", dest = "/usr/share/licenses/mkv-anime-batch-slint/LICENSE", mode = "644" },
+    { source = "target/release/mkv-anime-batch", dest = "/usr/bin/mkv-anime-batch", mode = "755" },
+    { source = "packaging/mkv-anime-batch.desktop", dest = "/usr/share/applications/mkv-anime-batch.desktop", mode = "644" },
+    { source = "icons/32x32.png", dest = "/usr/share/icons/hicolor/32x32/apps/mkv-anime-batch.png", mode = "644" },
+    { source = "icons/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/mkv-anime-batch.png", mode = "644" },
+    { source = "icons/128x128@2x.png", dest = "/usr/share/icons/hicolor/256x256/apps/mkv-anime-batch.png", mode = "644" },
+    { source = "icons/icon.png", dest = "/usr/share/icons/hicolor/512x512/apps/mkv-anime-batch.png", mode = "644" },
+    { source = "icons/icon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/mkv-anime-batch.svg", mode = "644" },
+    { source = "ui/fonts/OFL-JetBrainsMono.txt", dest = "/usr/share/licenses/mkv-anime-batch/OFL-JetBrainsMono.txt", mode = "644" },
+    { source = "ui/fonts/OFL-Onest.txt", dest = "/usr/share/licenses/mkv-anime-batch/OFL-Onest.txt", mode = "644" },
+    { source = "ui/fonts/OFL-Unbounded.txt", dest = "/usr/share/licenses/mkv-anime-batch/OFL-Unbounded.txt", mode = "644" },
+    { source = "../LICENSE", dest = "/usr/share/licenses/mkv-anime-batch/LICENSE", mode = "644" },
 ]
+
+[package.metadata.generate-rpm.obsoletes]
+"mkv-anime-batch-slint" = "*"
 
 [package.metadata.generate-rpm.requires]
 "libEGL.so.1()(64bit)" = "*"
