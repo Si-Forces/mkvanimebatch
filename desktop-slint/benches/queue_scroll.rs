@@ -351,11 +351,14 @@ fn self_check() {
     assert_eq!(glass_verdict(true, true, true, true, true), "PASS");
     assert_eq!(glass_verdict(true, true, true, true, false), "FAIL");
     assert_eq!(glass_verdict(false, true, true, true, true), "FAKED");
-    for missing in 0..3 {
+    // A faked run is FAKED before it is judged at all, and a run short of its workload is
+    // INSUFFICIENT whether its figures pass or fail.
+    assert_eq!(glass_verdict(false, false, false, false, false), "FAKED");
+    for (missing, pass) in (0..3).flat_map(|missing| [(missing, true), (missing, false)]) {
         let mut has = [true; 3];
         has[missing] = false;
         assert_eq!(
-            glass_verdict(true, has[0], has[1], has[2], true),
+            glass_verdict(true, has[0], has[1], has[2], pass),
             "INSUFFICIENT"
         );
     }

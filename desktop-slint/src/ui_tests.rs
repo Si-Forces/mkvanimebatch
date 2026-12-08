@@ -2986,18 +2986,14 @@ fn theme_contrast_pairs(theme: &Theme<'_>) -> Vec<ContrastPair> {
     }
     // The sheet and a dialog sit under the modal dimmer, the dialog over the sheet under two;
     // the faked float and glass-float-dim (the panes' `dimmed`) are judged over those too.
-    let dimmed = |behind: &[(String, Color)], times: usize| {
-        let mut out = behind.to_vec();
-        for _ in 0..times {
-            for (name, color) in &mut out {
-                *name = format!("dim over {name}");
-                *color = over(theme.get_dim(), *color);
-            }
-        }
-        out
-    };
-    let sharp_all = [sharp.clone(), dimmed(&sharp, 1), dimmed(&sharp, 2)].concat();
-    let blurred_dim = [dimmed(&blurred, 1), dimmed(&blurred, 2)].concat();
+    let dim = theme.get_dim();
+    let sharp_all = [
+        sharp.clone(),
+        dimmed(dim, &sharp, 1),
+        dimmed(dim, &sharp, 2),
+    ]
+    .concat();
+    let blurred_dim = [dimmed(dim, &blurred, 1), dimmed(dim, &blurred, 2)].concat();
     // The top highlight and the tints drawn on a pane, with the sheet's lock note (warn at 14%,
     // settings.slint).
     let pane_tints: Vec<(&str, Color)> = [("glass-hi", theme.get_glass_hi())]
@@ -3031,6 +3027,18 @@ fn theme_contrast_pairs(theme: &Theme<'_>) -> Vec<ContrastPair> {
         pairs.push((text, fill.to_string(), color, background));
     }
     pairs
+}
+
+/// Each of `behind` under the modal dimmer `dim`, `times` over.
+fn dimmed(dim: Color, behind: &[(String, Color)], times: usize) -> Vec<(String, Color)> {
+    let mut out = behind.to_vec();
+    for _ in 0..times {
+        for (name, color) in &mut out {
+            *name = format!("dim over {name}");
+            *color = over(dim, *color);
+        }
+    }
+    out
 }
 
 /// A placeholder (hint) is drawn on the sheet's fields (field on float / glass-float /
@@ -4059,8 +4067,8 @@ fn the_appearance_menu_picks_system_light_or_dark_and_saves_it() {
 /// A checked, selected or expanded state, true or false, reaches a screen reader only from an
 /// element that declares it checkable, selectable or expandable (Slint's AccessKit adapter drops
 /// it otherwise, and Orca then reads every theme choice as not selected), and the episode list
-/// has a name. The sweep covers the window with rows and the Appearance menu open; the sheet and
-/// the Select popups stay closed.
+/// has a name, as do the subtitle ladder and an open Select's list. The sweep covers the window
+/// with rows, the Episode Inspector and the Appearance menu open; the sheet stays closed.
 #[test]
 fn checked_and_selected_states_reach_screen_readers() {
     use i_slint_backend_testing::{AccessibleRole, ElementQuery};
@@ -4071,6 +4079,7 @@ fn checked_and_selected_states_reach_screen_readers() {
     state.remux.rows = Arc::new(vec![row("Frieren - 01.mkv")]);
     state.remux.manifest_rev = 1;
     state.remux.empty = None;
+    state.remux.inspector = Some(sample_view());
     SlintPublisher::new(&app).show(&state);
     app.show().unwrap();
     appearance_button(&app).invoke_accessible_default_action();
@@ -4112,9 +4121,28 @@ fn checked_and_selected_states_reach_screen_readers() {
         "the sweep reached the selected mode tab"
     );
     assert!(
-        ElementHandle::find_by_accessible_label(&app, "Episodes")
-            .any(|element| element.accessible_role() == Some(AccessibleRole::List)),
-        "the episode list is named"
+        all.iter().any(
+            |element| element.accessible_role() == Some(AccessibleRole::Combobox)
+                && element.accessible_expanded() == Some(false)
+        ),
+        "the sweep reached a closed Select"
+    );
+    let named_list = |label: &str| {
+        ElementHandle::find_by_accessible_label(&app, label)
+            .any(|element| element.accessible_role() == Some(AccessibleRole::List))
+    };
+    assert!(named_list("Episodes"), "the episode list is named");
+    assert!(
+        named_list("Why this subtitle"),
+        "the subtitle ladder is named"
+    );
+    ElementHandle::find_by_accessible_label(&app, "Assign subtitle")
+        .find(|element| element.accessible_role() == Some(AccessibleRole::Combobox))
+        .expect("the Inspector's subtitle Select")
+        .invoke_accessible_expand_action();
+    assert!(
+        named_list("Assign subtitle"),
+        "an open Select's list is named after it"
     );
     app.hide().unwrap();
 }
