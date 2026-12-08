@@ -209,11 +209,11 @@ export component GlassPaneShadows inherits Rectangle {
     }
 }
 
-// A floating pane (.glass): the log drawer, the settings sheet and the dialog card. While
-// `Theme.glass` holds, the real backdrop blur under the thinner glass-float; otherwise faked, as
-// style.css fakes it, with the near opaque float. Either way the edge, a top highlight
-// (.glass::before and the inset 1px line) and the shadow. Under Reduce transparency the float is
-// solid and the edge, highlight and inset line stay, as style.css keeps `.glass` there.
+// A floating pane (.glass): the log drawer, the settings sheet, the Appearance menu and the
+// dialog card. While `Theme.glass` holds, the real backdrop blur under the thinner glass-float;
+// otherwise faked, as style.css fakes it, with the near opaque float. Either way the edge, a top
+// highlight (.glass::before and the inset 1px line) and the shadow. Under Reduce transparency the
+// float is solid and the edge, highlight and inset line stay, as style.css keeps `.glass` there.
 export component GlassPane inherits Rectangle {
     // The blur drawn; out for the host's test that the panes follow `Theme.glass`.
     out property <length> blur: Theme.glass ? Theme.glass-blur : 0px;

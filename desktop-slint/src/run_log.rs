@@ -1,7 +1,7 @@
 //! The Run Log drawer (P5): each mode's console, kept off the UI thread from the core's
-//! `LogBatch`es and the `get_log` read at boot, the Log toggle's error badge, Copy, and the drawer
-//! opening and closing (matching the retired Tauri app (v1.1.0)); the core decides what a
-//! console keeps, its display text and its error count.
+//! `LogBatch`es and the `CoreHandle::log` read at boot, the Log toggle's error badge, Copy, and
+//! the drawer opening and closing (matching the retired Tauri app (v1.1.0)); the core decides
+//! what a console keeps, its display text and its error count.
 
 use crate::publisher::SlintPublisher;
 use mkv_anime_batch_ui::{App, LogBadge, LogRow, LogTone, Mode};
@@ -74,7 +74,7 @@ pub(crate) struct Console {
     first: u64,
     /// Each line's raw text, for Copy.
     texts: VecDeque<String>,
-    /// The batches published before `get_log` answered, or `None` once it did.
+    /// The batches published before `CoreHandle::log` answered, or `None` once it did.
     waiting: Option<Vec<LogBatch>>,
     patch: LogPatch,
 }
@@ -92,7 +92,7 @@ impl Default for Console {
 }
 
 impl Console {
-    /// Draws `batch`, or keeps it until `get_log` answered.
+    /// Draws `batch`, or keeps it until `CoreHandle::log` answered.
     pub(crate) fn apply(&mut self, batch: &LogBatch) {
         match &mut self.waiting {
             Some(waiting) => waiting.push(batch.clone()),
@@ -100,9 +100,9 @@ impl Console {
         }
     }
 
-    /// Draws `view` (`get_log`'s answer, `None` when it failed), then the batches that waited for
-    /// it: a line the answer already holds is not drawn twice. Only the first load counts:
-    /// returns whether this one did.
+    /// Draws `view` (`CoreHandle::log`'s answer, `None` when it failed), then the batches that
+    /// waited for it: a line the answer already holds is not drawn twice. Only the first load
+    /// counts: returns whether this one did.
     pub(crate) fn load(&mut self, view: Option<LogView>) -> bool {
         let Some(waiting) = self.waiting.take() else {
             return false;
@@ -243,7 +243,9 @@ pub(crate) fn load(
         for (mode, ask) in asks {
             let view = ask
                 .await
-                .inspect_err(|error| tracing::error!("[get_log] failed: {error}"))
+                .inspect_err(|error| {
+                    tracing::error!("[Run Log] reading it at boot failed: {error}")
+                })
                 .ok();
             publisher.load_log(mode, view);
         }

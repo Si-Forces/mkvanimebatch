@@ -15,14 +15,14 @@ A native Slint desktop app replaces the Tauri / WebKitGTK host ([ADR-0017](https
 
 Each CLI archive has a `.sha256` file. There is no macOS build.
 
-You also need `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.download/)) and `ffmpeg` with `libopus` on your `PATH`. Windows no longer needs the Microsoft Edge WebView2 Runtime. On Linux, the `.deb` and `.rpm` declare their required system libraries; the AppImage bundles no shared libraries and requires `glibc` and `libstdc++` at least as new as Ubuntu 24.04's (`glibc` 2.39+), with OpenGL/EGL, Wayland or X11, `xkbcommon`, `fontconfig`, `freetype`, and `harfbuzz` installed.
+You also need `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.download/)) and `ffmpeg` with `libopus` on your `PATH`. On Windows, the desktop app and `mkv-cli` need the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (x64), which many PCs already have; the desktop app no longer needs the Microsoft Edge WebView2 Runtime. On Linux, the `.deb` and `.rpm` declare their required system libraries; the AppImage bundles no shared libraries and requires `glibc` and `libstdc++` at least as new as Ubuntu 24.04's (`glibc` 2.39+), with OpenGL/EGL, Wayland or X11, `xkbcommon`, `fontconfig`, `freetype`, and `harfbuzz` installed.
 
 ### Native desktop app
 
 - **Slint replaces Tauri and WebKitGTK** ([ADR-0017](https://github.com/Si-Forces/mkvanimebatch/blob/main/docs/adr/0017-slint-native-desktop-host-and-packaging.md)): the window now draws directly with Skia OpenGL (offering to restart in software mode if OpenGL fails to start; on Linux the offer needs `zenity` or `kdialog`), with no embedded browser engine.
 - **Real backdrop blur glass and Appearance menu**: floating panes (the Log drawer, Settings sheet, Appearance menu, and dialogs) render with real backdrop blur on Skia OpenGL. A new **Appearance** menu in the title bar lets you choose **System**, **Light**, or **Dark** theme and toggle **Reduce transparency** (solid panes) and **Reduce motion**.
 - **Linux AppImage on host libraries**: the AppImage no longer bundles GTK or WebKitGTK libraries (and no longer ships `APPIMAGE-RUNTIME.txt`). It runs against the host's libraries and requires `glibc` and `libstdc++` at least as new as Ubuntu 24.04's (`glibc` 2.39+), with OpenGL/EGL, Wayland or X11, `xkbcommon`, `fontconfig`, `freetype`, and `harfbuzz` installed.
-- **Windows standalone binary**: the Windows desktop app no longer needs the Microsoft Edge WebView2 Runtime.
+- **No WebView2 on Windows**: the Windows desktop app no longer needs the Microsoft Edge WebView2 Runtime.
 - **Failed scans in the Run Log**: when a folder scan fails or is cancelled, the reason is written to that mode's Run Log.
 - **Stop stops only its own batch**: stopping a batch no longer cancels the other mode's folder scan, and a batch stopped before it started no longer leaves its mode stuck on Scanning.
 
