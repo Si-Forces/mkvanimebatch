@@ -351,7 +351,8 @@ jobs:
             grep -Fxq "$pkg" <<< "$dep_names" || { echo "::error::deb Depends missing $pkg"; exit 1; }
           done
 
-          sudo apt-get update -y
+          # install-linux-deps refreshed the indexes earlier in this job; a second update is one more
+          # mirror fetch that could stall.
           sudo apt-get install -y --no-install-recommends "$deb"
 
           ldd_out="$(ldd /usr/bin/mkv-anime-batch)"
