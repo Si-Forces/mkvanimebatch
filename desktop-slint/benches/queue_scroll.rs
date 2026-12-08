@@ -49,9 +49,10 @@
 //! under synthetic churn and telemetry) decision 8's, in place of the drawer open for the whole
 //! 30 s with the real core publishing. Decision 8 defines its numbers on the shipped real σ10 blur
 //! (`glass_frame=blur:1` in the line); `MKV_BENCH_BLUR=0` reads the faked glass by the same
-//! numbers. The line ends with PASS or FAIL for each, or INSUFFICIENT when the run has too few samples to judge it (under two
-//! publications, no frame, no glass frame). The floor only catches an empty or one-hop run: a
-//! handful of samples still reads PASS or FAIL, so read the counts beside a verdict.
+//! numbers. The line ends with PASS or FAIL for each, or INSUFFICIENT when the run has too few
+//! samples to judge it (under two publications, no frame, no glass frame). The floor only catches
+//! an empty or one-hop run: a handful of samples still reads PASS or FAIL, so read the counts
+//! beside a verdict.
 
 // Only the hop's path is driven here; the rest of these host modules is unused. `clippy
 // --all-targets` checks a bench with cfg(test) but without its #[test] items, which leaves their

@@ -24,6 +24,7 @@ You also need `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.downl
 - **Linux AppImage on host libraries**: the AppImage no longer bundles GTK or WebKitGTK libraries (and no longer ships `APPIMAGE-RUNTIME.txt`). It runs against the host's libraries and requires `glibc` and `libstdc++` at least as new as Ubuntu 24.04's (`glibc` 2.39+), with OpenGL/EGL, Wayland or X11, `xkbcommon`, `fontconfig`, `freetype`, and `harfbuzz` installed.
 - **Windows standalone binary**: the Windows desktop app no longer needs the Microsoft Edge WebView2 Runtime.
 - **Failed scans in the Run Log**: when a folder scan fails or is cancelled, the reason is written to that mode's Run Log.
+- **Stop stops only its own batch**: stopping a batch no longer cancels the other mode's folder scan, and a batch stopped before it started no longer leaves its mode stuck on Scanning.
 
 ### Batch and CLI changes
 
