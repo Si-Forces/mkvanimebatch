@@ -2744,7 +2744,7 @@ dependencies = [
 
 [[package]]
 name = "mkv-anime-batch"
-version = "1.1.0"
+version = "2.0.0"
 dependencies = [
  "arboard",
  "dirs",
@@ -2766,7 +2766,7 @@ dependencies = [
 
 [[package]]
 name = "mkv-anime-batch-ui"
-version = "1.1.0"
+version = "2.0.0"
 dependencies = [
  "skia-bindings",
  "slint",
@@ -2775,7 +2775,7 @@ dependencies = [
 
 [[package]]
 name = "mkv-cli"
-version = "1.1.0"
+version = "2.0.0"
 dependencies = [
  "mkv-core",
  "serde_json",
@@ -2786,7 +2786,7 @@ dependencies = [
 
 [[package]]
 name = "mkv-core"
-version = "1.1.0"
+version = "2.0.0"
 dependencies = [
  "blake2",
  "fancy-regex",
@@ -2804,7 +2804,7 @@ dependencies = [
 
 [[package]]
 name = "mkv-desktop-core"
-version = "1.1.0"
+version = "2.0.0"
 dependencies = [
  "mkv-core",
  "serde",

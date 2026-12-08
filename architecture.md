@@ -1,6 +1,6 @@
 # System Architecture Specification (`mkvanimebatch`)
 
-> **Version**: 1.1.0  
+> **Version**: 2.0.0  
 > **Topology**: Rust workspace (engine library + Desktop Core + Slint desktop app + CLI)  
 > **Reference Contexts**: [Context Map](./CONTEXT-MAP.md) · [Media Engine](./crates/mkv-core/CONTEXT.md) · [Desktop Application](./desktop-slint/CONTEXT.md)
 
