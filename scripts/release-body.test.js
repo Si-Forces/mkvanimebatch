@@ -282,13 +282,26 @@ test("check passes an rc tag and its release tag on one commit at the release ve
   assert.match(other.stderr, /::error::tag v2\.0\.1-rc\.1 does not match the workspace version 2\.0\.0/);
 });
 
-test("check accepts pre-release identifiers SemVer allows on the release version", () => {
+test("check accepts an rc.N tag on the release version", () => {
   const { dir, head } = repo("2.0.0");
-  for (const tag of ["v2.0.0-rc.0", "v2.0.0-01a", "v2.0.0-rc.1.alpha-2"]) {
+  for (const tag of ["v2.0.0-rc.0", "v2.0.0-rc.12"]) {
     const r = check(dir, tag, head);
     assert.equal(r.status, 0, `${tag}: ${r.stderr}`);
     assert.equal(r.stdout, "prerelease=true\n", tag);
   }
+});
+
+test("check refuses a workspace pre-release version with a '-' inside its pre-release", () => {
+  const exact = repo("2.1.0-beta-1");
+  const r = check(exact.dir, "v2.1.0-beta-1", exact.head);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /::error::tag v2\.1\.0-beta-1 has a '-' inside its pre-release/);
+  // A dotted one passes on its own version.
+  const dotted = repo("2.1.0-beta.1");
+  assert.equal(check(dotted.dir, "v2.1.0-beta.1", dotted.head).stdout, "prerelease=true\n");
+  // Build metadata is not part of the pre-release.
+  const build = repo("2.0.0-rc.1+build-7");
+  assert.equal(check(build.dir, "v2.0.0-rc.1+build-7", build.head).stdout, "prerelease=true\n");
 });
 
 test("check reads the workspace version's dots literally", () => {
@@ -316,9 +329,10 @@ test("check fails closed when Cargo.toml has no workspace version", () => {
   assert.match(r.stderr, /::error::could not read the workspace version from Cargo\.toml/);
 });
 
-test("check refuses a malformed pre-release or build-metadata tag on the release version", () => {
+test("check refuses any tag on the release version but rc.N, as rpm would confuse other spellings", () => {
   const { dir, head } = repo("2.0.0", "## 2.0.0\n\n### Fixes\n\n- x\n\n## 2.0.0+build.7\n\n### Fixes\n\n- y\n");
-  for (const tag of ["v2.0.0-", "v2.0.0-rc.01", "v2.0.0-rc..1", "v2.0.0+build.7", "v2.0.0-rc.1+build.7"]) {
+  for (const tag of ["v2.0.0-", "v2.0.0-rc.01", "v2.0.0-rc..1", "v2.0.0+build.7", "v2.0.0-rc.1+build.7",
+    "v2.0.0-rc1", "v2.0.0-rc-1", "v2.0.0-rc.1.alpha2", "v2.0.0-01a", "v2.0.0-beta.1"]) {
     const r = check(dir, tag, head);
     assert.notEqual(r.status, 0, tag);
     assert.match(r.stderr, /does not match the workspace version 2\.0\.0/, tag);

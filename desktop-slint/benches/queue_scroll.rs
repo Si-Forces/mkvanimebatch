@@ -48,11 +48,13 @@
 //! the ADR's 2026-12-07 amendment made this bench's workload (the drawer open for the middle third,
 //! under synthetic churn and telemetry) decision 8's, in place of the drawer open for the whole
 //! 30 s with the real core publishing. Decision 8 defines its numbers on the shipped real σ10 blur
-//! (`glass_frame=blur:1` in the line); `MKV_BENCH_BLUR=0` reads the faked glass by the same
-//! numbers. The line ends with PASS or FAIL for each, or INSUFFICIENT when the run has too few
-//! samples to judge it (under two publications, no frame, no glass frame). The floor only catches
-//! an empty or one-hop run: a handful of samples still reads PASS or FAIL, so read the counts
-//! beside a verdict.
+//! (`glass_frame=blur:1` in the line); a `MKV_BENCH_BLUR=0` run prints the faked glass's numbers
+//! for comparison, and its glass verdict reads FAKED. The line ends with PASS or FAIL for each, or
+//! INSUFFICIENT when the run cannot judge it: under two publications or no frame, and for the
+//! glass, under two publications, no glass frame, or a Run rescan that landed in no glass frame
+//! (however many samples the run has). The floor only catches an empty or one-hop run or a
+//! misplaced rescan: a handful of samples still reads PASS or FAIL, so read the counts beside a
+//! verdict.
 
 // Only the hop's path is driven here; the rest of these host modules is unused. `clippy
 // --all-targets` checks a bench with cfg(test) but without its #[test] items, which leaves their
@@ -329,6 +331,36 @@ fn verdict(enough: bool, pass: bool) -> &'static str {
     }
 }
 
+/// Decision 8's glass verdict: FAKED on a faked-glass run, which it does not judge; else judged
+/// only on its whole workload, two publications, a glass frame and the Run rescan landing in one.
+fn glass_verdict(
+    blur: bool,
+    published: bool,
+    glass_frames: bool,
+    rescan_in_glass: bool,
+    pass: bool,
+) -> &'static str {
+    if !blur {
+        return "FAKED";
+    }
+    verdict(published && glass_frames && rescan_in_glass, pass)
+}
+
+/// The verdicts above, checked on every run: a `harness = false` bench has no test runner.
+fn self_check() {
+    assert_eq!(glass_verdict(true, true, true, true, true), "PASS");
+    assert_eq!(glass_verdict(true, true, true, true, false), "FAIL");
+    assert_eq!(glass_verdict(false, true, true, true, true), "FAKED");
+    for missing in 0..3 {
+        let mut has = [true; 3];
+        has[missing] = false;
+        assert_eq!(
+            glass_verdict(true, has[0], has[1], has[2], true),
+            "INSUFFICIENT"
+        );
+    }
+}
+
 /// `put_ms` (R3F-155-08): `ModeList::put` of `view` into a list showing every row, `PUT_RUNS`
 /// times with its rows mapped for every row and as many with them mapped for Failed, which `put`
 /// maps again under the lock. Both stage a diff against the same empty model.
@@ -363,6 +395,7 @@ fn fps(intervals: &[f64]) -> (f64, f64) {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    self_check();
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("skia-opengl".into())
@@ -470,8 +503,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (mut reported, mut reset) = (false, f64::NAN);
     // The Run rescan is asked for once: a frame between the bump and its hop must not ask again.
     let mut rescan_asked = false;
-    // The render and interval of the frame the Run rescan lands in.
-    let mut rescan_frame: Option<(f64, f64)> = None;
+    // The render and interval of the frame the Run rescan lands in, and whether it drew the glass.
+    let mut rescan_frame: Option<(f64, f64, bool)> = None;
     // At the window's end: its publications' hops and pushes, and the filter change's hop, kept
     // for the report the next frame (the filter's) prints.
     let mut ended: Option<(Vec<f64>, Vec<f64>, f64)> = None;
@@ -500,7 +533,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 // ADR-0017 decision 8's glass numbers (see the header).
                 let glass_gate = glass_avg >= 50.0 && glass_low >= 45.0;
                 let rescan_ms = run_rescan.lock().unwrap().map_or(f64::NAN, |(took, _)| took);
-                let (rescan_render, rescan_interval) = rescan_frame.unwrap_or((f64::NAN, f64::NAN));
+                let (rescan_render, rescan_interval, rescan_in_glass) =
+                    rescan_frame.unwrap_or((f64::NAN, f64::NAN, false));
+                let published = hops.len() > 1;
                 let (map, publ) = (summary("map", &mut maps), summary("pub", &mut hops));
                 let frames = intervals.len();
                 let (interval, render) = (
@@ -514,9 +549,15 @@ fn main() -> Result<(), Box<dyn Error>> {
                     u8::from(blur),
                     glass_renders.len(),
                     // `hops` is sorted by its summary.
-                    verdict(hops.len() > 1, pct(&hops, 0.99) < 4.0),
+                    verdict(published, pct(&hops, 0.99) < 4.0),
                     verdict(frames > 0, render_max <= 16.7 && over_vsync == 0),
-                    verdict(!glass_intervals.is_empty(), glass_gate),
+                    glass_verdict(
+                        blur,
+                        published,
+                        !glass_intervals.is_empty(),
+                        rescan_in_glass,
+                        glass_gate,
+                    ),
                 );
                 let _ = slint::quit_event_loop();
                 return;
@@ -538,7 +579,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 renders.push(ms(now.duration_since(before)));
-                if app.get_log_open() {
+                // This frame drew the glass drawer: its render and interval are the glass third's.
+                let glass = app.get_log_open();
+                if glass {
                     glass_renders.push(ms(now.duration_since(before)));
                     if let Some(&interval) = intervals.last() {
                         glass_intervals.push(interval);
@@ -556,7 +599,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 if let (None, Some((_, at))) = (rescan_frame, *run_rescan.lock().unwrap()) {
                     if now > at {
                         let interval = intervals.last().copied().unwrap_or(f64::NAN);
-                        rescan_frame = Some((ms(now.duration_since(redraw.get())), interval));
+                        rescan_frame = Some((ms(now.duration_since(redraw.get())), interval, glass));
                     }
                 }
                 // Bounce between the ends; the bottom is approximate (the list is shorter than the

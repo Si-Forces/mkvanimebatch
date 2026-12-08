@@ -48,6 +48,8 @@ Get the files from [GitHub Releases](https://github.com/Si-Forces/mkvanimebatch/
 
 Each CLI archive has a `.sha256` checksum file next to it. Extract `mkv-cli` somewhere on your `PATH`, or run it by its full path. There is no macOS build.
 
+On Windows, the desktop app and `mkv-cli` need the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (x64), which many PCs already have. Install it if Windows reports that `VCRUNTIME140.dll` was not found.
+
 On Linux, the `.deb` and `.rpm` declare their required system libraries. The AppImage bundles no shared libraries: make it executable first (`chmod +x mkv-anime-batch-*-x86_64.AppImage`), and it requires `glibc` and `libstdc++` at least as new as Ubuntu 24.04's (`glibc` 2.39+), with OpenGL/EGL, Wayland or X11, `xkbcommon`, `fontconfig`, `freetype`, and `harfbuzz` installed.
 
 ### 2. Install the media tools

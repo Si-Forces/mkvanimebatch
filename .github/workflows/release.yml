@@ -39,7 +39,8 @@ jobs:
   # ────────────────────────────────────────────────────────────────────────────
   # Fail before any build if the release page could not be generated: publish
   # needs a "## <version>" section in docs/release-notes.md (a pre-release tag falls back
-  # to its base section), and the tag must be the workspace version or a pre-release of it.
+  # to its base section), and the tag must be the workspace version or, on a plain
+  # MAJOR.MINOR.PATCH one, its release candidate rc.N (v2.0.0-rc.1 on 2.0.0).
   #
   # A tag that already exists on origin must peel to the commit this run builds, so a
   # dispatch from main cannot overwrite a published release with unreleased code. To
@@ -136,7 +137,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
           New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
-          # Copy single self-contained standalone executable
+          # Copy the standalone executable (it needs the VC++ runtime, as v1.1.0's did)
           Copy-Item $ReleaseExe "$OutDir\mkv-anime-batch.exe" -Force
 
           # Stage executable and license/OFL font texts into the portable zip
@@ -288,10 +289,10 @@ jobs:
           base="${version%%+*}"
           # Pre-release tags (e.g. 2.0.0-rc.1) use `~` inside deb/rpm metadata so apt and dnf
           # sort them below 2.0.0 (and RPM forbids '-' in Version), while keeping GitHub-safe '-'
-          # in the uploaded asset filenames (GitHub renames '~' on upload).
+          # in the uploaded asset filenames (GitHub renames '~' on upload). `release-body.sh check`
+          # refuses a pre-release with a '-' of its own, so the '~' replaces the only one.
           if [[ "$base" == *-* ]]; then
             pkg_version="${base%%-*}~${base#*-}"
-            pkg_version="${pkg_version//-/.}"
           else
             pkg_version="$base"
           fi

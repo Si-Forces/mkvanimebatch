@@ -5,10 +5,12 @@
 # Usage:
 #   scripts/release-body.sh check <tag> <commit>
 #       Refuse to release <tag> from <commit> unless the tag is v<version> with
-#       notes for <version>, <version> is the workspace version (a pre-release's
-#       base also passes: v2.0.0-rc.1 on 2.0.0), and the tag, if
-#       origin already has it, peels to <commit>. Print "prerelease=true" when the
-#       version has a "-" before any "+" build metadata, else "prerelease=false".
+#       notes for <version>, <version> is the workspace version (or, on a plain
+#       MAJOR.MINOR.PATCH workspace version, its release candidate rc.N:
+#       v2.0.0-rc.1 on 2.0.0) with no "-" inside its pre-release, and the tag,
+#       if origin already has it, peels to <commit>.
+#       Print "prerelease=true" when the version has a "-" before any "+" build
+#       metadata, else "prerelease=false".
 #   scripts/release-body.sh notes <version> [notes-file]
 #       Print the notes of the "## <version>" section: the intro and the
 #       "### Downloads" subsection are dropped, other "###" headings become "##".
@@ -116,6 +118,7 @@ Each CLI archive has a `.sha256` file. There is no macOS build.
 
 - `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.download/)), and `ffmpeg` with `libopus` ([FFmpeg](https://ffmpeg.org/)), all on your `PATH`.
 - The Windows MKVToolNix installer does not add itself to `PATH`. Add `C:\Program Files\MKVToolNix` yourself.
+- On Windows, the desktop app and `mkv-cli` need the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (x64). Install it if Windows reports that `VCRUNTIME140.dll` was not found.
 - On Linux, the `.deb` and `.rpm` declare their required system libraries. The AppImage bundles no shared libraries: run `chmod +x` on it first, and it requires `glibc` and `libstdc++` at least as new as Ubuntu 24.04's (`glibc` 2.39+), with OpenGL/EGL, Wayland or X11, `xkbcommon`, `fontconfig`, `freetype`, and `harfbuzz` installed.
 
 ## Quick start (CLI)
@@ -162,16 +165,20 @@ check() {
     echo "::error::could not read the workspace version from Cargo.toml" >&2
     return 1
   fi
-  # A pre-release tag also passes on its release's version (v2.0.0-rc.1 on 2.0.0), so the
+  # A release candidate tag also passes on its release's version (v2.0.0-rc.1 on 2.0.0), so the
   # release can be tagged on the commit its last rc passed on (ADR-0017). Only a plain
-  # MAJOR.MINOR.PATCH workspace version has such tags, and their suffix must be a SemVer
-  # pre-release: dot-separated identifiers, numeric ones without a leading zero, and no build
-  # metadata.
-  local id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
-  local rc_re="^${cargo_version//./\\.}-${id}(\\.${id})*\$"
+  # MAJOR.MINOR.PATCH workspace version has such tags, spelt rc.N (N without a leading zero, no
+  # build metadata) and no other way: they package as 2.0.0~rc.N, and rpm reads rc1 as rc.1.
+  local rc_re="^${cargo_version//./\\.}-rc\\.(0|[1-9][0-9]*)\$"
   if [ "$version" != "$cargo_version" ] &&
     ! { [[ "$cargo_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$version" =~ $rc_re ]]; }; then
     echo "::error::tag $tag does not match the workspace version $cargo_version" >&2
+    return 1
+  fi
+  # deb and rpm versions write a pre-release's first '-' as '~' (release.yml), and an RPM version
+  # holds no other '-', so a workspace pre-release version with one (2.1.0-beta-1) cannot package.
+  if [[ "${version%%+*}" == *-*-* ]]; then
+    echo "::error::tag $tag has a '-' inside its pre-release, which an RPM version cannot hold; use dots (v2.0.0-rc.1)" >&2
     return 1
   fi
 
