@@ -1,282 +1,121 @@
-// Redesign C's light and dark tokens (ported from the retired Tauri app (v1.1.0)).
-// The host's contrast test reads them back through this global: keep every text and surface token
-// here, not inline in a component. Departures from the original tokens are marked "AA:" (WCAG AA contrast).
+// Light and dark color tokens plus shared ClickArea and GlassPane primitives.
 import { Palette as StylePalette } from "std-widgets.slint";
 
 export global Theme {
-    // Follows the system's colour scheme until `set-dark` pins one: the host calls it at boot for a
-    // saved choice, before the first frame, and on the toggle (Ctrl+T), so the two never fight.
-    // `follow-system` (the Appearance menu's System, and the boot without a saved choice) sets the
-    // palette's scheme to `unknown`, Slint's "the system's, live": the scheme then reads `unknown`,
-    // so the dark the palette draws is read from its background (fluent's #1c1c1c in dark).
-    out property <bool> dark: StylePalette.color-scheme == ColorScheme.unknown
-        ? StylePalette.background == #1c1c1c
-        : StylePalette.color-scheme == ColorScheme.dark;
-    // The theme follows the system's (the Appearance menu's System).
-    out property <bool> follows-system: StylePalette.color-scheme == ColorScheme.unknown;
+    in-out property <bool> has-override: false;
+    in-out property <bool> override-dark: false;
+    out property <bool> dark: root.has-override ? root.override-dark : StylePalette.color-scheme == ColorScheme.dark;
+    in-out property <bool> glass: true;
 
     public function set-dark(dark: bool) {
+        self.has-override = true;
+        self.override-dark = dark;
         StylePalette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
     }
-    public function follow-system() {
-        StylePalette.color-scheme = ColorScheme.unknown;
-    }
 
-    // The theme toggle or Ctrl+T: the host flips the theme and saves the choice.
     callback toggle();
-    // The Appearance menu's theme: `unknown` for System, else the scheme picked; the host applies
-    // and saves it.
-    callback pick(scheme: ColorScheme);
-
-    // The in-app reduced effects (Q105), for style.css's prefers-reduced-transparency and
-    // prefers-reduced-motion: solid panes, no glass; no spinning, no swell. The host loads and saves them;
-    // `effects-changed` says the Appearance menu's checkboxes changed one.
-    in-out property <bool> reduce-transparency;
-    in-out property <bool> reduce-motion;
-    callback effects-changed();
-
-    // Whether the floating panes (GlassPane) draw the real backdrop blur: on for Skia OpenGL
-    // unless Reduce transparency is on, and off on the software renderer (which cannot blur).
-    // Without it they draw the faked .glass (solid under Reduce transparency).
-    in-out property <bool> glass: false;
-    // The blur's strength: Skia's sigma is this length in physical pixels, so 10px is σ10 at
-    // scale 1 (ADR-0017, 2026-12-07 amendment).
-    out property <length> glass-blur: 10px;
-
-    // Line heights (style.css's line-height), as Text's line-height-factor: a factor of the font's
-    // natural line height, (ascent - descent + line gap) / em: Onest 1.275, Unbounded 1.240,
-    // JetBrains Mono 1.320, from their OS/2 typo metrics, which each font's USE_TYPO_METRICS flag
-    // has Slint (skrifa) read (hhea has the same values). So each is the CSS line-height over that
-    // natural one (tested against the font files, `ui_tests`). A Text's height rounds up to a whole
-    // pixel, so a line can come out up to 1px taller than the webview's.
-    // body { line-height: 1.45 }, in Onest:
-    out property <float> lh-body: 1.45 / 1.275;
-    // .nav-text's 1.2 (the mode tabs' and preset rows' name and subtitle):
-    out property <float> lh-nav: 1.2 / 1.275;
-    // .brand-name's 1.15:
-    out property <float> lh-brand: 1.15 / 1.275;
-    // .crumbs's 1.5:
-    out property <float> lh-crumbs: 1.5 / 1.275;
-    // .insp-num's 1, in Unbounded:
-    out property <float> lh-num: 1 / 1.240;
-    // .log-body's 1.6, in JetBrains Mono:
-    out property <float> lh-log: 1.6 / 1.320;
-    // body's 1.45 in JetBrains Mono (the Inspector error):
-    out property <float> lh-body-mono: 1.45 / 1.320;
 
     out property <length> window-radius: 14px;
     out property <length> pane-radius: 22px;
-    // style.css `button:disabled, input:disabled, select:disabled { opacity: .75 }`.
     out property <float> disabled-opacity: 0.75;
-    // GlassPane's shadow blur and offset (style.css --shadow); app.slint draws pre-warms at both blurs.
-    out property <length> pane-shadow-blur: dark ? 40px : 32px;
-    out property <length> pane-shadow-y: dark ? 14px : 12px;
-    out property <length> pane-shadow-near-blur: 3px;
 
-    // The wallpaper (--wall): three radial gradients over a base.
+    // Wallpaper gradients.
     out property <color> wall-a: dark ? #1c3d57 : #bfe3ff;
     out property <color> wall-b: dark ? #3d1f57 : #f3cfff;
     out property <color> wall-c: dark ? #113d34 : #cff7e8;
     out property <color> wall-base: dark ? #0b0e13 : #e8edf4;
 
-    // Surfaces, translucent over the wallpaper.
+    // Surfaces.
     out property <color> bg: dark ? #13171b : #f0f3f5;
-    // Solid under Reduce transparency, as style.css's prefers-reduced-transparency block.
-    out property <color> side: reduce-transparency ? (dark ? #1a1f26 : #e9eef2) : (dark ? #22283275 : #ffffff6b);
-    out property <color> panel: reduce-transparency ? (dark ? #1d232a : #f6f8fa) : (dark ? #22283285 : #ffffff85);
-    out property <color> content: reduce-transparency ? (dark ? #151a1f : #ffffff) : (dark ? #12161c94 : #ffffffa3);
-    out property <color> head: reduce-transparency ? (dark ? #151a1f : #ffffff) : (dark ? #161b22f0 : #f8fafcf0);
-    out property <color> float: reduce-transparency ? (dark ? #1a1f27 : #ffffff) : (dark ? #1a1f27f2 : #fafbfdf2);
-    // A select's open list (Select): opaque, as a native select's popup is, so the field under it
-    // never shows through.
-    out property <color> menu: dark ? #1a1f27 : #fafbfd;
-    // The float while the real blur draws under it, thin so the blur shows (78% light, 65% dark):
-    // the log drawer's and Appearance menu's. AA: Slint 1.19 paints both `GlassPaneShadows` drop
-    // shadows behind translucent fills, which darkens the light pane; 78% (`0xc7`) is the thinnest
-    // light fill that keeps every text token >= 4.5:1 under those shadows over what the σ10 blur
-    // leaves behind (the wallpaper, the panes and their tints) with the pane's tints on top; dark
-    // stays >= 4.8:1 down to 65% (`0xa6`, unshadowed top edge is the harder case there). That test
-    // assumes the σ10 blur averages the rows' text and small shapes away; a 20% residual model
-    // would need 85% light / 75% dark (worst 4.27:1 light, 4.09:1 dark here), and the maintainer
-    // kept 78% / 65% by eye (2026-12-07) against an 85% / 75% build.
-    out property <color> glass-float: dark ? #1a1f27a6 : #fafbfdc7;
-    // The same under the modal dimmer (the sheet, and a dialog over it, with two dimmers behind):
-    // the dimmer darkens what the blur hands the light pane, so 90% light (`0xe6`) keeps >= 4.5:1
-    // even with both drop shadows behind it.
-    out property <color> glass-float-dim: dark ? #1a1f27a6 : #fafbfde6;
-    // The modal backdrop behind the sheet and a dialog (.overlay::backdrop's dim).
+    out property <color> side: dark ? #22283275 : #ffffff6b;
+    out property <color> panel: dark ? #22283285 : #ffffff85;
+    out property <color> content: dark ? #12161c94 : #ffffffa3;
+    out property <color> head: dark ? #161b22f0 : #f8fafcf0;
+    out property <color> float: dark ? #1a1f27f2 : #fafbfdf2;
+    out property <color> float-glass: dark ? #1a1f27b8 : #fafbfdb8;
     out property <color> dim: #080c1252;
     out property <color> field: dark ? #ffffff12 : #ffffff99;
     out property <color> sel: dark ? #ffffff1a : #6e7a9129;
     out property <color> edge: dark ? #ffffff21 : #ffffffb3;
-    out property <color> hi: dark ? #ffffff29 : #ffffffe6;
-    // .glass::before's top highlight, fading out at 38% of the pane. AA: dark at 10% where
-    // style.css has 22%, which leaves mute at 4.2:1 on the dark float under it.
-    out property <color> glass-hi: dark ? #ffffff1a : #ffffff38;
-    // --shadow's two layers: the far soft shadow and the near 1px/3px shadow.
     out property <color> shadow: dark ? #00000080 : #1e2a4024;
-    out property <color> shadow-near: dark ? #0000004d : #1e2a4014;
-    // .cap's drop shadow (0 2px 8px rgba(0,0,0,.14)) and top highlight (inset 0 1px 0 rgba(255,255,255,.4)).
     out property <color> cap-shadow: #00000024;
-    out property <color> cap-hi: #ffffff66;
 
-    // Text and lines.
+    // Text and borders.
     out property <color> fg: dark ? #e8edf2 : #121820;
     out property <color> mute: dark ? #b0bbc5 : #3f4a56;
     out property <color> path: dark ? #c3cdd6 : #2f3b47;
-    // A field's placeholder (the browser's default ::placeholder grey): dimmer than mute, so it
-    // never reads as a typed value.
-    // AA: dark #a5afb9 (was #939da7) so it holds on the Inspector's fields too, over the panel.
-    out property <color> hint: dark ? #a5afb9 : #5c6670;
     out property <color> sep: dark ? #ffffff33 : #14203033;
     out property <color> line: dark ? #ffffff17 : #1420301a;
     out property <color> hover: dark ? #ffffff0f : #6e7a911a;
-    out property <color> scroll: dark ? #ffffff33 : #14203038;
-    out property <color> scroll-hover: dark ? #ffffff61 : #14203066;
 
-    // Accents and tones. AA: every tone departs from style.css (light ones darker, dark err, warn,
-    // info and done lighter) to pass 4.5:1 as text on every pane and on the field, sel, hover and
-    // soft tints over it, and light --run #0e8fb0 is darkened under white button text. The soft
-    // tints keep their tone's colour.
+    // Accents and status tones.
     out property <color> accent: dark ? #4cc7ad : #0b6956;
     out property <color> accent-fg: dark ? #06201a : #ffffff;
     out property <color> accent-soft: dark ? #4cc7ad29 : #0b695624;
     out property <color> accent-ring: dark ? #4cc7ad73 : #0b695661;
     out property <color> ok: dark ? #4fc98a : #196943;
+    out property <color> ok-soft: dark ? #4fc98a24 : #1969431f;
     out property <color> warn: dark ? #e6a840 : #884f00;
     out property <color> err: dark ? #f09f97 : #a93126;
-    // AA: style.css draws the Stop button's text #ffffff on --err, 2.8:1 in the dark theme.
     out property <color> err-fg: dark ? #2a0905 : #ffffff;
     out property <color> err-soft: dark ? #f09f9724 : #a931261f;
     out property <color> info: dark ? #85b8ea : #265e9c;
-    // The status pill's tints (.pill.tone-info, .tone-ok: the tone at 18%). AA: as err-soft, 12%
-    // light and 14% dark, so every tone stays 4.5:1 on them.
     out property <color> info-soft: dark ? #85b8ea24 : #265e9c1f;
-    out property <color> ok-soft: dark ? #4fc98a24 : #1969431f;
     out property <color> done: dark ? #bda9ee : #6b45b5;
     out property <color> run: dark ? #3cc8e6 : #0b7f99;
     out property <color> run-fg: dark ? #04222b : #ffffff;
 }
 
-// Bumped once after Skia's first frame; dynamic text sites read it via `wrap:` (re-stating their
-// own wrap mode, read outside the text cache) so layouts re-link after set_surface clears the
-// cache without dirtying dependents. One bump suffices because winit sets the surface once per
-// native window and this app never hides its main window (on Wayland a hide destroys the surface
-// and a re-show would need another bump) (#254, upstream: slint-ui/slint#15205). It also marks
-// the first frame drawn: app.slint draws the closed Log drawer's chrome only while it is 0, to warm
-// it (#250); the host sets it at once when the first-frame notifier is refused.
-export global Surface {
-    in property <int> epoch;
-    // True on the Skia GPU renderer, which caches layers and pre-warms the Log drawer's chrome.
-    // False on the software renderer, which caches no layer and would draw the hidden pre-warm's
-    // shadows and blur again on every frame.
-    in property <bool> gpu;
-}
+export component ClickArea inherits Rectangle {
+    in property <bool> enabled: true;
+    out property <bool> hovered: area.has-hover;
+    out property <bool> focused: scope.has-focus;
+    callback clicked();
 
-// The two drop shadows that make up a pane's chrome and the drawer's size/theme pre-warm.
-export component GlassPaneShadows inherits Rectangle {
-    in property <bool> dimmed;
-    border-radius: Theme.pane-radius;
-    property <color> fill: !Theme.glass ? Theme.float : self.dimmed ? Theme.glass-float-dim : Theme.glass-float;
-    property <float> fill-alpha: self.fill.alpha / 255.0;
-    // Split the translucent fill across outer (far shadow) and inner (1px/3px near shadow) so
-    // their composite alpha equals `fill-alpha` (1 - (1 - outer) * (1 - inner) == fill-alpha)
-    // while both rectangles cast drop shadows. Both Skia (`SrcIn`) and the software renderer
-    // weight a drop shadow by its casting rectangle's fill alpha, so setting `outer-alpha` to
-    // `Theme.shadow.alpha / 255` keeps the far shadow unattenuated while maximising `inner-alpha`
-    // (minimising near-shadow bleed under the translucent fill), and both shadow colours divide
-    // by their casting layer's alpha.
-    property <float> outer-alpha: self.fill-alpha >= 1.0 ? 1.0
-        : max(0.01, min(self.fill-alpha, Theme.shadow.alpha / 255.0));
-    property <float> inner-alpha: self.fill-alpha >= 1.0 ? 1.0
-        : max(0.01, (self.fill-alpha - self.outer-alpha) / (1.0 - self.outer-alpha));
-
-    // Outer far shadow + outer translucent fill.
-    Rectangle {
-        border-radius: root.border-radius;
-        background: root.fill.with-alpha(root.outer-alpha);
-        drop-shadow-blur: Theme.pane-shadow-blur;
-        drop-shadow-offset-y: Theme.pane-shadow-y;
-        drop-shadow-color: Theme.shadow.with-alpha(min(1.0, (Theme.shadow.alpha / 255.0) / root.outer-alpha));
-    }
-    // Near layer of --shadow (0 1px 3px), fill-only so the 1px rim does not alter the shadow mask.
-    Rectangle {
-        border-radius: root.border-radius;
-        background: root.fill.with-alpha(root.inner-alpha);
-        drop-shadow-blur: Theme.pane-shadow-near-blur;
-        drop-shadow-offset-y: 1px;
-        drop-shadow-color: Theme.shadow-near.with-alpha(min(1.0, (Theme.shadow-near.alpha / 255.0) / root.inner-alpha));
-    }
-}
-
-// A floating pane (.glass): the log drawer, the settings sheet, the Appearance menu and the
-// dialog card. While `Theme.glass` holds, the real backdrop blur under the thinner glass-float;
-// otherwise faked, as style.css fakes it, with the near opaque float. Either way the edge, a top
-// highlight (.glass::before and the inset 1px line) and the shadow. Under Reduce transparency the
-// float is solid and the edge, highlight and inset line stay, as style.css keeps `.glass` there.
-export component GlassPane inherits Rectangle {
-    // The blur drawn; out for the host's test that the panes follow `Theme.glass`.
-    out property <length> blur: Theme.glass ? Theme.glass-blur : 0px;
-    // Over the modal dimmer (the sheet and the dialog card): the thicker glass-float-dim.
-    in property <bool> dimmed;
-    // Clips `@children` to `border-radius` without clipping the inner shadow below.
-    in property <bool> clip-content;
-    // The Log drawer can pre-render its effects with its controls hidden.
-    in property <bool> content-visible: true;
-    border-radius: Theme.pane-radius;
-
-    // Sibling to the cached chrome below so Skia can cache the static chrome even under real
-    // backdrop-blur (`!layer_item.wraps_backdrop_blur()`).
-    if Theme.glass: Rectangle {
-        border-radius: parent.border-radius;
-        backdrop-blur: root.blur;
-    }
-
-    // All static pane chrome (both shadows, both fills, rim, linear gradient and inset top
-    // highlight) cached into one premultiplied GPU texture so scrolling beneath an open pane blits
-    // one image instead of 7 translucent/clipped layers per frame.
-    Rectangle {
-        cache-rendering-hint: true;
-        GlassPaneShadows {
-            border-radius: root.border-radius;
-            dimmed: root.dimmed;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
         }
-        // The pane's 1px rim.
-        Rectangle {
-            border-radius: root.border-radius;
-            border-width: 1px;
-            border-color: Theme.edge;
-        }
-        Rectangle {
-            y: 0;
-            height: parent.height * 0.38;
-            border-radius: root.border-radius;
-            background: @linear-gradient(180deg, Theme.glass-hi 0%, Theme.glass-hi.transparentize(100%) 100%);
-        }
-        // .glass's `inset 0 1px 0 var(--hi)` curved top highlight inside the 1px rim (drawn with a
-        // clipped shifted border rather than inner-shadow-*, which Slint 1.19's software renderer skips).
-        Rectangle {
-            x: 1px;
-            y: 1px;
-            width: max(0px, parent.width - 2px);
-            height: max(0px, parent.height - 2px);
-            border-radius: max(0px, root.border-radius - 1px);
-            clip: true;
-            Rectangle {
-                x: -1px;
-                y: 0px;
-                width: parent.width + 2px;
-                height: parent.height + 2px;
-                border-radius: parent.border-radius + 1px;
-                border-width: 1px;
-                border-color: Theme.hi;
+    }
+    forward-focus: scope;
+
+    scope := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                root.clicked();
+                return accept;
             }
+            reject
         }
     }
+
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    @children
+}
+
+export component GlassPane inherits Rectangle {
+    in property <bool> clip-content;
+
+    border-radius: Theme.pane-radius;
+    background: Theme.glass ? Theme.float-glass : Theme.float;
+    backdrop-blur: Theme.glass ? 10px : 0px;
+    border-width: 1px;
+    border-color: Theme.edge;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: Theme.shadow;
+
     Rectangle {
         border-radius: root.border-radius;
         clip: root.clip-content;
-        visible: root.content-visible;
         @children
     }
 }

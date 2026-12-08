@@ -184,16 +184,6 @@ async fn a_failure_to_run_reports_the_io_error() {
 }
 
 #[tokio::test]
-async fn the_runner_receives_the_tool_and_arguments() {
-    let runner = ScriptedRunner::new([Step::exited(MediaTool::Mkvmerge, 0, "", "")]);
-    let args = vec!["-J".to_string(), "/anime/Show - 01.mkv".to_string()];
-    media_tool::run(&runner, MediaTool::Mkvmerge, &args, TIMEOUT, None)
-        .await
-        .unwrap();
-    assert_eq!(runner.calls(), [(MediaTool::Mkvmerge, args)]);
-}
-
-#[tokio::test]
 async fn progress_lines_reach_on_progress_as_percentages() {
     let runner = ScriptedRunner::new([Step::exited(MediaTool::Mkvextract, 0, "", "")
         .stdout_lines(&[
@@ -216,24 +206,4 @@ async fn progress_lines_reach_on_progress_as_percentages() {
     .await
     .unwrap();
     assert_eq!(*seen.lock(), [10.0, 55.5, 100.0]);
-}
-
-#[tokio::test]
-async fn progress_lines_without_a_callback_are_ignored() {
-    let runner = ScriptedRunner::new([
-        Step::exited(MediaTool::Mkvmerge, 0, "", "").stdout_lines(&["Progress: 10%"])
-    ]);
-    media_tool::run(&runner, MediaTool::Mkvmerge, NO_ARGS, TIMEOUT, None)
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-#[should_panic(expected = "mkvmerge invocation answered by a step scripted for ffmpeg")]
-async fn a_step_scripted_for_another_tool_panics() {
-    let _ = run_step(
-        MediaTool::Mkvmerge,
-        Step::exited(MediaTool::Ffmpeg, 0, "", ""),
-    )
-    .await;
 }

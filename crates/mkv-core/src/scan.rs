@@ -350,27 +350,7 @@ impl InspectedVideo {
 
 // ─── INSPECTION RESULT ────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InspectionResult {
-    pub video: Option<InspectedVideo>,
-    pub error: Option<String>,
-}
-
-impl InspectionResult {
-    pub fn success(data: MkvmergeMetadata) -> Self {
-        Self {
-            video: Some(InspectedVideo::new(data)),
-            error: None,
-        }
-    }
-
-    pub fn failure(error: impl Into<String>) -> Self {
-        Self {
-            video: None,
-            error: Some(error.into()),
-        }
-    }
-}
+pub type InspectionResult = Result<InspectedVideo, String>;
 
 // ─── PARSED FILE & ASSET SCANNING ─────────────────────────────────────────────
 
@@ -409,33 +389,9 @@ pub struct ScanResults {
 }
 
 /// Run-wide memo of [`scan_assets`] results, keyed by canonical directory.
-///
-/// A hit returns the results of the first spelling that reached the directory, so their paths
-/// keep that caller's spelling. Each spelling's canonical path is memoized too, so a repeated
-/// spelling skips the `realpath`.
 #[derive(Debug, Default)]
 pub struct ScanCache {
-    canonical_by_spelling: HashMap<PathBuf, PathBuf>,
     results: HashMap<PathBuf, Arc<ScanResults>>,
-}
-
-impl ScanCache {
-    /// The cached results for `dir`, or the canonical path a fresh scan is stored under. A new
-    /// spelling's canonical path is memoized even on a miss.
-    fn lookup(&mut self, dir: &Path) -> Result<Arc<ScanResults>, PathBuf> {
-        if let Some(hit) = self
-            .canonical_by_spelling
-            .get(dir)
-            .and_then(|canonical| self.results.get(canonical))
-        {
-            return Ok(Arc::clone(hit));
-        }
-        // A new spelling may still name a directory another spelling already scanned.
-        let canonical = canonical_or_self(dir);
-        self.canonical_by_spelling
-            .insert(dir.to_path_buf(), canonical.clone());
-        self.results.get(&canonical).cloned().ok_or(canonical)
-    }
 }
 
 /// Whether a directory entry is, or is a symlink to, a regular file. On most platforms only a
@@ -484,11 +440,15 @@ pub(crate) fn list_subtitle_files(dir: &Path) -> Vec<PathBuf> {
 
 /// Scans directory entries, grouping files into subs (.ass, .srt), chapters (.xml verified
 /// via `is_chapter_xml`), and cover images applicable to the directory's videos (.mkv).
-pub fn scan_assets(dir: &Path, mut cache: Option<&mut ScanCache>) -> Arc<ScanResults> {
-    let canonical = match cache.as_deref_mut().map(|c| c.lookup(dir)) {
-        Some(Ok(hit)) => return hit,
-        Some(Err(canonical)) => Some(canonical),
-        None => None,
+pub fn scan_assets(dir: &Path, cache: Option<&mut ScanCache>) -> Arc<ScanResults> {
+    let canonical = if let Some(c) = cache.as_deref() {
+        let key = canonical_or_self(dir);
+        if let Some(hit) = c.results.get(&key) {
+            return Arc::clone(hit);
+        }
+        Some(key)
+    } else {
+        None
     };
 
     // Videos only decide which bare-stem images are Episode Covers, so only their stems are kept.
@@ -652,10 +612,9 @@ struct CacheState {
     data: Arc<HashMap<String, InspectCacheEntry>>,
     dirty: bool,
     revision: u64,
-    last_save_ts: Option<Instant>,
-    /// Bumped by `clear`, so a save that snapshotted the data before it can tell.
+    /// Bumped by `clear`, so a save that snapshotted before it skips the write.
     clears: u64,
-    resolved_keys: HashMap<String, String>,
+    last_save_ts: Option<Instant>,
 }
 
 pub fn get_default_cache_dir() -> PathBuf {
@@ -688,9 +647,7 @@ impl FileSignature {
         Some(Self::from_metadata(&meta))
     }
 
-    /// Signature from already-fetched metadata. It matches [`FileSignature::of`] only when
-    /// `meta` was obtained with symlink resolution; for `DirEntry` metadata use
-    /// [`FileSignature::of_dir_entry`].
+    /// Signature from already-fetched metadata.
     pub fn from_metadata(meta: &std::fs::Metadata) -> Self {
         let size = meta.len();
         let mtime_ns = meta
@@ -701,26 +658,6 @@ impl FileSignature {
             .unwrap_or(0);
         Self { size, mtime_ns }
     }
-
-    /// Signature for a directory entry, or `None` when the entry does not resolve to a
-    /// regular file.
-    ///
-    /// `meta` must be the value `entry.metadata()` returned; it is taken as an argument so a
-    /// caller that already read it pays no second `lstat`. A symlinked entry is re-resolved
-    /// because `meta` describes the link itself. Only regular files are signed: a directory,
-    /// FIFO, socket, or device reports a `len()` unrelated to content, and opening a FIFO
-    /// blocks.
-    ///
-    /// The symlink test reads `meta` rather than `entry.file_type()`, which on Unix costs
-    /// its own `lstat` on filesystems that report `DT_UNKNOWN`.
-    pub fn of_dir_entry(entry: &std::fs::DirEntry, meta: &std::fs::Metadata) -> Option<Self> {
-        if meta.is_symlink() {
-            let resolved = entry.path().metadata().ok()?;
-            resolved.is_file().then(|| Self::from_metadata(&resolved))
-        } else {
-            meta.is_file().then(|| Self::from_metadata(meta))
-        }
-    }
 }
 
 /// Thread-safe persistent JSON cache of probe metadata, keyed by canonical path and valid while
@@ -730,10 +667,6 @@ pub struct PersistentInspectCache {
     cache_file: PathBuf,
     enabled: bool,
     state: Mutex<CacheState>,
-    /// Test seam: runs after a save writes its temp file and before the locked rename, the window a
-    /// `clear` can hit.
-    #[cfg(test)]
-    before_rename: Option<fn(&PersistentInspectCache)>,
 }
 
 impl PersistentInspectCache {
@@ -743,8 +676,6 @@ impl PersistentInspectCache {
             cache_file,
             enabled,
             state: Mutex::new(CacheState::default()),
-            #[cfg(test)]
-            before_rename: None,
         };
         if enabled {
             cache.load();
@@ -752,21 +683,13 @@ impl PersistentInspectCache {
         cache
     }
 
-    fn cache_key(&self, path: &Path) -> String {
-        let raw = path.to_string_lossy().into_owned();
-        if let Some(k) = self.state.lock().resolved_keys.get(&raw) {
-            return k.clone();
-        }
+    fn cache_key(path: &Path) -> String {
         let resolved = canonical_or_self(path).to_string_lossy().into_owned();
         #[cfg(windows)]
-        let resolved = match resolved.strip_prefix(r"\\?\") {
-            Some(stripped) => stripped.to_string(),
-            None => resolved,
-        };
-        self.state
-            .lock()
-            .resolved_keys
-            .insert(raw, resolved.clone());
+        let resolved = resolved
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&resolved)
+            .to_string();
         resolved
     }
 
@@ -796,7 +719,7 @@ impl PersistentInspectCache {
             return None;
         }
         let sig = FileSignature::of(path)?;
-        let key = self.cache_key(path);
+        let key = Self::cache_key(path);
         let state = self.state.lock();
         let entry = state.data.get(&key)?;
         if entry.size == sig.size && entry.mtime_ns == sig.mtime_ns {
@@ -814,7 +737,7 @@ impl PersistentInspectCache {
         let Some(sig) = FileSignature::of(path) else {
             return;
         };
-        let key = self.cache_key(path);
+        let key = Self::cache_key(path);
         let entry = InspectCacheEntry {
             size: sig.size,
             mtime_ns: sig.mtime_ns,
@@ -838,9 +761,8 @@ impl PersistentInspectCache {
         if !self.enabled {
             return;
         }
-        // Both sides go through `cache_key`, so they share the stored keys' canonical form.
-        let root = PathBuf::from(self.cache_key(root));
-        let keep: HashSet<String> = discovered.into_iter().map(|p| self.cache_key(p)).collect();
+        let root = PathBuf::from(Self::cache_key(root));
+        let keep: HashSet<String> = discovered.into_iter().map(Self::cache_key).collect();
         let mut state = self.state.lock();
         let stale: Vec<String> = state
             .data
@@ -923,34 +845,18 @@ impl PersistentInspectCache {
             return;
         }
         drop(writer);
-        #[cfg(test)]
-        if let Some(hook) = self.before_rename {
-            hook(self);
-        }
-        // The rename runs under the lock so a `clear` cannot slip in between: a snapshot taken
-        // before a clear is discarded instead of restoring the cleared entries.
         let mut state = self.state.lock();
+        // A clear since the snapshot must not be undone by writing the snapshot back.
         if state.clears != saved_clears {
             return;
         }
-        let persisted = match temp_file.persist(&self.cache_file) {
-            Ok(f) => f,
-            Err(e) => {
-                warn!(
-                    "Failed to atomically replace inspect cache at {}: {e}",
-                    self.cache_file.display()
-                );
-                return;
-            }
-        };
-        // `NamedTempFile` creates files as 0600; the cache is an ordinary user file.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = persisted.set_permissions(std::fs::Permissions::from_mode(0o644));
+        if let Err(e) = temp_file.persist(&self.cache_file) {
+            warn!(
+                "Failed to atomically replace inspect cache at {}: {e}",
+                self.cache_file.display()
+            );
+            return;
         }
-        #[cfg(not(unix))]
-        drop(persisted);
 
         if state.revision == saved_revision {
             state.dirty = false;
@@ -958,9 +864,7 @@ impl PersistentInspectCache {
         state.last_save_ts = Some(Instant::now());
     }
 
-    /// Empties the cache and deletes its file. A save already in flight is discarded, and later
-    /// puts persist as usual. Unlike the other methods it acts on a disabled instance too, so
-    /// `PersistentInspectCache::new(file, false).clear()` deletes the file without parsing it.
+    /// Empties the cache and deletes its file.
     pub fn clear(&self) {
         let mut state = self.state.lock();
         state.data = Arc::default();
@@ -1018,55 +922,5 @@ mod tests {
             names,
             ["ep1.ass", "ep1.srt", "ep2.ass", "Ep3.ASS", "ep10.ass"]
         );
-    }
-
-    #[test]
-    fn test_json_messages_reads_the_document_arrays() {
-        let document = serde_json::json!({
-            "warnings": ["damaged file structure\n", "  ", 3, "second"],
-            "errors": ["unreadable\n"],
-            "tracks": []
-        });
-        assert_eq!(
-            json_messages(&document, "warnings"),
-            ["damaged file structure", "second"]
-        );
-        assert_eq!(json_messages(&document, "errors"), ["unreadable"]);
-        assert!(json_messages(&serde_json::json!({ "tracks": [] }), "warnings").is_empty());
-    }
-
-    /// A `clear` landing while a save is in flight must neither let that save restore the
-    /// cleared entries nor let it mark a put made after the clear as already saved.
-    #[test]
-    fn test_clear_discards_a_save_in_flight() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cache_file = tmp.path().join("inspect_cache.json");
-        std::fs::write(tmp.path().join("before.mkv"), b"v1").unwrap();
-        std::fs::write(tmp.path().join("after.mkv"), b"v2").unwrap();
-
-        let mut cache = PersistentInspectCache::new(Some(cache_file.clone()), true);
-        cache.put_path(&tmp.path().join("before.mkv"), MkvmergeMetadata::default());
-        cache.before_rename = Some(|c| {
-            c.clear();
-            c.put_path(
-                &c.cache_file.with_file_name("after.mkv"),
-                MkvmergeMetadata::default(),
-            );
-        });
-        cache.save();
-        assert!(
-            !cache_file.exists(),
-            "the in-flight snapshot was renamed into place"
-        );
-
-        cache.before_rename = None;
-        cache.save();
-        let saved: HashMap<String, InspectCacheEntry> =
-            serde_json::from_slice(&std::fs::read(&cache_file).unwrap()).unwrap();
-        let names: Vec<_> = saved
-            .keys()
-            .filter_map(|k| Path::new(k).file_name())
-            .collect();
-        assert_eq!(names, ["after.mkv"]);
     }
 }

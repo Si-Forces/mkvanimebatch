@@ -96,7 +96,7 @@ The Windows MKVToolNix installer does not add itself to `PATH`: add `C:\Program 
 5. Pick a preset in the sidebar, or open the settings sheet with the gear next to the mode. The sheet holds the input, output, fonts, and assets folders, the Opus bitrate and complexity, the subtitle offset, worker and disk I/O limits, **Dry run**, and **Bypass inspection cache**. Empty worker and disk I/O fields use the engine's defaults, shown as `auto (N)`.
 6. Click **Run remux** or **Run extract**. Each row shows its progress and result. **Stop** cancels the batch and removes partial output. **Log** opens the log, which you can copy.
 
-One batch runs at a time. The theme follows the system light or dark setting until you toggle it or pick one in the Appearance menu, which also holds **Reduce transparency** (solid panes) and **Reduce motion** (fewer animations).
+One batch runs at a time. The theme follows the system light or dark setting until you toggle it from the title bar.
 
 The bottom bar shows CPU and RAM use and the disk write rate of the app and its `mkvmerge`, `mkvextract`, and `ffmpeg` processes.
 
@@ -132,7 +132,7 @@ mkv-cli --input-dir "/path/to/series" --assignments assignments.json
 | Option | Description | Default |
 | :--- | :--- | :--- |
 | `--input-dir <DIR>` | Release folder to process; searched recursively | Required, except with `--help` or `--clear-cache` |
-| `--out-dir <DIR>` | Output root. Each MKV's subfolder under `--input-dir` is mirrored beneath it. A remux refuses an output root that is `--input-dir` or anywhere inside it, even under an `Output` folder. Before probing, it also refuses a batch in which an output file would land inside `--input-dir` outside an `Output` folder (an output root above the input can mirror `in/x.mkv` onto `<input>/x.mkv`; a symlink in the output root can lead back into the input), in which an output file would replace a discovered video (a symlink inside the input can lead out to where an output lands), or in which two videos would write the same output file, such as `Ep 01.mkv` and `Ep 01.MKV`; select fewer videos. An extract refuses a batch in which two videos would write their extracted subtitle, chapters, and cover under the same names: the same file name stem in the same output folder. Output and source paths are compared after following symlinks, and two that differ only in case or Unicode normalization (`ß`/`ss`, `é` precomposed or decomposed) count as one file, even on a file system that would keep them apart. A path that cannot be resolved is refused, as is one through a symlink whose target does not exist (yet). Bind mounts, hard links, and alternate Windows roots (`\\?\`, a `subst` drive) are not recognized as the same place | Remux: an `Output/` folder beside each MKV<br>Extract: the MKV's own folder |
+| `--out-dir <DIR>` | Output root. Each MKV's subfolder under `--input-dir` is mirrored beneath it. Remux refuses outputs that land inside `--input-dir` (outside `Output/`), overwrite a discovered source, or collide with another video's output; extract refuses colliding output stems. Paths are checked after following symlinks. | Remux: an `Output/` folder beside each MKV<br>Extract: the MKV's own folder |
 | `--fonts-dir <DIR>` | Fonts folder to use instead of the one found automatically; must exist | Found automatically (see [Fonts](#fonts)) |
 | `--assets-dir <DIR>` | Fallback folder for external subtitles, chapters, and covers; must exist | None |
 | `--preset <PROFILE>` | Preset Profile, case-insensitive: `balanced` (192k, complexity 5), `fast` (128k, 5), `hifi` (320k, 10), `custom` (192k, 5). `default` means `balanced`; `high_quality` and `high-quality` mean `hifi` | `balanced` values (192k, complexity 5) |
@@ -140,7 +140,7 @@ mkv-cli --input-dir "/path/to/series" --assignments assignments.json
 | `--selected-item <PATH>` | Process this video. Repeatable. Taken literally, so commas in names are safe | All discovered videos |
 | `--selected-items <LIST>` | Process these comma-separated videos. Repeatable. Each entry is trimmed; empty entries are dropped | All discovered videos |
 | `--sub-offset <SEC>` | Subtitle timing offset in seconds, such as `1.5` or `-0.5`, rounded half away from zero to whole milliseconds. A Track Assignment's own offset replaces it | `0` |
-| `--workers <N>` | Episodes processed at once, 1–64 | The CPU core count (physical cores on Linux, logical CPUs elsewhere), capped at the CPUs the process may use, clamped to 1–16 |
+| `--workers <N>` | Episodes processed at once, 1–64 | Available CPU count (`available_parallelism`), clamped to 1–16 |
 | `--io-jobs <N>` | Disk-heavy steps run at once, 0–64. `0` means the worker count | `2` |
 | `--ffmpeg-threads <N\|auto>` | FLAC decoder threads per transcode, 1–32, or `auto` | `auto`: the same core count ÷ workers, clamped to 1–4 |
 | `--bitrate <RATE>` | Opus bitrate: a positive integer with an optional `k`, `K`, or `M` suffix, such as `128k`. Lowercase `m` is rejected, because FFmpeg reads it as "milli". A rate over libopus's limit of 256k per channel is capped to it, so `320k` encodes a mono track at `256k` | The preset's bitrate, else `192k` |
@@ -236,14 +236,14 @@ One audio track is kept. Japanese is preferred, then undetermined language (`und
 
 - Remuxed files are named after the source, with an `OVA<ep>_` or `SP<ep>_` prefix for OVAs and specials. Extracted files are named `<stem>_EP<ep>_<lang>_track<id>.ass`, and `<stem>_EP<ep>_chapters.xml` (`Part`, `OVA`, or `SP` replace `EP` where they apply, and the episode part is left out when the name has none), and `<stem>_cover<ext>`.
 - Work is written to a hidden temporary folder inside the destination and moved into place only when complete. Stopping a batch or a failure removes the temporary folder, so a partial file never appears under its final name.
-- An existing output file is replaced by an atomic rename. Where the system will not rename over a file (Windows), the old file is moved aside first and put back if the replace fails. Extract never overwrites an existing cover.
+- An existing output file is replaced by an atomic rename. If the rename fails (on Windows, for example, when another program has the file open), that item fails and the old file is kept. Extract never overwrites an existing cover.
 - Media file metadata is cached, keyed on path, size, and modification time, so a second scan of the same folder is fast. The cache is `inspect_cache.json` in `%LOCALAPPDATA%\mkvanimebatch` on Windows and `~/.cache/mkvanimebatch` on Linux. Use **Clear inspection cache…** in the settings sheet or `mkv-cli --clear-cache` to delete it.
 
 ---
 
 ## Troubleshooting
 
-**The desktop app cannot start OpenGL or has graphics issues.** By default it renders with Skia on OpenGL. If OpenGL fails at startup, it offers to restart in software mode (on Linux the prompt needs `zenity` or `kdialog`) and remembers that choice once a frame draws. You can also force software mode with `MKV_RENDERER=software`, or retry OpenGL and clear a saved fallback with `MKV_RENDERER=opengl` ([ADR-0017](docs/adr/0017-slint-native-desktop-host-and-packaging.md)). If the glass panes stutter on a slow GPU, turn on **Reduce transparency** in the Appearance menu: the panes turn solid and the blur stops.
+**The desktop app cannot start OpenGL or has graphics issues.** By default it renders with Skia on OpenGL. Set `MKV_RENDERER=software` to force Slint's software renderer (solid/faked glass without GPU blur; see [ADR-0017](docs/adr/0017-slint-native-desktop-host-and-packaging.md)).
 
 **An episode was skipped or failed.** The log line for that episode says why, for example no matching subtitle, or the `mkvmerge` or `ffmpeg` error.
 
@@ -313,7 +313,7 @@ mkvanimebatch/
 │   └── packaging/         # `.desktop` entry and AppImage build script
 ├── docs/
 │   ├── adr/               # Architecture Decision Records
-│   ├── agents/            # Conventions for coding agents (issue tracker, labels, domain docs)
+│   ├── agents/            # Issue tracker conventions
 │   └── release-notes.md
 ├── scripts/               # Git hooks, jj gates, review-ledger script, release-page generator, Node tests
 └── .github/               # CI and release workflows
@@ -336,9 +336,9 @@ MKV_REQUIRE_MEDIA_TOOLS=1 cargo test -p mkv-core --test test_real_remux
 
 Design documents:
 
-- [architecture.md](architecture.md): the detailed system description.
-- [CONTEXT-MAP.md](CONTEXT-MAP.md), [crates/mkv-core/CONTEXT.md](crates/mkv-core/CONTEXT.md), and [desktop-slint/CONTEXT.md](desktop-slint/CONTEXT.md): the domain vocabulary.
-- [docs/adr/](docs/adr/): why the system is built the way it is (ADR-0001 to ADR-0018).
+- [architecture.md](architecture.md): system overview and module boundaries.
+- [CONTEXT-MAP.md](CONTEXT-MAP.md), [crates/mkv-core/CONTEXT.md](crates/mkv-core/CONTEXT.md), and [desktop-slint/CONTEXT.md](desktop-slint/CONTEXT.md): domain glossaries.
+- [docs/adr/](docs/adr/): Architecture Decision Records.
 
 ---
 

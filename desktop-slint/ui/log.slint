@@ -1,54 +1,33 @@
-// Redesign C's Run Log toggle, error badge, and drawer (ported from the retired Tauri app
-// (v1.1.0)). Layout and bindings only: the host (desktop-slint/src/run_log.rs) maps each line's
-// display text and tone, and the badge's text.
-import { GlassPane, Surface, Theme } from "theme.slint";
-import { Pressable } from "focus.slint";
+// Run Log toggle, error badge, and floating log drawer.
+import { ClickArea, GlassPane, Theme } from "theme.slint";
 import { LinkButton } from "queue.slint";
 import { ListView } from "std-widgets.slint";
 
-// A line's kind as the console colours it (log-view.js KIND_CLASS): a note is plain.
 export enum LogTone { plain, err, warn, skip, ok, info, done }
 
-// One console line: its display text (paths Finder-style) and tone.
 export struct LogRow {
     text: string,
     tone: LogTone,
 }
 
-// The Log toggle's error badge: the count it shows, empty for none, and what a screen reader
-// reads out ("1 error").
 export struct LogBadge {
     count: string,
     description: string,
 }
 
-// What the host last wrote into a console's lines, each counted: a new generation emptied it
-// (`cleared`), lines were appended (`appended`). The console follows on these, as the rows' height
-// misses a clear that lands with its first lines, and appends at the cap that drop as many.
-export struct LogSerials {
-    cleared: int,
-    appended: int,
-}
-
-// The Log toggle in the bottom bar (.pill-btn #btn-log): a lines icon, "Log" and the error badge,
-// none while it is empty. Its label is "Log", its description the error count spoken.
-export component LogToggle inherits Pressable {
+export component LogToggle inherits ClickArea {
     in property <bool> open;
     in property <LogBadge> badge;
+
     width: row.preferred-width + 28px;
     height: 36px;
     border-radius: self.height / 2;
     background: Theme.field;
     border-width: 1px;
     border-color: Theme.edge;
-    // One cached layer on Skia: drawn again when its badge or state changes, not on every frame
-    // the list scrolls (#250).
-    cache-rendering-hint: true;
     accessible-label: "Log";
     accessible-description: badge.description;
-    accessible-expandable: true;
-    accessible-expanded: open;
-    accessible-action-expand => { root.activate(); }
+
     row := HorizontalLayout {
         alignment: center;
         spacing: 6px;
@@ -59,7 +38,7 @@ export component LogToggle inherits Pressable {
             viewbox-width: 24;
             viewbox-height: 24;
             stroke: Theme.fg;
-            stroke-width: 2px * 14 / 24;
+            stroke-width: 1.2px;
             stroke-line-cap: round;
             commands: "M4 6h16M4 12h16M4 18h10";
             accessible-role: none;
@@ -83,63 +62,27 @@ export component LogToggle inherits Pressable {
                 color: Theme.err-fg;
                 font-size: 10px;
                 font-weight: 600;
-                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                horizontal-alignment: center;
+                vertical-alignment: center;
                 accessible-role: none;
             }
         }
     }
 }
 
-// One mode's console (.log-body): its lines, virtualised, or the empty prompt. It follows the
-// newest line while scrolled to within 32px of the bottom, as log-view.js `flush` does.
 component LogConsole inherits Rectangle {
     in property <[LogRow]> rows;
-    in property <LogSerials> serials;
+    in property <int> version;
     property <bool> follow: true;
-    // The host wrote lines, or the view changed size, in the last 500ms. Until then each layout
-    // that leaves the view off the bottom (rows laid out that were only estimated, rows dropped
-    // above as at the cap, a tall newest row shown from its top) sends it on to the newest line's
-    // end. A scroll ends it; past it, a scrollbar arrow or the wheel over its strip (they do not
-    // fire `scrolled`) is left where it goes.
-    // ponytail: a layout delayed past the window (a minimised window) can leave a tall newest
-    // line at its top until the next line; a pass that ends on the layout itself would need a hook
-    // Slint 1.19 does not have.
-    property <bool> settling;
-    settle-timer := Timer {
-        interval: 500ms;
-        running: root.settling;
-        triggered => {
-            root.settling = false;
-        }
-    }
-    property <bool> at-bottom: -list.content-y + list.visible-height >= list.content-height - 1px;
-    // The host wrote into the lines: a new generation follows again, then the newest line is
-    // brought in while following. One handler for both, so a clear and lines in one hop bring the
-    // newest row in once, measured against the new rows.
-    property <int> cleared;
-    changed serials => {
-        if root.serials.cleared != root.cleared {
-            root.cleared = root.serials.cleared;
+
+    changed version => {
+        if root.rows.length == 0 {
             root.follow = true;
-        }
-        root.settle();
-        if root.follow && root.rows.length > 0 {
+        } else if root.follow {
             list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant);
         }
     }
-    function settle() {
-        root.settling = true;
-        settle-timer.restart();
-    }
-    // The newest line's end, as log-view.js scrolls to the bottom (#253): exact once the last row
-    // is laid out, else the layout that lays it out moves the view again. Only the serials handler
-    // calls `ensure-row-visible`, which brings in a row not laid out yet but shows a row taller
-    // than the view from its top, so no pass leaves a request that could outlast the window.
-    function to-bottom() {
-        if root.follow && !root.at-bottom {
-            list.content-y = min(0px, list.visible-height - list.content-height);
-        }
-    }
+
     if root.rows.length == 0: Text {
         x: 14px;
         y: 8px;
@@ -148,57 +91,26 @@ component LogConsole inherits Rectangle {
         color: Theme.mute;
         font-family: "JetBrains Mono";
         font-size: 12px;
-        line-height-factor: Theme.lh-log;
         wrap: word-wrap;
     }
-    // .log-body's 8px above and below are inside its scroll: the first line's top and the last
-    // line's bottom hold them, so mid-scroll the lines reach the console's edges.
+
     list := ListView {
         width: parent.width;
         height: parent.height;
-        // A screen reader reads the lines added out, as the console's aria-live="polite" does.
         accessible-label: "Log";
-        accessible-live-region: polite;
-        // The user scrolled: follow again only once back at the bottom.
         scrolled => {
-            root.settling = false;
             root.follow = -self.content-y + self.visible-height >= self.content-height - 32px;
         }
-        // A new width re-wraps the lines in the next layout, whose height change then moves the
-        // view; a width that wraps nothing anew leaves it where it is.
-        changed visible-width => {
-            root.settle();
-        }
-        // A new height while following: the newest line's end is shown.
-        changed visible-height => {
-            root.settle();
-            root.to-bottom();
-        }
-        // A layout changes the height estimate, as a scrollbar arrow step can too, so this corrects
-        // only inside the window and does not arm it.
-        changed content-height => {
-            if root.settling {
-                root.to-bottom();
-            }
-        }
-        changed content-y => {
-            if root.settling {
-                root.to-bottom();
-            }
-        }
-        // 12px mono at about .log-body's 1.6 line height: a line's Text rounds 19.2px up to 20.
         for line[i] in root.rows: Rectangle {
-            property <length> top: i == 0 ? 8px : 0px;
-            height: self.top + text.preferred-height + (i == root.rows.length - 1 ? 8px : 0px);
+            height: text.preferred-height + 4px;
             text := Text {
                 x: 14px;
-                y: parent.top;
+                y: 2px;
                 width: parent.width - 28px;
                 text: line.text;
                 font-family: "JetBrains Mono";
                 font-size: 12px;
-                line-height-factor: Theme.lh-log;
-                wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
+                wrap: word-wrap;
                 color: line.tone == LogTone.err ? Theme.err
                     : line.tone == LogTone.warn ? Theme.warn
                     : line.tone == LogTone.ok ? Theme.ok
@@ -211,35 +123,27 @@ component LogConsole inherits Rectangle {
     }
 }
 
-// The drawer (.logdrawer): its head with Copy and Close over the console of the mode shown. One
-// console per mode, both kept, so each keeps its own scroll. A .glass pane (GlassPane).
 export component LogDrawer inherits GlassPane {
-    // "Log · Remux" or "Log · Extract".
     in property <string> title;
-    // "Copy", or "Copied" / "Copy failed" for 1.5 s after a Copy.
     in property <string> copy-label;
     in property <[LogRow]> remux-rows;
     in property <[LogRow]> extract-rows;
-    in property <LogSerials> remux-serials;
-    in property <LogSerials> extract-serials;
-    // The extract console is shown, else the remux one.
+    in property <int> remux-version;
+    in property <int> extract-version;
     in property <bool> extract;
     callback copy();
     callback close();
-    // The Copy or Close button has the focus: closing hands it to the Log toggle.
-    out property <bool> focus-inside: copy.focused || close.focused;
+
     clip-content: true;
-    // Takes the clicks meant for the panes behind.
     TouchArea { }
+
     VerticalLayout {
-        accessible-role: groupbox;
-        accessible-label: "Log";
         HorizontalLayout {
             padding-top: 8px;
             padding-bottom: 8px;
             padding-left: 14px;
             padding-right: 14px;
-            spacing: 4px;
+            spacing: 8px;
             Text {
                 text: root.title;
                 color: Theme.fg;
@@ -248,14 +152,11 @@ export component LogDrawer inherits GlassPane {
                 overflow: elide;
                 horizontal-stretch: 1;
             }
-            copy := LinkButton {
+            LinkButton {
                 text: root.copy-label;
-                // Its label reads "Copied" for a while after a Copy.
-                focus-key: "copy";
-                tip: "Copies the log with its real file paths, for bug reports";
                 clicked => { root.copy(); }
             }
-            close := LinkButton {
+            LinkButton {
                 text: "Close";
                 clicked => { root.close(); }
             }
@@ -271,14 +172,14 @@ export component LogDrawer inherits GlassPane {
                 height: parent.height;
                 visible: !root.extract;
                 rows: root.remux-rows;
-                serials: root.remux-serials;
+                version: root.remux-version;
             }
             LogConsole {
                 width: parent.width;
                 height: parent.height;
                 visible: root.extract;
                 rows: root.extract-rows;
-                serials: root.extract-serials;
+                version: root.extract-version;
             }
         }
     }

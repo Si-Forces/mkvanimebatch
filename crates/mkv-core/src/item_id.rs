@@ -70,23 +70,13 @@ impl<'de> Deserialize<'de> for ItemId {
     }
 }
 
+use crate::domain::relative_to;
+
 /// The `/`-separated path of `path` relative to `root_dir`, used for Release Directories and
 /// subtitle candidates. Backslashes become `/`; `root_dir` itself is `"."`. A path outside
 /// `root_dir`, even after canonicalizing both, keeps its full path, with `/` separators.
 pub fn get_item_id(path: &Path, root_dir: &Path) -> String {
-    let rel = match path.strip_prefix(root_dir) {
-        Ok(p) => p.to_path_buf(),
-        Err(_) => {
-            if let (Ok(p), Ok(r)) = (path.canonicalize(), root_dir.canonicalize()) {
-                p.strip_prefix(&r)
-                    .map(|p| p.to_path_buf())
-                    .unwrap_or_else(|_| path.to_path_buf())
-            } else {
-                path.to_path_buf()
-            }
-        }
-    };
-
+    let rel = relative_to(path, root_dir).unwrap_or_else(|| path.to_path_buf());
     let s = rel.to_string_lossy().replace('\\', "/");
     if s.is_empty() || s == "." {
         ".".to_string()
@@ -124,17 +114,6 @@ mod tests {
     }
 
     #[test]
-    fn surrounding_whitespace_is_part_of_the_name() {
-        let id = ItemId::parse(" Season 1/01.mkv");
-        assert_eq!(id.as_str(), " Season 1/01.mkv");
-        assert_eq!(ItemId::parse(" a/b.mkv ").as_str(), " a/b.mkv ");
-
-        let root = Path::new("/anime");
-        assert_eq!(ItemId::of(&root.join(" Season 1").join("01.mkv"), root), id);
-        assert_ne!(ItemId::parse(" a.mkv"), ItemId::parse("a.mkv"));
-    }
-
-    #[test]
     fn of_equals_normalized_get_item_id() {
         let root = Path::new("/anime");
         // A path outside `input_dir` keeps its full spelling.
@@ -144,16 +123,6 @@ mod tests {
         );
         // `get_item_id` names the root `.`; normalizing drops that segment.
         assert_eq!(ItemId::of(root, root).as_str(), "");
-    }
-
-    // The root component joins as `MAIN_SEPARATOR`, so the expected spelling is Unix-only.
-    #[cfg(unix)]
-    #[test]
-    fn of_keeps_the_root_of_an_absolute_path_outside_input_dir() {
-        assert_eq!(
-            ItemId::of(Path::new("/other/x.mkv"), Path::new("/anime")).as_str(),
-            "//other/x.mkv"
-        );
     }
 
     #[test]

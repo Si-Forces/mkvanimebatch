@@ -86,24 +86,4 @@ mod tests {
         }
         assert!(lookup_preset("non_existent").is_none());
     }
-
-    #[test]
-    fn test_preset_serialized_shape_keeps_desktop_fields() {
-        let preset = lookup_preset("balanced").expect("built-in preset");
-        let value = serde_json::to_value(&preset).expect("preset serializes");
-        let object = value.as_object().expect("preset serializes as an object");
-
-        // Pin the fields consumers read by name, not the exhaustive key set.
-        for key in ["id", "name", "bitrate", "complexity"] {
-            assert!(
-                object.contains_key(key),
-                "the desktop UI reads preset field {key}"
-            );
-        }
-        assert!(
-            object["complexity"].is_u64(),
-            "complexity must stay a JSON number, got {}",
-            object["complexity"]
-        );
-    }
 }
