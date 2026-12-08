@@ -105,6 +105,10 @@ test("notes falls back to the base version for '-' pre-releases unless an exact 
   const exact = run(["notes", "2.0.0-rc.1", exactFile]);
   assert.equal(exact.status, 0, exact.stderr);
   assert.equal(exact.stdout, "## RC notes\n\n- rc only\n");
+  // A version that is all pre-release has no base to fall back to, not even a blank heading.
+  const blank = run(["notes", "-rc.1", fixture("## \n\n### Fixes\n\n- x\n")]);
+  assert.notEqual(blank.status, 0);
+  assert.match(blank.stderr, /::error::.*has no '## -rc\.1' section/);
 });
 
 // The release fails on a tag whose version has no notes, so a bump without them fails here first.
@@ -276,6 +280,40 @@ test("check passes an rc tag and its release tag on one commit at the release ve
   const other = check(dir, "v2.0.1-rc.1", tagged);
   assert.notEqual(other.status, 0);
   assert.match(other.stderr, /::error::tag v2\.0\.1-rc\.1 does not match the workspace version 2\.0\.0/);
+});
+
+test("check accepts pre-release identifiers SemVer allows on the release version", () => {
+  const { dir, head } = repo("2.0.0");
+  for (const tag of ["v2.0.0-rc.0", "v2.0.0-01a", "v2.0.0-rc.1.alpha-2"]) {
+    const r = check(dir, tag, head);
+    assert.equal(r.status, 0, `${tag}: ${r.stderr}`);
+    assert.equal(r.stdout, "prerelease=true\n", tag);
+  }
+});
+
+test("check reads the workspace version's dots literally", () => {
+  const { dir, head } = repo("2.0.0", "## 2.0.0\n\n### Fixes\n\n- x\n\n## 2x0x0\n\n### Fixes\n\n- y\n");
+  const r = check(dir, "v2x0x0-rc.1", head);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /does not match the workspace version 2\.0\.0/);
+});
+
+test("check gives a pre-release fallback only to a plain release workspace version", () => {
+  for (const [version, tag] of [["1.2.0+build", "v1.2.0build-rc.1"], ["1.2.0+build", "v1.2.000build-rc.1"], ["2.0.0-rc.1", "v2.0.0-rc.1-rc.2"]]) {
+    const notes = `## ${version}\n\n### Fixes\n\n- x\n\n## ${tag.slice(1)}\n\n### Fixes\n\n- y\n`;
+    const { dir, head } = repo(version, notes);
+    const r = check(dir, tag, head);
+    assert.notEqual(r.status, 0, `${tag} on ${version}`);
+    assert.match(r.stderr, /does not match the workspace version/, tag);
+  }
+});
+
+test("check fails closed when Cargo.toml has no workspace version", () => {
+  const { dir, head } = repo("2.0.0");
+  fs.writeFileSync(path.join(dir, "Cargo.toml"), "[workspace]\n");
+  const r = check(dir, "v2.0.0", head);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /::error::could not read the workspace version from Cargo\.toml/);
 });
 
 test("check refuses a malformed pre-release or build-metadata tag on the release version", () => {

@@ -158,13 +158,19 @@ check() {
   notes "$version" "$root/docs/release-notes.md" > /dev/null
   cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")"
   cargo_version="${cargo_version%%$'\n'*}"
+  if [ -z "$cargo_version" ]; then
+    echo "::error::could not read the workspace version from Cargo.toml" >&2
+    return 1
+  fi
   # A pre-release tag also passes on its release's version (v2.0.0-rc.1 on 2.0.0), so the
-  # release can be tagged on the commit its last rc passed on (ADR-0017). Its suffix must be a
-  # SemVer pre-release: dot-separated identifiers, numeric ones without a leading zero, and no
-  # build metadata.
+  # release can be tagged on the commit its last rc passed on (ADR-0017). Only a plain
+  # MAJOR.MINOR.PATCH workspace version has such tags, and their suffix must be a SemVer
+  # pre-release: dot-separated identifiers, numeric ones without a leading zero, and no build
+  # metadata.
   local id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
   local rc_re="^${cargo_version//./\\.}-${id}(\\.${id})*\$"
-  if [ "$version" != "$cargo_version" ] && ! [[ "$version" =~ $rc_re ]]; then
+  if [ "$version" != "$cargo_version" ] &&
+    ! { [[ "$cargo_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$version" =~ $rc_re ]]; }; then
     echo "::error::tag $tag does not match the workspace version $cargo_version" >&2
     return 1
   fi
