@@ -6,8 +6,8 @@
 
 use crate::job::DirectoryIdentity;
 use crate::presentation::{
-    bucket, failed_meta, inspected_meta, job_only_meta, status_label, status_title, status_tone,
-    Bucket, ReleaseSubtitles, Tone, NO_SUBTITLES,
+    bucket, failed_meta, inspected_meta, job_only_meta, one_line, status_label, status_title,
+    status_tone, Bucket, ReleaseSubtitles, Tone, NO_SUBTITLES,
 };
 use crate::snapshot::{ItemSnapshot, ItemStatus, JobSnapshot};
 use mkv_core::manifest::{InspectionManifest, ManifestItem};
@@ -511,7 +511,7 @@ impl Queue {
                 RowBase {
                     name: entry.name.clone(),
                     release: entry.release.clone(),
-                    meta,
+                    meta: one_line(&meta),
                     meta_error,
                 }
             })
@@ -658,7 +658,8 @@ mod tests {
             item.release = release.into();
             item.metadata.resolution = Some("1080p".into());
         }
-        manifest.items[1].inspection_error = Some("mkvmerge inspection timed out".into());
+        // A multi-line error reads as one meta line.
+        manifest.items[1].inspection_error = Some("mkvmerge inspection\ntimed out".into());
         let mut queue = Queue::default();
         assert!(queue.accept(manifest, dir("/anime")));
 

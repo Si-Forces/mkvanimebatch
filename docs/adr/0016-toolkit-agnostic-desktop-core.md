@@ -150,3 +150,7 @@ The S4c part said the view keeps "only these texts of its own" and listed four. 
   - **Screen-reader labels from published values:** each row checkbox's `Include {name} in the batch`.
   - **Formats of published values:** the episode number zero-padded to two digits, the inspector ladder's rung ordinals, the crumbs' `›` separator, and a preset's subtitle, `Opus {bitrate} · complexity {complexity}`. Each is a presentation rule the core could own, like those the #126 amendment moved; they stay the view's until one is moved.
 - **The rule holds.** Every other displayed value is the core's (decision 3). A new text of the view's must fall under one of these kinds, and a new format of a published value goes to the core.
+
+## Amendment — 2026-12-08 (a meta line is one line)
+
+A second deliberate change to S4c's byte-for-byte wording: the core folds each run of whitespace, newlines included, in a row's `meta` to one space (`presentation::one_line`), for a failed, skipped, cancelled or inspection-failed row and for the cached row base. The webview's `.ep-meta { white-space: nowrap }` showed the same text that way, while a Slint `Text` breaks at each newline even when it elides, so a tool's multi-line stderr drew over the rows below. The wording a view shows is unchanged; `title`, the hover text, and the Episode Inspector's error keep the engine's text as it came.
