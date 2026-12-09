@@ -379,6 +379,9 @@ export component InspectorPane inherits Rectangle {
                                 Labelled {
                                     label: "Language";
                                     ComboBox {
+                                        // Fluent's ComboBox and LineEdit ask for 160px each; two don't fit side by side in the
+                                        // 248-320px pane.
+                                        min-width: 48px;
                                         model: root.languages;
                                         current-index <=> root.language;
                                         enabled: !root.busy;
@@ -388,6 +391,7 @@ export component InspectorPane inherits Rectangle {
                                 if root.custom: Labelled {
                                     label: "Language tag";
                                     LineEdit {
+                                        min-width: 48px;
                                         text <=> root.custom-language;
                                         placeholder-text: "ISO 639-2, e.g. may";
                                         enabled: !root.busy;
@@ -398,6 +402,7 @@ export component InspectorPane inherits Rectangle {
                                 if !root.custom: Labelled {
                                     label: "Track title";
                                     LineEdit {
+                                        min-width: 48px;
                                         text <=> root.track-title;
                                         placeholder-text: "e.g. Dialogue";
                                         enabled: !root.busy;
@@ -411,6 +416,7 @@ export component InspectorPane inherits Rectangle {
                                 if root.custom: Labelled {
                                     label: "Track title";
                                     LineEdit {
+                                        min-width: 48px;
                                         text <=> root.track-title;
                                         placeholder-text: "e.g. Dialogue";
                                         enabled: !root.busy;
@@ -421,6 +427,7 @@ export component InspectorPane inherits Rectangle {
                                 Labelled {
                                     label: "Offset (ms)";
                                     LineEdit {
+                                        min-width: 48px;
                                         text <=> root.offset;
                                         placeholder-text: "0";
                                         enabled: !root.busy;
