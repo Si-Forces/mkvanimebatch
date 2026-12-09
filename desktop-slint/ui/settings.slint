@@ -1,6 +1,6 @@
 // Settings sheet, sidebar presets, and gear button using Slint std-widgets.
 import { Button, CheckBox, ComboBox, LineEdit, ScrollView, Slider } from "std-widgets.slint";
-import { ClickArea, GlassPane, Theme } from "theme.slint";
+import { ClickArea, GlassPane, Surface, Theme } from "theme.slint";
 import { CapButton, PillButton } from "jobs.slint";
 
 export struct DraftForm {
@@ -101,6 +101,7 @@ export component PresetRow inherits ClickArea {
             alignment: center;
             Text {
                 text: root.item.name;
+                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                 color: Theme.fg;
                 font-weight: root.item.active ? 600 : 500;
                 overflow: elide;
@@ -108,6 +109,7 @@ export component PresetRow inherits ClickArea {
             }
             Text {
                 text: root.item.sub;
+                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                 color: Theme.mute;
                 font-size: 11px;
                 overflow: elide;
@@ -118,6 +120,7 @@ export component PresetRow inherits ClickArea {
 }
 
 export component SectionHead inherits Text {
+    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
     color: Theme.mute;
     font-size: 11px;
     font-weight: 600;
@@ -138,6 +141,7 @@ component Field inherits VerticalLayout {
         alignment: start;
         Text {
             text: root.label;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.mute;
             font-size: 12px;
             font-weight: 500;
@@ -298,6 +302,7 @@ export component SettingsSheet inherits GlassPane {
                 alignment: center;
                 Text {
                     text: root.title;
+                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                     color: Theme.fg;
                     font-size: 16px;
                     font-weight: 700;

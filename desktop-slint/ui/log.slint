@@ -1,5 +1,5 @@
 // Run Log toggle, error badge, and floating log drawer.
-import { ClickArea, GlassPane, Theme } from "theme.slint";
+import { ClickArea, GlassPane, Surface, Theme } from "theme.slint";
 import { LinkButton } from "queue.slint";
 import { ListView } from "std-widgets.slint";
 
@@ -59,6 +59,7 @@ export component LogToggle inherits ClickArea {
             background: Theme.err;
             count := Text {
                 text: root.badge.count;
+                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                 color: Theme.err-fg;
                 font-size: 10px;
                 font-weight: 600;
@@ -110,7 +111,7 @@ component LogConsole inherits Rectangle {
                 text: line.text;
                 font-family: "JetBrains Mono";
                 font-size: 12px;
-                wrap: word-wrap;
+                wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                 color: line.tone == LogTone.err ? Theme.err
                     : line.tone == LogTone.warn ? Theme.warn
                     : line.tone == LogTone.ok ? Theme.ok
@@ -146,6 +147,7 @@ export component LogDrawer inherits GlassPane {
             spacing: 8px;
             Text {
                 text: root.title;
+                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                 color: Theme.fg;
                 font-weight: 600;
                 vertical-alignment: center;

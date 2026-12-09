@@ -1,6 +1,6 @@
 // Episode Inspector pane and sidebar Library entries using Slint std-widgets.
 import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { ClickArea, Theme } from "theme.slint";
+import { ClickArea, Surface, Theme } from "theme.slint";
 import { LinkButton, RowTone } from "queue.slint";
 import { SectionHead } from "settings.slint";
 
@@ -59,6 +59,7 @@ export component LibraryEntry inherits ClickArea {
         spacing: 6px;
         Text {
             text: root.item.label;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.fg;
             font-weight: root.item.root ? 500 : 400;
             vertical-alignment: center;
@@ -68,6 +69,7 @@ export component LibraryEntry inherits ClickArea {
         }
         Text {
             text: root.item.count;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.mute;
             font-size: 11px;
             vertical-alignment: center;
@@ -77,6 +79,7 @@ export component LibraryEntry inherits ClickArea {
 }
 
 component Term inherits Text {
+    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
     color: Theme.mute;
     font-size: 12px;
     vertical-alignment: top;
@@ -91,6 +94,7 @@ component Labelled inherits VerticalLayout {
 
     Text {
         text: root.label;
+        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
         color: Theme.mute;
         font-size: 12px;
         font-weight: 500;
@@ -141,6 +145,7 @@ export component InspectorPane inherits Rectangle {
             spacing: 12px;
             Text {
                 text: root.insp.number;
+                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                 color: Theme.fg;
                 font-family: "Unbounded";
                 font-size: 30px;
@@ -157,14 +162,14 @@ export component InspectorPane inherits Rectangle {
                     color: Theme.fg;
                     font-size: 15px;
                     font-weight: 700;
-                    wrap: word-wrap;
+                    wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                     min-width: 0px;
                 }
                 if root.insp.path != "": Text {
                     text: root.insp.path;
                     color: Theme.path;
                     font-size: 12px;
-                    wrap: word-wrap;
+                    wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                     min-width: 0px;
                 }
             }
@@ -195,7 +200,7 @@ export component InspectorPane inherits Rectangle {
                             color: Theme.err;
                             font-family: "JetBrains Mono";
                             font-size: 12px;
-                            wrap: word-wrap;
+                            wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                         }
                     }
                 }
@@ -233,6 +238,7 @@ export component InspectorPane inherits Rectangle {
                                         }
                                         pill-text := Text {
                                             text: root.insp.pill-label;
+                                            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                                             color: root.insp.pill-tone == RowTone.info ? Theme.info
                                                 : root.insp.pill-tone == RowTone.ok ? Theme.ok
                                                 : root.insp.pill-tone == RowTone.err ? Theme.err
@@ -250,7 +256,7 @@ export component InspectorPane inherits Rectangle {
                                 text: root.insp.video;
                                 color: Theme.fg;
                                 font-size: 12px;
-                                wrap: word-wrap;
+                                wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                                 horizontal-stretch: 1;
                             }
                         }
@@ -260,7 +266,7 @@ export component InspectorPane inherits Rectangle {
                                 text: root.insp.audio;
                                 color: Theme.fg;
                                 font-size: 12px;
-                                wrap: word-wrap;
+                                wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                                 horizontal-stretch: 1;
                             }
                         }
@@ -270,7 +276,7 @@ export component InspectorPane inherits Rectangle {
                                 text: root.insp.out-path;
                                 color: Theme.path;
                                 font-size: 12px;
-                                wrap: word-wrap;
+                                wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                                 horizontal-stretch: 1;
                             }
                         }
@@ -308,6 +314,7 @@ export component InspectorPane inherits Rectangle {
                                             background: rung.chosen ? Theme.accent : transparent;
                                             Text {
                                                 text: rung.num;
+                                                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                                                 color: rung.chosen ? Theme.accent-fg : rung.found ? Theme.fg : Theme.mute;
                                                 font-family: "Unbounded";
                                                 font-size: 10px;
@@ -322,6 +329,7 @@ export component InspectorPane inherits Rectangle {
                                         horizontal-stretch: 1;
                                         Text {
                                             text: rung.label;
+                                            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                                             color: rung.chosen || rung.found ? Theme.fg : Theme.mute;
                                             font-size: 12px;
                                             font-weight: rung.chosen ? 600 : 400;
@@ -329,6 +337,7 @@ export component InspectorPane inherits Rectangle {
                                         }
                                         if rung.found: Text {
                                             text: rung.detail;
+                                            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                                             color: Theme.path;
                                             font-size: 12px;
                                             overflow: elide;
@@ -336,6 +345,7 @@ export component InspectorPane inherits Rectangle {
                                     }
                                     Text {
                                         text: rung.tag;
+                                        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                                         color: rung.chosen || rung.found ? Theme.fg : Theme.mute;
                                         font-size: 11px;
                                         font-weight: 500;
@@ -437,7 +447,7 @@ export component InspectorPane inherits Rectangle {
                             text: root.insp.fonts;
                             color: Theme.path;
                             font-size: 12px;
-                            wrap: word-wrap;
+                            wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                         }
                     }
                 }

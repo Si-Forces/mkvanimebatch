@@ -1,6 +1,6 @@
 // Episode queue pane: header, filter chips, virtualized episode rows, and status cards.
 import { ListView } from "std-widgets.slint";
-import { ClickArea, Theme } from "theme.slint";
+import { ClickArea, Surface, Theme } from "theme.slint";
 
 export enum Mode { remux, extract }
 export enum QueueFilter { all, todo, done, failed }
@@ -170,6 +170,7 @@ component GroupHead inherits Rectangle {
         padding-right: 8px;
         Text {
             text: root.text;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.mute;
             font-size: 11px;
             font-weight: 600;
@@ -180,6 +181,7 @@ component GroupHead inherits Rectangle {
         }
         Text {
             text: root.count;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.mute;
             font-size: 11px;
             font-weight: 600;
@@ -277,6 +279,7 @@ component EpRow inherits Rectangle {
                     Text {
                         width: 44px;
                         text: root.item.num;
+                        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                         color: Theme.fg;
                         opacity: root.item.selected ? 1 : 0.45;
                         font-family: "Unbounded";
@@ -292,6 +295,7 @@ component EpRow inherits Rectangle {
                         alignment: center;
                         Text {
                             text: root.item.name;
+                            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                             color: Theme.fg;
                             opacity: root.item.selected ? 1 : 0.45;
                             font-weight: 600;
@@ -300,6 +304,7 @@ component EpRow inherits Rectangle {
                         }
                         Text {
                             text: root.item.meta;
+                            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                             color: root.item.meta-error ? Theme.err : Theme.path;
                             opacity: root.item.selected ? 1 : 0.45;
                             font-size: 12px;
@@ -330,6 +335,7 @@ component EpRow inherits Rectangle {
                 }
                 Text {
                     text: root.item.label;
+                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                     color: root.tone-color;
                     font-size: 12px;
                     vertical-alignment: center;
@@ -378,6 +384,7 @@ component Chip inherits ClickArea {
         spacing: 4px;
         Text {
             text: root.label;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: root.on ? Theme.bg : Theme.mute;
             font-size: 12px;
             font-weight: 500;
@@ -386,6 +393,7 @@ component Chip inherits ClickArea {
         }
         Text {
             text: root.count;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: root.on ? Theme.bg : Theme.mute;
             font-size: 12px;
             font-weight: 500;
@@ -404,6 +412,7 @@ export component LinkButton inherits ClickArea {
 
     label := Text {
         text: root.text;
+        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
         color: Theme.accent;
         opacity: root.enabled ? 1 : Theme.disabled-opacity;
         font-size: 12px;
@@ -425,6 +434,7 @@ component AccentButton inherits ClickArea {
 
     label := Text {
         text: root.text;
+        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
         color: Theme.accent-fg;
         font-weight: 700;
         horizontal-alignment: center;
@@ -470,7 +480,7 @@ export component QueuePane inherits Rectangle {
                 color: Theme.fg;
                 font-size: 18px;
                 font-weight: 700;
-                wrap: word-wrap;
+                wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                 min-width: 0px;
             }
 
@@ -479,12 +489,14 @@ export component QueuePane inherits Rectangle {
                 Text {
                     horizontal-stretch: 1;
                     text: root.head.crumbs-lead;
+                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                     color: Theme.path;
                     font-size: 12px;
                     overflow: elide;
                 }
                 Text {
                     text: root.head.crumbs-end;
+                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                     color: Theme.fg;
                     font-size: 12px;
                     font-weight: 600;
@@ -537,7 +549,7 @@ export component QueuePane inherits Rectangle {
                 text: root.busy ? "Selection is locked while the batch runs." : "Tick episodes to include them. Click a row to inspect it.";
                 color: Theme.mute;
                 font-size: 12px;
-                wrap: word-wrap;
+                wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
             }
         }
 
@@ -602,13 +614,13 @@ export component QueuePane inherits Rectangle {
                         font-size: 15px;
                         font-weight: 700;
                         horizontal-alignment: center;
-                        wrap: word-wrap;
+                        wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                     }
                     Text {
                         text: root.head.card-text;
                         color: Theme.mute;
                         horizontal-alignment: center;
-                        wrap: word-wrap;
+                        wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                     }
                     if root.head.card-action != "": HorizontalLayout {
                         alignment: center;

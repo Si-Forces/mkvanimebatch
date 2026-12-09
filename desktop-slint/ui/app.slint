@@ -2,7 +2,7 @@
 import "fonts/Onest-wght.ttf";
 import "fonts/Unbounded-wght.ttf";
 import "fonts/JetBrainsMono-wght.ttf";
-import { ClickArea, Theme } from "theme.slint";
+import { ClickArea, Surface, Theme } from "theme.slint";
 import { TitleBar } from "title-bar.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Mode, QueueCounts, QueueFilter, QueueHead, QueuePane, QueueRow, RowMark, RowTone } from "queue.slint";
@@ -11,7 +11,7 @@ import { ChipTexts, DraftForm, GearButton, PresetItem, PresetRow, SettingsSheet,
 import { BottomBar, ConfirmDialog, DialogTexts, JobControls, JobProgress, StatusDot, StatusTone, Telemetry } from "jobs.slint";
 import { LogBadge, LogDrawer, LogRow, LogTone, LogToggle } from "log.slint";
 
-export { Theme, Inspector, LibraryItem, Mode, QueueCounts, QueueFilter, QueueHead, QueueRow, RowMark, RowTone, Rung, ChipTexts, DraftForm, PresetItem, Sheet, SheetLimits, DialogTexts, JobControls, JobProgress, StatusTone, Telemetry, LogBadge, LogRow, LogTone }
+export { Theme, Surface, Inspector, LibraryItem, Mode, QueueCounts, QueueFilter, QueueHead, QueueRow, RowMark, RowTone, Rung, ChipTexts, DraftForm, PresetItem, Sheet, SheetLimits, DialogTexts, JobControls, JobProgress, StatusTone, Telemetry, LogBadge, LogRow, LogTone }
 
 component ModeTab inherits Rectangle {
     in property <string> title;
@@ -70,6 +70,7 @@ component ModeTab inherits Rectangle {
             alignment: center;
             Text {
                 text: root.title;
+                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                 color: Theme.fg;
                 font-weight: 500;
                 overflow: elide;
@@ -79,7 +80,7 @@ component ModeTab inherits Rectangle {
                 text: root.subtitle;
                 color: Theme.mute;
                 font-size: 11px;
-                wrap: word-wrap;
+                wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                 accessible-role: none;
             }
         }
@@ -97,6 +98,7 @@ component SideHeading inherits VerticalLayout {
     padding-bottom: 4px;
     Text {
         text: root.text;
+        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
         color: Theme.mute;
         font-size: 11px;
         font-weight: 600;

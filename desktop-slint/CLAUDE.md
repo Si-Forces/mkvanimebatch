@@ -12,4 +12,5 @@ Native Slint desktop host (`mkv-anime-batch` + generated-only `mkv-anime-batch-u
 ## Gotchas
 
 - **Slint edition 1.19**: configured only in `desktop-slint/ui/build.rs` (`with_edition`); pass `--edition 1.19` when running `slint-compiler`/`slint-viewer`.
+- **`Surface.epoch` (slint-ui/slint#15205)**: every `Text` whose `text` changes binds `wrap: Surface.epoch >= 0 ? <mode> : <mode>`, and `main.rs` bumps `epoch` after the first frame, so text-sized layouts (filter chip counts, #254) follow their text after Skia clears its text cache. Give new dynamic `Text`s the same binding; drop it all once a Slint release with the upstream fix (#15411 or #15414) is pinned.
 - **`unstable-winit-030`**: `slint`, `slint-build`, and `i-slint-backend-testing` are exact-pinned (`=1.19.0`) because window minimize/maximize and occlusion handlers use `WinitWindowAccessor`. Re-check those handlers when upgrading Slint.

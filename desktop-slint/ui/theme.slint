@@ -66,6 +66,14 @@ export global Theme {
     out property <color> run-fg: dark ? #04222b : #ffffff;
 }
 
+// Skia clears its text layout cache when it creates the window surface, after the first layout
+// measured the text, so bindings sized by a Text stop following its text (slint-ui/slint#15205).
+// Every Text with changing text reads `epoch` in `wrap` (read outside that cache); the host
+// bumps it once after the first frame, so those bindings measure again.
+export global Surface {
+    in property <int> epoch;
+}
+
 export component ClickArea inherits Rectangle {
     in property <bool> enabled: true;
     out property <bool> hovered: area.has-hover;

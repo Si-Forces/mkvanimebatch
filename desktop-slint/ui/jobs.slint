@@ -1,5 +1,5 @@
 // Bottom job controls, progress bar, telemetry sparklines, and confirmation dialog.
-import { ClickArea, GlassPane, Theme } from "theme.slint";
+import { ClickArea, GlassPane, Surface, Theme } from "theme.slint";
 
 export enum StatusTone { idle, running, success, error, cancelled }
 
@@ -78,6 +78,7 @@ export component CapButton inherits ClickArea {
         }
         Text {
             text: root.text;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: root.ink;
             font-weight: 700;
             vertical-alignment: center;
@@ -100,6 +101,7 @@ export component PillButton inherits ClickArea {
 
     label := Text {
         text: root.text;
+        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
         color: Theme.fg;
         font-size: 12px;
         font-weight: 600;
@@ -179,11 +181,13 @@ component TelItem inherits HorizontalLayout {
         horizontal-stretch: 0;
         Text {
             text: root.label;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.mute;
             font-size: 11px;
         }
         Text {
             text: root.value;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.fg;
             font-size: 12px;
             font-weight: 600;
@@ -240,6 +244,7 @@ export component BottomBar inherits Rectangle {
                 spacing: 8px;
                 Text {
                     text: root.progress.count-text;
+                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                     color: Theme.fg;
                     font-size: 12px;
                     font-weight: 700;
@@ -248,6 +253,7 @@ export component BottomBar inherits Rectangle {
                 }
                 Text {
                     text: root.progress.clock;
+                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                     color: Theme.mute;
                     font-size: 12px;
                 }
@@ -261,11 +267,13 @@ export component BottomBar inherits Rectangle {
             alignment: center;
             Text {
                 text: root.workers;
+                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                 color: Theme.mute;
                 font-size: 11px;
             }
             Text {
                 text: root.io-jobs;
+                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                 color: Theme.mute;
                 font-size: 11px;
             }
@@ -349,13 +357,13 @@ export component ConfirmDialog inherits Rectangle {
                     color: Theme.fg;
                     font-size: 15px;
                     font-weight: 700;
-                    wrap: word-wrap;
+                    wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                 }
                 Text {
                     text: root.texts.text;
                     color: Theme.mute;
                     font-size: 13px;
-                    wrap: word-wrap;
+                    wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                     vertical-stretch: 1;
                 }
                 HorizontalLayout {

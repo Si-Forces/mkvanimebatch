@@ -16,7 +16,7 @@ mod telemetry;
 #[cfg(test)]
 mod ui_tests;
 
-use mkv_anime_batch_ui::{App, Theme};
+use mkv_anime_batch_ui::{App, Surface, Theme};
 use mkv_desktop_core::actor::{Core, Intent, Ports};
 use mkv_desktop_core::control::{
     begin_shutdown, cancel_shutdown, cleanup_owned_processes, InspectCacheState, ScanState,
@@ -25,7 +25,7 @@ use mkv_desktop_core::job::JobState;
 use publisher::SlintPublisher;
 use renderer::Renderer;
 use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
-use slint::{CloseRequestResponse, ComponentHandle};
+use slint::{CloseRequestResponse, ComponentHandle, RenderingState};
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -90,6 +90,20 @@ fn run() -> Result<(), Box<dyn Error>> {
         runtime.handle().clone(),
         publisher.clone(),
     );
+
+    // Re-measure text-sized layouts once Skia has created its surface (`Surface` in theme.slint).
+    // The software renderer keeps its text cache and refuses the notifier.
+    let weak_app = app.as_weak();
+    let mut bumped = false;
+    let _ = app.window().set_rendering_notifier(move |state, _| {
+        if bumped || !matches!(state, RenderingState::AfterRendering) {
+            return;
+        }
+        bumped = true;
+        if let Some(app) = weak_app.upgrade() {
+            app.global::<Surface>().set_epoch(1);
+        }
+    });
 
     app.window().on_winit_window_event(move |_, event| {
         if let WindowEvent::Occluded(occluded) = event {
