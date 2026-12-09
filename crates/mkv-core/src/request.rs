@@ -177,11 +177,24 @@ fn has_mkv_extension(path: &str) -> bool {
 /// Lowercase `m` is rejected: ffmpeg treats it as milli, so `1m` would silently encode at the
 /// encoder's floor instead of failing.
 pub fn is_valid_bitrate(raw: &str) -> bool {
+    bitrate_bps(raw).is_some_and(|bps| bps > 0)
+}
+
+/// `raw` in bits per second, as ffmpeg's `-b:a` reads it (`k`/`K` is 1000, `M` a million);
+/// `None` when it is not plain digits with one of those suffixes, or overflows.
+pub fn bitrate_bps(raw: &str) -> Option<u64> {
     let trimmed = raw.trim();
-    let digits = trimmed.strip_suffix(['k', 'K', 'M']).unwrap_or(trimmed);
-    !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit())
-        && digits.parse::<u64>().is_ok_and(|n| n > 0)
+    let (digits, scale) = match trimmed.strip_suffix(['k', 'K']) {
+        Some(digits) => (digits, 1_000),
+        None => trimmed
+            .strip_suffix('M')
+            .map_or((trimmed, 1), |digits| (digits, 1_000_000)),
+    };
+    // `u64::from_str` would take a leading `+`.
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u64>().ok()?.checked_mul(scale)
 }
 
 /// Converts a subtitle offset in seconds to the whole milliseconds `default_sub_offset_ms`
@@ -1096,7 +1109,17 @@ mod tests {
             req.bitrate = Some(ok.into());
             assert!(resolved(&req).is_ok(), "bitrate {ok:?} should be valid");
         }
-        for bad in ["", "k", "0k", "12.5k", "-192k", "192kb", "1m"] {
+        for bad in [
+            "",
+            "k",
+            "0k",
+            "12.5k",
+            "-192k",
+            "+192k",
+            "192kb",
+            "1m",
+            "18446744073709551615k",
+        ] {
             req.bitrate = Some(bad.into());
             assert_eq!(
                 resolved(&req).unwrap_err(),

@@ -143,7 +143,7 @@ mkv-cli --input-dir "/path/to/series" --assignments assignments.json
 | `--workers <N>` | Episodes processed at once, 1–64 | The CPU core count (physical cores on Linux, logical CPUs elsewhere), capped at the CPUs the process may use, clamped to 1–16 |
 | `--io-jobs <N>` | Disk-heavy steps run at once, 0–64. `0` means the worker count | `2` |
 | `--ffmpeg-threads <N\|auto>` | FLAC decoder threads per transcode, 1–32, or `auto` | `auto`: the same core count ÷ workers, clamped to 1–4 |
-| `--bitrate <RATE>` | Opus bitrate: a positive integer with an optional `k`, `K`, or `M` suffix, such as `128k`. Lowercase `m` is rejected, because FFmpeg reads it as "milli" | The preset's bitrate, else `192k` |
+| `--bitrate <RATE>` | Opus bitrate: a positive integer with an optional `k`, `K`, or `M` suffix, such as `128k`. Lowercase `m` is rejected, because FFmpeg reads it as "milli". A rate over libopus's limit of 256k per channel is capped to it, so `320k` encodes a mono track at `256k` | The preset's bitrate, else `192k` |
 | `--complexity <0-10>` | Opus encoder complexity | The preset's complexity, else `5` |
 | `--extract` | Extract instead of remux | Off |
 | `--remux` | Remux | On, unless the executable is named `mkv-extract` |
