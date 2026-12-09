@@ -233,21 +233,24 @@ component StepperField inherits Field {
             border-radius: 6px;
             border-width: root.flagged ? 2px : 0px;
             border-color: Theme.err;
-            LineEdit {
-                width: 100%;
-                text <=> root.value;
-                placeholder-text: root.placeholder;
-                enabled: root.enabled;
-                input-type: root.input-type;
-                horizontal-alignment: center;
-                edited(_) => { Sheet.edited(root.key); }
-                accepted(_) => { Sheet.committed(root.key); }
-                changed has-focus => {
-                    if self.has-focus {
-                        Sheet.focused-key = root.key;
-                    } else if Sheet.focused-key == root.key {
-                        Sheet.focused-key = "";
-                        Sheet.blurred(root.key);
+            HorizontalLayout {
+                LineEdit {
+                    // Fluent's LineEdit asks for 160px; three steppers share a row narrower than that.
+                    min-width: 48px;
+                    text <=> root.value;
+                    placeholder-text: root.placeholder;
+                    enabled: root.enabled;
+                    input-type: root.input-type;
+                    horizontal-alignment: center;
+                    edited(_) => { Sheet.edited(root.key); }
+                    accepted(_) => { Sheet.committed(root.key); }
+                    changed has-focus => {
+                        if self.has-focus {
+                            Sheet.focused-key = root.key;
+                        } else if Sheet.focused-key == root.key {
+                            Sheet.focused-key = "";
+                            Sheet.blurred(root.key);
+                        }
                     }
                 }
             }
