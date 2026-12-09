@@ -347,14 +347,14 @@ component EpRow inherits Rectangle {
                 width: 22px;
                 alignment: center;
                 visible: !root.filtered;
-                opacity: body.has-hover ? 1 : 0;
-                ReorderButton {
+                opacity: body.has-hover || up.focused || down.focused ? 1 : 0;
+                up := ReorderButton {
                     glyph: "M6 15l6-6 6 6";
                     enabled: !root.locked && !root.filtered;
                     accessible-label: "Move up";
                     clicked => { root.move-up(); }
                 }
-                ReorderButton {
+                down := ReorderButton {
                     glyph: "M6 9l6 6 6-6";
                     enabled: !root.locked && !root.filtered;
                     accessible-label: "Move down";

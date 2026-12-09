@@ -58,6 +58,14 @@ fn test_parse_episode_cases() {
         ("Show  -  05", ("", "E", "05")),
         ("Show - 5", ("", "E", "05")),
         ("Show - 12 END", ("", "E", "12")),
+        // A word after the number is a suffix only when it is exactly END/FIN/FINAL
+        (
+            "Fullmetal Alchemist Brotherhood - 64 FINAL [BD 1080p]",
+            ("", "E", "64"),
+        ),
+        ("[Group] Show - 26 Finale [1080p]", ("", "E", "26")),
+        ("Show - 07 Finding Home", ("", "E", "07")),
+        ("[Group] Show 12 Final", ("", "E", "12")),
         ("Show_-_01", ("", "E", "01")),
         // SxxExx
         ("Show S02E10", ("2", "E", "10")),

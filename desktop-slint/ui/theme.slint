@@ -107,6 +107,18 @@ export component ClickArea inherits Rectangle {
     }
 
     @children
+
+    // Keyboard focus ring, 2px out so it shows on accent fills too. A click lands on the
+    // TouchArea, so only Tab (or a focus() call) focuses the scope.
+    if scope.has-focus: Rectangle {
+        x: -4px;
+        y: -4px;
+        width: root.width + 8px;
+        height: root.height + 8px;
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: root.border-radius + 4px;
+    }
 }
 
 export component GlassPane inherits Rectangle {

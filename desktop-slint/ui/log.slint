@@ -76,6 +76,13 @@ component LogConsole inherits Rectangle {
     in property <int> version;
     property <bool> follow: true;
 
+    // The drawer is made on each open: start at the newest line, as a closed drawer would have followed.
+    init => {
+        if root.rows.length > 0 {
+            list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant);
+        }
+    }
+
     changed version => {
         if root.rows.length == 0 {
             root.follow = true;

@@ -157,9 +157,10 @@ export component App inherits Window {
     in-out property <bool> log-open;
     in property <string> log-copy-label: "Copy";
     in-out property <bool> dialog-open;
-    // A closed dialog takes the focus with it: the window's key scope gets it back.
+    // A closed dialog takes the focus with it: the window's key scope gets it back, unless the
+    // settings sheet is open (it takes the focus itself).
     changed dialog-open => {
-        if !self.dialog-open {
+        if !self.dialog-open && !self.sheet-open {
             keys.focus();
         }
     }
@@ -203,6 +204,7 @@ export component App inherits Window {
         if !self.sheet-open {
             Sheet.focused-key = "";
             Sheet.blurred("");
+            keys.focus();
         }
     }
 
@@ -530,6 +532,7 @@ export component App inherits Window {
                     chips: root.chips;
                     limits: root.sheet-limits;
                     busy: root.busy;
+                    dialog-open: root.dialog-open;
                     done => { root.close-sheet(); }
                 }
                 if root.mode == Mode.extract: SettingsSheet {
@@ -544,6 +547,7 @@ export component App inherits Window {
                     chips: root.chips;
                     limits: root.sheet-limits;
                     busy: root.busy;
+                    dialog-open: root.dialog-open;
                     done => { root.close-sheet(); }
                 }
             }

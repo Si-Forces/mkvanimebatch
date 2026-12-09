@@ -412,7 +412,7 @@ static LONE_DIGIT_SEASON_RE: LazyLock<Regex> =
 // 1: spaced dash (`- 01`), 2: bracketed (`[01]`/`(01)`), 3(+4): `EP01`, 5: CJK `第01`.
 static EP_NUM_MARKER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)[-\u2013]\s*(\d{1,4}(?:\.\d{1,2})?)(?:-\d{1,4})?(?:\s*(?:end|fin|final))?(?:[vV]\d+)?",
+        r"(?i)[-\u2013]\s*(\d{1,4}(?:\.\d{1,2})?)(?:-\d{1,4})?(?:\s*(?:end|fin|final)(?:[vV]\d+)?\b)?(?:[vV]\d+)?",
         r"|[\[(](\d{1,3}(?:\.\d{1,2})?)[\])](?:[vV]\d+)?",
         r"|\bep(?:isode)?\.?\s*(\d{1,4})(?:\.(\d{1,2}))?(?:[vV]\d+)?\b",
         r"|第\s*(\d{1,4}(?:\.\d{1,2})?)",
@@ -429,12 +429,12 @@ static CJK_COUNTER_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 // Compact dash glued to the word before it ("Show-01"); ranks below spaced markers.
 static COMPACT_DASH_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)[-\u2013]\s*(\d{1,4}(?:\.\d{1,2})?)(?:\s*(?:end|fin|final))?(?:[vV]\d+)?")
+    Regex::new(r"(?i)[-\u2013]\s*(\d{1,4}(?:\.\d{1,2})?)(?:\s*(?:end|fin|final)(?:[vV]\d+)?\b)?(?:[vV]\d+)?")
         .unwrap()
 });
 
 static EP_NUM_FALLBACK_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[\s\])])(\d{1,3}(?:\.\d{1,2})?)(?:\s*(?:end|fin|final))?(?:[vV]\d+)?")
+    Regex::new(r"(?i)(?:^|[\s\])])(\d{1,3}(?:\.\d{1,2})?)(?:\s*(?:end|fin|final)(?:[vV]\d+)?\b)?(?:[vV]\d+)?")
         .unwrap()
 });
 

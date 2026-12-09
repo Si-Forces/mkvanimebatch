@@ -276,7 +276,15 @@ export component SettingsSheet inherits GlassPane {
     in property <string> invalid;
     in property <bool> busy;
     in property <string> out-placeholder;
+    // A dialog opened from the sheet (Clear inspection cache) took the focus: Done gets it back.
+    in property <bool> dialog-open;
     callback done();
+
+    changed dialog-open => {
+        if !self.dialog-open {
+            done-button.focus();
+        }
+    }
 
     out property <length> natural-height: head.preferred-height + 1px + body.preferred-height;
 
@@ -290,241 +298,265 @@ export component SettingsSheet inherits GlassPane {
 
     TouchArea { }
 
-    VerticalLayout {
-        head := HorizontalLayout {
-            padding-top: 16px;
-            padding-bottom: 16px;
-            padding-left: 20px;
-            padding-right: 20px;
-            spacing: 12px;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                Text {
-                    text: root.title;
-                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                    color: Theme.fg;
-                    font-size: 16px;
-                    font-weight: 700;
+    // Keeps Tab inside the modal sheet: past its last control the focus wraps to Done, and back
+    // from Done to the last one. While a batch runs, Done is the only enabled control.
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            let back = event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift);
+            if back && done-button.focused {
+                if root.busy {
+                    done-button.focus();
+                } else {
+                    clear-cache.focus();
                 }
-                Text {
-                    text: "Applies to every episode in the next batch.";
-                    color: Theme.mute;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
+                return accept;
             }
-            CapButton {
-                text: "Done";
-                clicked => { root.done(); }
+            if !back && event.text == Key.Tab && (clear-cache.focused || (root.busy && done-button.focused)) {
+                done-button.focus();
+                return accept;
             }
+            reject
         }
-        Divider { }
 
-        ScrollView {
-            vertical-stretch: 1;
-            content-width: self.visible-width;
-            content-height: body.preferred-height;
-            body := VerticalLayout {
-                width: parent.width;
-                padding-top: 4px;
-                padding-bottom: 20px;
+        VerticalLayout {
+            head := HorizontalLayout {
+                padding-top: 16px;
+                padding-bottom: 16px;
                 padding-left: 20px;
                 padding-right: 20px;
-                alignment: start;
-
-                if root.busy: VerticalLayout {
-                    padding-top: 14px;
-                    Rectangle {
-                        border-radius: 10px;
-                        background: Theme.warn.transparentize(86%);
-                        height: note.preferred-height + 16px;
-                        note := Text {
-                            x: 12px;
-                            width: parent.width - 24px;
-                            text: "Locked while a batch runs. Changes apply to the next batch.";
-                            color: Theme.warn;
-                            font-size: 12px;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
-
-                if !root.remux: VerticalLayout {
-                    padding-top: 14px;
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
                     Text {
-                        text: "Extracts the best subtitle track, deduplicated fonts, chapters and cover art.";
+                        text: root.title;
+                        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                        color: Theme.fg;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "Applies to every episode in the next batch.";
                         color: Theme.mute;
                         font-size: 12px;
                         wrap: word-wrap;
                     }
                 }
-
-                VerticalLayout {
-                    padding-top: 16px;
-                    padding-bottom: 16px;
-                    spacing: 12px;
-                    SectionHead { text: "FOLDERS"; }
-                    FolderField {
-                        label: "Input folder";
-                        required: true;
-                        key: "input_dir";
-                        value <=> root.form.input-dir;
-                        placeholder: "Release folder with the MKV episodes";
-                        enabled: !root.busy;
-                        flagged: root.invalid == "input_dir";
-                    }
-                    FolderField {
-                        label: "Output directory";
-                        key: "out_dir";
-                        value <=> root.form.out-dir;
-                        placeholder: root.out-placeholder;
-                        enabled: !root.busy;
-                    }
-                    FolderField {
-                        label: "Fonts directory";
-                        key: "fonts_dir";
-                        value <=> root.form.fonts-dir;
-                        placeholder: "Auto: fonts folder";
-                        enabled: !root.busy;
-                    }
-                    if root.remux: FolderField {
-                        label: "Assets directory";
-                        key: "assets_dir";
-                        value <=> root.form.assets-dir;
-                        placeholder: "Optional fallback for subtitles";
-                        enabled: !root.busy;
-                    }
+                done-button := CapButton {
+                    init => { self.focus(); }
+                    text: "Done";
+                    clicked => { root.done(); }
                 }
+            }
+            Divider { }
 
-                if root.remux: VerticalLayout {
-                    Divider { }
+            ScrollView {
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                content-height: body.preferred-height;
+                body := VerticalLayout {
+                    width: parent.width;
+                    padding-top: 4px;
+                    padding-bottom: 20px;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    alignment: start;
+
+                    if root.busy: VerticalLayout {
+                        padding-top: 14px;
+                        Rectangle {
+                            border-radius: 10px;
+                            background: Theme.warn.transparentize(86%);
+                            height: note.preferred-height + 16px;
+                            note := Text {
+                                x: 12px;
+                                width: parent.width - 24px;
+                                text: "Locked while a batch runs. Changes apply to the next batch.";
+                                color: Theme.warn;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    if !root.remux: VerticalLayout {
+                        padding-top: 14px;
+                        Text {
+                            text: "Extracts the best subtitle track, deduplicated fonts, chapters and cover art.";
+                            color: Theme.mute;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+
                     VerticalLayout {
                         padding-top: 16px;
                         padding-bottom: 16px;
                         spacing: 12px;
-                        SectionHead { text: "AUDIO & SUBTITLES"; }
-                        HorizontalLayout {
-                            spacing: 12px;
-                            Field {
-                                label: "Opus bitrate";
-                                ComboBox {
-                                    model: root.bitrates;
-                                    current-index <=> root.form.bitrate;
-                                    enabled: !root.busy;
-                                    selected(_) => { Sheet.edited("bitrate"); }
-                                }
-                            }
-                            StepperField {
-                                label: "Subtitle offset (seconds)";
-                                key: "sub_offset";
-                                value <=> root.form.sub-offset;
-                                placeholder: "0.0";
-                                input-type: text;
-                                enabled: !root.busy;
-                                flagged: root.invalid == "sub_offset";
-                            }
+                        SectionHead { text: "FOLDERS"; }
+                        FolderField {
+                            label: "Input folder";
+                            required: true;
+                            key: "input_dir";
+                            value <=> root.form.input-dir;
+                            placeholder: "Release folder with the MKV episodes";
+                            enabled: !root.busy;
+                            flagged: root.invalid == "input_dir";
                         }
-                        Field {
-                            label: "Encoder complexity";
+                        FolderField {
+                            label: "Output directory";
+                            key: "out_dir";
+                            value <=> root.form.out-dir;
+                            placeholder: root.out-placeholder;
+                            enabled: !root.busy;
+                        }
+                        FolderField {
+                            label: "Fonts directory";
+                            key: "fonts_dir";
+                            value <=> root.form.fonts-dir;
+                            placeholder: "Auto: fonts folder";
+                            enabled: !root.busy;
+                        }
+                        if root.remux: FolderField {
+                            label: "Assets directory";
+                            key: "assets_dir";
+                            value <=> root.form.assets-dir;
+                            placeholder: "Optional fallback for subtitles";
+                            enabled: !root.busy;
+                        }
+                    }
+
+                    if root.remux: VerticalLayout {
+                        Divider { }
+                        VerticalLayout {
+                            padding-top: 16px;
+                            padding-bottom: 16px;
+                            spacing: 12px;
+                            SectionHead { text: "AUDIO & SUBTITLES"; }
                             HorizontalLayout {
-                                spacing: 8px;
-                                Slider {
-                                    horizontal-stretch: 1;
-                                    minimum: root.limits.complexity-min;
-                                    maximum: root.limits.complexity-max;
-                                    step: 1;
-                                    value: root.complexity;
-                                    enabled: !root.busy;
-                                    changed(val) => {
-                                        root.form.complexity = "\{Math.round(val)}";
-                                        Sheet.edited("complexity");
+                                spacing: 12px;
+                                Field {
+                                    label: "Opus bitrate";
+                                    ComboBox {
+                                        model: root.bitrates;
+                                        current-index <=> root.form.bitrate;
+                                        enabled: !root.busy;
+                                        selected(_) => { Sheet.edited("bitrate"); }
                                     }
                                 }
-                                LineEdit {
-                                    width: 56px;
-                                    horizontal-stretch: 0;
-                                    text <=> root.form.complexity;
+                                StepperField {
+                                    label: "Subtitle offset (seconds)";
+                                    key: "sub_offset";
+                                    value <=> root.form.sub-offset;
+                                    placeholder: "0.0";
+                                    input-type: text;
                                     enabled: !root.busy;
-                                    input-type: number;
-                                    horizontal-alignment: center;
-                                    font-family: "Unbounded";
-                                    edited(_) => { Sheet.edited("complexity"); }
-                                    accepted(_) => { Sheet.edited("complexity"); }
-                                    changed has-focus => {
-                                        if self.has-focus {
-                                            Sheet.focused-key = "complexity";
-                                        } else if Sheet.focused-key == "complexity" {
-                                            Sheet.focused-key = "";
-                                            Sheet.blurred("complexity");
+                                    flagged: root.invalid == "sub_offset";
+                                }
+                            }
+                            Field {
+                                label: "Encoder complexity";
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Slider {
+                                        horizontal-stretch: 1;
+                                        minimum: root.limits.complexity-min;
+                                        maximum: root.limits.complexity-max;
+                                        step: 1;
+                                        value: root.complexity;
+                                        enabled: !root.busy;
+                                        changed(val) => {
+                                            root.form.complexity = "\{Math.round(val)}";
+                                            Sheet.edited("complexity");
+                                        }
+                                    }
+                                    LineEdit {
+                                        width: 56px;
+                                        horizontal-stretch: 0;
+                                        text <=> root.form.complexity;
+                                        enabled: !root.busy;
+                                        input-type: number;
+                                        horizontal-alignment: center;
+                                        font-family: "Unbounded";
+                                        edited(_) => { Sheet.edited("complexity"); }
+                                        accepted(_) => { Sheet.edited("complexity"); }
+                                        changed has-focus => {
+                                            if self.has-focus {
+                                                Sheet.focused-key = "complexity";
+                                            } else if Sheet.focused-key == "complexity" {
+                                                Sheet.focused-key = "";
+                                                Sheet.blurred("complexity");
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                Divider { }
-                VerticalLayout {
-                    padding-top: 16px;
-                    padding-bottom: 16px;
-                    spacing: 12px;
-                    SectionHead { text: "PERFORMANCE"; }
-                    HorizontalLayout {
+                    Divider { }
+                    VerticalLayout {
+                        padding-top: 16px;
+                        padding-bottom: 16px;
                         spacing: 12px;
-                        StepperField {
-                            label: "Workers";
-                            key: "workers";
-                            value <=> root.form.workers;
-                            placeholder: root.chips.workers-hint;
-                            enabled: !root.busy;
-                            flagged: root.invalid == "workers";
+                        SectionHead { text: "PERFORMANCE"; }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            StepperField {
+                                label: "Workers";
+                                key: "workers";
+                                value <=> root.form.workers;
+                                placeholder: root.chips.workers-hint;
+                                enabled: !root.busy;
+                                flagged: root.invalid == "workers";
+                            }
+                            StepperField {
+                                label: "Disk I/O";
+                                key: "io_jobs";
+                                value <=> root.form.io-jobs;
+                                placeholder: root.chips.io-jobs-hint;
+                                enabled: !root.busy;
+                                flagged: root.invalid == "io_jobs";
+                            }
+                            if root.remux: StepperField {
+                                label: "FFmpeg threads";
+                                key: "ffmpeg_threads";
+                                value <=> root.form.ffmpeg-threads;
+                                placeholder: "auto";
+                                enabled: !root.busy;
+                                flagged: root.invalid == "ffmpeg_threads";
+                            }
+                            if !root.remux: Rectangle { horizontal-stretch: 1; }
                         }
-                        StepperField {
-                            label: "Disk I/O";
-                            key: "io_jobs";
-                            value <=> root.form.io-jobs;
-                            placeholder: root.chips.io-jobs-hint;
-                            enabled: !root.busy;
-                            flagged: root.invalid == "io_jobs";
-                        }
-                        if root.remux: StepperField {
-                            label: "FFmpeg threads";
-                            key: "ffmpeg_threads";
-                            value <=> root.form.ffmpeg-threads;
-                            placeholder: "auto";
-                            enabled: !root.busy;
-                            flagged: root.invalid == "ffmpeg_threads";
-                        }
-                        if !root.remux: Rectangle { horizontal-stretch: 1; }
                     }
-                }
 
-                Divider { }
-                VerticalLayout {
-                    padding-top: 16px;
-                    padding-bottom: 16px;
-                    spacing: 12px;
-                    SectionHead { text: "RUN OPTIONS"; }
-                    CheckBox {
-                        text: "Dry run (plan only, write nothing)";
-                        checked <=> root.form.dry-run;
-                        enabled: !root.busy;
-                        toggled => { Sheet.edited("dry_run"); }
-                    }
-                    CheckBox {
-                        text: "Bypass inspection cache";
-                        checked <=> root.form.no-cache;
-                        enabled: !root.busy;
-                        toggled => { Sheet.edited("no_cache"); }
-                    }
-                    HorizontalLayout {
-                        alignment: start;
-                        PillButton {
-                            text: "Clear inspection cache…";
+                    Divider { }
+                    VerticalLayout {
+                        padding-top: 16px;
+                        padding-bottom: 16px;
+                        spacing: 12px;
+                        SectionHead { text: "RUN OPTIONS"; }
+                        CheckBox {
+                            text: "Dry run (plan only, write nothing)";
+                            checked <=> root.form.dry-run;
                             enabled: !root.busy;
-                            clicked => { Sheet.clear-cache(); }
+                            toggled => { Sheet.edited("dry_run"); }
+                        }
+                        CheckBox {
+                            text: "Bypass inspection cache";
+                            checked <=> root.form.no-cache;
+                            enabled: !root.busy;
+                            toggled => { Sheet.edited("no_cache"); }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            clear-cache := PillButton {
+                                text: "Clear inspection cache…";
+                                enabled: !root.busy;
+                                clicked => { Sheet.clear-cache(); }
+                            }
                         }
                     }
                 }

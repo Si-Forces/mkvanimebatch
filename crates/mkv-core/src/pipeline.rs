@@ -1355,6 +1355,50 @@ mod tests {
         );
     }
 
+    /// A re-download whose extension differs only in case would write the same output.
+    #[test]
+    fn test_destinations_refuse_two_items_writing_one_output() {
+        let input = Path::new("/anime");
+        let files =
+            ["Show - 01.mkv", "Show - 01.MKV"].map(|name| create_parsed_file(input.join(name)));
+        for (mode, what) in [
+            (PipelineMode::Remux, "write the same remux output"),
+            (PipelineMode::Extract, "extract files with the same names"),
+        ] {
+            let err = validate_destinations(mode, &files, &files, input, None).unwrap_err();
+            assert!(
+                err.starts_with(&format!("Multiple items would {what}: ")),
+                "{err}"
+            );
+        }
+    }
+
+    /// A folder symlinked into the input leads out to the output root, so an output would
+    /// replace a source video.
+    #[cfg(unix)]
+    #[test]
+    fn test_remux_destinations_refuse_replacing_a_source_through_a_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("input");
+        let library = tmp.path().join("library");
+        for dir in [&input, &library] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(input.join("Show - 01.mkv"), b"video").unwrap();
+        fs::write(library.join("Show - 01.mkv"), b"video").unwrap();
+        std::os::unix::fs::symlink(&library, input.join("library")).unwrap();
+        let err = check_remux_destinations(
+            &input,
+            &["Show - 01.mkv", "library/Show - 01.mkv"],
+            Some(&library),
+        )
+        .unwrap_err();
+        assert!(
+            err.starts_with("Remux output would replace a source video"),
+            "{err}"
+        );
+    }
+
     #[test]
     fn test_fonts_dir_for() {
         let input_dir = Path::new("/anime");
