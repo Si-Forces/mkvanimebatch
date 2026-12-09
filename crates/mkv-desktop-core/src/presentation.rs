@@ -139,12 +139,19 @@ pub fn status_title(status: ItemStatus, error: Option<&str>, reason: Option<&str
     first_text(&[row_error(status, error), row_reason(status, reason)], "").into()
 }
 
-/// The meta line of a failed row: why it failed.
+/// `text` as one line, each run of whitespace (newlines included) folded to a space: a view's
+/// meta line elides but breaks at a newline, so a tool's multi-line stderr would spill over the
+/// rows below (ADR-0016's 2026-12-08 amendment).
+pub(crate) fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The meta line of a failed row: why it failed, on one line.
 pub fn failed_meta(error: Option<&str>) -> String {
-    format!(
+    one_line(&format!(
         "Failed · {}",
         row_error(ItemStatus::Error, error).unwrap_or(DEFAULT_FAILED)
-    )
+    ))
 }
 
 /// The meta line of a row the Job Snapshot lists but the manifest does not, so it has no
@@ -162,8 +169,8 @@ pub fn job_only_meta(
             Some(duration) => format!("Processed · Done in {}", format_outcome_duration(duration)),
             None => "Processed".into(),
         },
-        ItemStatus::Skipped => format!("Skipped · {reason}"),
-        ItemStatus::Cancelled => format!("Cancelled · {reason}"),
+        ItemStatus::Skipped => one_line(&format!("Skipped · {reason}")),
+        ItemStatus::Cancelled => one_line(&format!("Cancelled · {reason}")),
         ItemStatus::Error => failed_meta(error),
         _ => "Queued".into(),
     }
@@ -964,6 +971,21 @@ mod tests {
             "Failed · mkvmerge exited with 2"
         );
         assert_eq!(failed_meta(None), "Failed · Failed");
+        // An ffmpeg stderr's lines read as one meta line, so a row never grows past its height.
+        assert_eq!(
+            failed_meta(Some(
+                "Audio transcode: ffmpeg failed:\n[libopus @ 0x1]  bad rate\r\n"
+            )),
+            "Failed · Audio transcode: ffmpeg failed: [libopus @ 0x1] bad rate"
+        );
+        assert_eq!(
+            job_only_meta(Skipped, None, Some("first\nsecond"), None),
+            "Skipped · first second"
+        );
+        assert_eq!(
+            job_only_meta(Cancelled, None, Some("first\n\tsecond"), None),
+            "Cancelled · first second"
+        );
         // An empty error is none.
         assert_eq!(failed_meta(Some("")), "Failed · Failed");
         assert_eq!(status_title(Error, Some(""), None), "Failed");

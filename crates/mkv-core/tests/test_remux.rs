@@ -9,8 +9,8 @@ use mkv_core::fonts::FontInfo;
 use mkv_core::log_line::LogLine;
 use mkv_core::media_tool::MediaTool;
 use mkv_core::remux::{
-    build_ffmpeg_args, build_mkvmerge_args, execute_remux_job, select_tracks, PlannedJob,
-    RemuxOptions, TrackSelection,
+    build_ffmpeg_args, build_mkvmerge_args, capped_opus_bitrate, execute_remux_job, select_tracks,
+    PlannedJob, RemuxOptions, TrackSelection,
 };
 use mkv_core::scan::{InspectedVideo, MkvmergeMetadata};
 
@@ -51,6 +51,7 @@ fn selection() -> TrackSelection {
         audio_codec: "aac".to_string(),
         audio_lang: "jpn".to_string(),
         audio_name: "Stereo".to_string(),
+        audio_channels: 2,
         source_cover_id: None,
         source_font_ids: vec![],
     }
@@ -128,6 +129,8 @@ fn test_select_tracks() {
     assert_eq!(selection.video_id, Some(0));
     assert_eq!(selection.audio_id, Some(1));
     assert_eq!(selection.audio_codec, "A_FLAC");
+    // The Opus bitrate cap reads the channel count.
+    assert_eq!(selection.audio_channels, 2);
 }
 
 /// ffmpeg copies the source chapters into the transcoded Ogg file, so the Opus input always
@@ -245,6 +248,66 @@ fn test_ffmpeg_args() {
     assert!(has_pair(&args, "-b:a", "192k"));
     assert!(has_pair(&args, "-compression_level", "10"));
     assert_eq!(args.last().unwrap(), "/dummy/audio.opus");
+}
+
+/// libopus takes at most 256k per channel: a higher bitrate is capped to that, an unknown
+/// channel count (0) or a bitrate that fits is left alone.
+#[test]
+fn test_capped_opus_bitrate() {
+    assert_eq!(capped_opus_bitrate("320k", 1).as_deref(), Some("256k"));
+    assert_eq!(capped_opus_bitrate(" 320K ", 1).as_deref(), Some("256k"));
+    assert_eq!(capped_opus_bitrate("1M", 2).as_deref(), Some("512k"));
+    assert_eq!(capped_opus_bitrate("256001", 1).as_deref(), Some("256k"));
+    assert_eq!(capped_opus_bitrate("256k", 1), None);
+    assert_eq!(capped_opus_bitrate("320k", 2), None);
+    assert_eq!(capped_opus_bitrate("320k", 0), None);
+    // What is not a bitrate is passed on for ffmpeg to refuse.
+    assert_eq!(capped_opus_bitrate("abc", 1), None);
+    assert_eq!(capped_opus_bitrate("320m", 1), None);
+    assert_eq!(capped_opus_bitrate("18446744073709551615k", 1), None);
+}
+
+/// A mono FLAC track under a 320k preset transcodes at libopus's 256k mono ceiling, as ffmpeg
+/// refuses the preset's bitrate for it.
+#[tokio::test]
+async fn test_execute_remux_job_caps_the_opus_bitrate_of_a_mono_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("test.mkv");
+    std::fs::File::create(&video).unwrap();
+    let runner = ScriptedRunner::new([
+        Step::exited(MediaTool::Ffmpeg, 0, "", ""),
+        Step::exited(MediaTool::Mkvmerge, 0, "", "").writes_output(b"dummy data\n"),
+    ]);
+    let mono_flac = TrackSelection {
+        audio_codec: "A_FLAC".to_string(),
+        audio_channels: 1,
+        ..selection()
+    };
+    let options = RemuxOptions {
+        opus_bitrate: "320k",
+        ..REMUX_OPTIONS
+    };
+
+    let log = execute_remux_job(
+        &job(&video, dir.path().join("out.mkv"), None),
+        &mono_flac,
+        &FontInfo::default(),
+        &options,
+        None,
+        &tokio::sync::Semaphore::new(1),
+        &runner,
+    )
+    .await
+    .unwrap();
+    let calls = runner.calls();
+    assert_eq!(calls[0].0, MediaTool::Ffmpeg);
+    assert!(has_pair(&calls[0].1, "-b:a", "256k"), "{:?}", calls[0].1);
+    assert!(
+        log.contains(&LogLine::note(
+            "  Opus bitrate 320k is over libopus's limit for 1 channel(s); encoding at 256k."
+        )),
+        "{log:?}"
+    );
 }
 
 #[test]

@@ -10,6 +10,7 @@ use crate::domain::{
 use crate::fonts::FontInfo;
 use crate::log_line::{LogKind, LogLine};
 use crate::media_tool::{self, MediaTool, MediaToolRunner};
+use crate::request::bitrate_bps;
 use crate::scan::InspectedVideo;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +41,8 @@ pub struct TrackSelection {
     pub audio_codec: String,
     pub audio_lang: String,
     pub audio_name: String,
+    /// The audio track's channel count; 0 when the source does not say.
+    pub audio_channels: u32,
     pub source_cover_id: Option<u32>,
     pub source_font_ids: Vec<u32>,
 }
@@ -58,9 +61,9 @@ pub fn select_tracks(inspected: &InspectedVideo) -> TrackSelection {
     let audio = select_audio_track(&inspected.audio_tracks(), video_pos);
 
     let audio_id = audio.as_ref().map(|a| a.id);
-    let (audio_index, audio_codec, audio_lang, audio_name) = match audio {
-        Some(a) => (a.audio_idx, a.codec, a.lang, a.name),
-        None => (0, String::new(), String::new(), String::new()),
+    let (audio_index, audio_codec, audio_lang, audio_name, audio_channels) = match audio {
+        Some(a) => (a.audio_idx, a.codec, a.lang, a.name, a.channels),
+        None => (0, String::new(), String::new(), String::new(), 0),
     };
 
     TrackSelection {
@@ -70,9 +73,24 @@ pub fn select_tracks(inspected: &InspectedVideo) -> TrackSelection {
         audio_codec,
         audio_lang,
         audio_name,
+        audio_channels,
         source_cover_id,
         source_font_ids,
     }
+}
+
+/// libopus's ceiling per channel, in bits per second: ffmpeg refuses a higher `-b:a`
+/// ("between 500 and 256000" for mono).
+const OPUS_MAX_BPS_PER_CHANNEL: u64 = 256_000;
+
+/// The `-b:a` to encode a `channels`-channel track at: `requested` (a valid bitrate, see
+/// `is_valid_bitrate`), capped at libopus's ceiling for that many channels, so a 320k preset
+/// still encodes a mono track (at 256k). `None` when `requested` fits, or the channel count
+/// is unknown (0).
+pub fn capped_opus_bitrate(requested: &str, channels: u32) -> Option<String> {
+    let bps = bitrate_bps(requested)?;
+    let max = OPUS_MAX_BPS_PER_CHANNEL * u64::from(channels);
+    (channels > 0 && bps > max).then(|| format!("{}k", max / 1_000))
 }
 
 /// `--sync <track_id>:<offset_ms>`, or nothing for a zero offset.
@@ -315,11 +333,19 @@ pub async fn execute_remux_job(
     let mut temp_opus_file: Option<PathBuf> = None;
     if selection.audio_id.is_some() && selection.audio_codec == "A_FLAC" {
         let temp_opus = scratch_dir.path().join("audio.opus");
+        let capped = capped_opus_bitrate(options.opus_bitrate, selection.audio_channels);
+        if let Some(capped) = &capped {
+            log.push(LogLine::note(format!(
+                "  Opus bitrate {} is over libopus's limit for {} channel(s); encoding at {capped}.",
+                options.opus_bitrate,
+                selection.audio_channels
+            )));
+        }
         let ffmpeg_args = build_ffmpeg_args(
             &job.video,
             selection.audio_index,
             &temp_opus,
-            options.opus_bitrate,
+            capped.as_deref().unwrap_or(options.opus_bitrate),
             options.complexity,
             options.ffmpeg_threads,
         );
