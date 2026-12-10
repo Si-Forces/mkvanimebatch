@@ -464,6 +464,15 @@ export component SettingsSheet inherits GlassPane {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     Slider {
+                                        // A drag assigns the Slider's own value, which drops the
+                                        // binding below: keep it following the form. A drag's own
+                                        // rounded value is left alone, so the knob doesn't jump.
+                                        property <float> form-value: root.complexity;
+                                        changed form-value => {
+                                            if Math.round(self.value) != self.form-value {
+                                                self.value = self.form-value;
+                                            }
+                                        }
                                         horizontal-stretch: 1;
                                         minimum: root.limits.complexity-min;
                                         maximum: root.limits.complexity-max;
