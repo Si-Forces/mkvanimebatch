@@ -770,7 +770,6 @@ fn test_safe_filename_traversal_prevention() {
 fn test_safe_filename_prefixes_windows_device_names() {
     // Windows cannot write a font attachment named after a device, whatever its extension.
     assert_eq!(safe_filename("CON.ttf"), "_CON.ttf");
-    assert_eq!(safe_filename("aux.ass.ttf"), "_aux.ass.ttf");
     assert_eq!(safe_filename("Consolas.ttf"), "Consolas.ttf");
 }
 

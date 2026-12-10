@@ -64,13 +64,13 @@ Toolkit-agnostic actor managing all desktop state and presentation values (ADR-0
   - Single global `JobSlot` across Remux and Extract; two-phase stop (2 s cooperative cancel, then task abort, synchronized via `Condvar`) running off the UI and Tokio worker threads.
   - Supervisor maintains a private `JobSnapshot` to perform Item Settlement (authoring `ItemComplete` for any participant left open when a job ends) independent of the actor (ADR-0008).
   - `ScanState` serializes directory scans behind one `Mutex<ScanInner>` + `Condvar`; `DirectoryIdentity` canonical paths are compared byte-for-byte.
-- **Telemetry (`telemetry.rs`)**: polls host CPU/RAM and app+child process disk write rate every 1 s while busy (also advancing row elapsed labels and the batch clock) and every 30 s while idle; paused while the window is occluded, which winit reports only on X11 (on Wayland and Windows it keeps running while minimized).
+- **Telemetry (`telemetry.rs`)**: polls host CPU/RAM and app+child process disk write rate every 1 s while busy (also advancing row elapsed labels and the batch clock) and every 30 s while idle; paused while the window is occluded, which only X11 reports.
 
 ## 5. Native Slint Host (`desktop-slint`) & CLI (`crates/mkv-cli`)
 
 - **Slint Host (`desktop-slint`, ADR-0017)**:
   - Renders `ViewState` and `LogBatch` into Slint models (`publisher.rs`, `queue.rs`, `inspector.rs`, `settings.rs`, `jobs.rs`, `run_log.rs`, `telemetry.rs`) using `std-widgets.slint` plus frameless glass panes (`backdrop-blur: 10px` on Skia OpenGL).
-  - `renderer.rs` defaults to Skia OpenGL and honors `MKV_RENDERER=software` for software rendering (faked glass).
+  - `renderer.rs` defaults to Skia OpenGL and honors `MKV_RENDERER=software`, or a software choice saved by 2.0.0-rc.1, for software rendering (faked glass).
   - `intents.rs` dispatches `Intent`s directly to `CoreHandle::dispatch`; `rfd` folder/file dialogs run on `spawn_blocking`.
   - `appearance.rs` follows `Palette.color-scheme` and persists user light/dark overrides under `<config_dir>/com.mkvanimebatch.desktop/appearance`.
   - `diagnostics.rs` writes Engine Diagnostics to `<data_local_dir>/com.mkvanimebatch.desktop/logs/mkv-anime-batch.log` (truncated at startup if > 1 MB) and stderr.

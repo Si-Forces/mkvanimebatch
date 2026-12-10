@@ -22,15 +22,7 @@ impl Renderer {
         {
             Some("software") => Self::Software,
             Some(_) => Self::OpenGl,
-            // 2.0.0-rc.1 saved its software fallback here. Nothing clears it now: deleting the
-            // file, or MKV_RENDERER=opengl for one start, goes back to the GPU.
-            None if dirs::config_local_dir().is_some_and(|dir| {
-                std::fs::read_to_string(dir.join(crate::diagnostics::IDENTIFIER).join("renderer"))
-                    .is_ok_and(|text| text.trim() == "software")
-            }) =>
-            {
-                Self::Software
-            }
+            None if rc1_saved_software() => Self::Software,
             None => Self::OpenGl,
         }
     }
@@ -41,6 +33,15 @@ impl Renderer {
             Self::Software => "software",
         }
     }
+}
+
+/// Whether 2.0.0-rc.1 saved its software fallback. Nothing writes or clears that file now: deleting
+/// it, or MKV_RENDERER=opengl for one start, goes back to the GPU.
+fn rc1_saved_software() -> bool {
+    dirs::config_local_dir().is_some_and(|dir| {
+        std::fs::read_to_string(dir.join(crate::diagnostics::IDENTIFIER).join("renderer"))
+            .is_ok_and(|text| text.trim() == "software")
+    })
 }
 
 pub fn config_dir() -> Option<PathBuf> {

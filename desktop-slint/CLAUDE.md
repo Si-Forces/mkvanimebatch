@@ -6,7 +6,7 @@ Native Slint desktop host (`mkv-anime-batch` + generated-only `mkv-anime-batch-u
 
 - **Thin view (ADR-0016)**: render published `ViewState` and `LogBatch` snapshots and send `Intent`s directly via `CoreHandle::dispatch` without duplicating queue, log, or formatting logic. Standard controls (`CheckBox`, `Slider`, `LineEdit`, `ComboBox`, `Button`, `ListView`, `ScrollView`) come from `std-widgets.slint`.
 - **Generated UI crate (`desktop-slint/ui/`)**: holds only `.slint` markup, `build.rs` (Slint edition 1.19), and `src/lib.rs` (`slint::include_modules!();`). It is the sole crate using `unsafe_code = "deny"` because `slint-build` expands `#[allow(unsafe_code)]`; `desktop-slint` keeps workspace `unsafe_code = "forbid"`.
-- **Renderer (`src/renderer.rs`)**: Skia OpenGL by default (σ10 blur on glass overlays); `MKV_RENDERER=software` selects Slint's software renderer (faked glass).
+- **Renderer (`src/renderer.rs`)**: Skia OpenGL by default (σ10 blur on glass overlays); `MKV_RENDERER=software` selects Slint's software renderer (faked glass), and with `MKV_RENDERER` unset a `software` choice saved by 2.0.0-rc.1 still does. A failed start shows its error in an `rfd` message box (zenity on Linux).
 - **Linux bundle builds**: after `cargo build --release --locked -p mkv-anime-batch`, build packages with `cargo deb --no-build -p mkv-anime-batch --output <out-dir>`, `cargo generate-rpm -p desktop-slint -o <out-dir>` (requires `rpm`/`rpm-build` for `/usr/lib/rpm/find-requires`), or `desktop-slint/packaging/build-appimage.sh <binary-path> <version> <output-dir>`.
 
 ## Gotchas
