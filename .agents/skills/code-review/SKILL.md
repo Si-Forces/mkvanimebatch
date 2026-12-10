@@ -39,7 +39,7 @@ Include `AGENTS.md`, `CODING_STANDARDS.md`, the touched area `CLAUDE.md` file(s)
 
 The Standards axis checks two things:
 
-1. **Documented repo standards (hard violations)**: Every rule in `CODING_STANDARDS.md` and `AGENTS.md` — actively flag **exaggerated guards** (checks for impossible in-process states or adversarial local-user setups), **bloat / speculative surface** (custom parsers/caches/widgets when stdlib or `std-widgets` suffices, unused fields/variants/deps, stale comments), **unrealistic edge cases** (contrived synthetic filenames, OS/git corner cases no real user hits), and **unrealistic tests** (stdlib/serde tests, trivial getter/format tests, cache-counter tests, pixel/RGBA/micro-geometry UI tests, mutant-killer filler, self-tests of test helpers).
+1. **Documented repo standards (hard violations)**: Every rule in `CODING_STANDARDS.md` and `AGENTS.md` — actively flag **exaggerated guards** (checks for impossible in-process states or adversarial local-user setups), **bloat / speculative surface** (custom parsers/caches/widgets when stdlib or `std-widgets` suffices, unused fields/variants/deps, stale comments), **unrealistic edge cases** (contrived synthetic filenames, OS/git corner cases no real user hits), **unrealistic tests** (stdlib/serde tests, trivial getter/format tests, cache-counter tests, pixel/RGBA/micro-geometry UI tests, mutant-killer filler, self-tests of test helpers), and **lost coverage** (a deleted test or guard of a realistic scenario, with neither the place that still enforces it nor a declared behavior change).
 2. **Smell baseline (judgement calls)**: Fowler code smells (_Refactoring_, ch. 3) where not overridden by a repo standard:
    - **Speculative Generality**: abstraction, params, or hooks added for needs no current caller has → delete and inline.
    - **Middle Man**: wrapper/type that mostly delegates onward → call the real target directly.
@@ -53,7 +53,7 @@ Skip anything `rustfmt`, `clippy`, or `node --check` already enforces. Do not as
 
 Launch both read-only sub-agents in **one message** (no `cargo` runs). Each prompt is self-contained:
 
-- **Standards sub-agent**: pass the diff command, commit list, untracked file paths, the standards file list from step 3, and the anti-bloat + smell criteria from step 3. Brief: *"Report per file/hunk: (a) hard violations of `CODING_STANDARDS.md`, `AGENTS.md`, or touched ADRs — especially exaggerated guards, bloat/speculative code, unrealistic edge cases, and unrealistic/mutant-killer tests; (b) judgement-call code smells. Never request guards or tests for impossible or unrealistic scenarios. Skip what tooling enforces. Under 400 words."*
+- **Standards sub-agent**: pass the diff command, commit list, untracked file paths, the standards file list from step 3, and the anti-bloat + smell criteria from step 3. Brief: *"Report per file/hunk: (a) hard violations of `CODING_STANDARDS.md`, `AGENTS.md`, or touched ADRs — especially exaggerated guards, bloat/speculative code, unrealistic edge cases, unrealistic/mutant-killer tests, and lost coverage; (b) judgement-call code smells. Never request guards or tests for impossible or unrealistic scenarios. Skip what tooling enforces. Under 400 words."*
 - **Spec sub-agent**: pass the diff command, commit list, untracked file paths, and spec contents. Brief: *"Report: (a) requested requirements missing or partial; (b) unrequested behavior or over-engineering (scope creep); (c) requirements implemented incorrectly. Quote the spec for each finding. Under 400 words."*
 
 ### 5. Aggregate

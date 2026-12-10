@@ -12,6 +12,7 @@ Judgement-call rules for contributors and reviewers (enforced by `.agents/skills
 ## Tests
 
 - **Proportional, realistic tests.** Test user-visible behavior, real anime fansub naming, and real regressions — one clear test per behavior. Every test setup must be something a real user or real media tool can produce: skip tests for stdlib or `serde` behavior, trivial getters/formatters, internal cache counters, self-tests of test helpers, synthetic adversarial filesystem/git states, or single-line guards added solely to kill hypothetical mutants.
+- **Deleted coverage is accounted for.** When a change deletes the test or guard covering a realistic scenario, name where that scenario is still enforced, or declare the behavior change in the PR body.
 - **Behavioral UI tests.** Keep desktop UI tests to behavioral smoke checks (rendering, actions, state flow). Avoid pixel-coordinate assertions, RGBA scans, font binary parsing, and focus/tooltip micro-geometry tests.
 - **Expected paths join per component.** Build expected paths in tests with one `Path::join` per component (`tmp.join("Specials").join("chapters.xml")`) so assertions stay green on Windows CI.
 
