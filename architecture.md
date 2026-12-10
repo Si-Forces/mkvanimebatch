@@ -64,7 +64,7 @@ Toolkit-agnostic actor managing all desktop state and presentation values (ADR-0
   - Single global `JobSlot` across Remux and Extract; two-phase stop (2 s cooperative cancel, then task abort, synchronized via `Condvar`) running off the UI and Tokio worker threads.
   - Supervisor maintains a private `JobSnapshot` to perform Item Settlement (authoring `ItemComplete` for any participant left open when a job ends) independent of the actor (ADR-0008).
   - `ScanState` serializes directory scans behind one `Mutex<ScanInner>` + `Condvar`; `DirectoryIdentity` canonical paths are compared byte-for-byte.
-- **Telemetry (`telemetry.rs`)**: polls host CPU/RAM and app+child process disk write rate every 1 s while busy (also advancing row elapsed labels and the batch clock) and every 30 s while idle; paused when the window is hidden.
+- **Telemetry (`telemetry.rs`)**: polls host CPU/RAM and app+child process disk write rate every 1 s while busy (also advancing row elapsed labels and the batch clock) and every 30 s while idle; paused while the window is occluded, which winit reports only on X11 (on Wayland and Windows it keeps running while minimized).
 
 ## 5. Native Slint Host (`desktop-slint`) & CLI (`crates/mkv-cli`)
 
@@ -96,5 +96,7 @@ Toolkit-agnostic actor managing all desktop state and presentation values (ADR-0
 | [0012](docs/adr/0012-track-assignment-override-execution-and-seam-unification.md) | End-to-end `TrackAssignment` overrides, ms units & explicit-zero sync guard | Accepted |
 | [0013](docs/adr/0013-asynchronous-probing-and-transcode-governance-performance-overhaul.md) | Async probing, complexity 5, decoder thread cap, lazy font seeding | Accepted |
 | [0014](docs/adr/0014-cli-selected-items-execution-and-manifest-filtering.md) | CLI `--selected-item`/`--selected-items` & manifest filtering | Accepted |
+| [0015](docs/adr/0015-per-package-webkitgtk-dmabuf-renderer-scoping.md) | Per-package WebKitGTK DMABUF renderer scoping (Tauri host removed) | Superseded |
 | [0016](docs/adr/0016-toolkit-agnostic-desktop-core.md) | Toolkit-agnostic `mkv-desktop-core` actor & presentation derivation | Accepted |
 | [0017](docs/adr/0017-slint-native-desktop-host-and-packaging.md) | Native Slint 1.19 desktop host, renderer selection, and Linux/Windows packaging | Accepted |
+| [0018](docs/adr/0018-home-path-publication-checks.md) | Home-path checks before publishing (PR publishing command removed) | Superseded |
