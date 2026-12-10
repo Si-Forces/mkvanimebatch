@@ -1,7 +1,7 @@
 //! Run, stop, shutdown control, session inspect cache, and active Directory Inspection registry.
 
 use crate::actor::ActorSink;
-use crate::job::{wait_condvar, DirectoryIdentity, JobConfig, JobSink, JobState};
+use crate::job::{wait_condvar, JobConfig, JobSink, JobState};
 use mkv_core::pipeline::{CancellationToken, PipelineConfig, PipelineMode};
 use mkv_core::request::{BatchRequest, EffectiveSettings};
 use mkv_core::scan::PersistentInspectCache;
@@ -324,7 +324,6 @@ pub fn launch(
     request: BatchRequest,
 ) -> Result<u64, String> {
     let mut pipeline_config = resolve_canonical(request)?;
-    let input_dir = DirectoryIdentity::from_canonical_path(&pipeline_config.input_dir);
     let cancel_token = CancellationToken::new();
     let (event_tx, event_rx) = mkv_core::pipeline::create_event_channel(64);
     let (log_tx, log_rx) = mkv_core::pipeline::create_log_channel(128);
@@ -333,7 +332,6 @@ pub fn launch(
 
     let config = JobConfig {
         mode: pipeline_config.mode,
-        input_dir,
         effective_settings: pipeline_config.effective_settings(),
         cancel_token,
     };

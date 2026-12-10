@@ -82,11 +82,9 @@ impl Launcher for FakeLauncher {
     }
 
     async fn launch(&self, request: BatchRequest, sink: ActorSink) -> Result<u64, String> {
-        let dir = DirectoryIdentity::from_display_canonical(request.input_dir.to_string_lossy());
         sink.started(&JobStarted {
             job_id: 1,
             mode: request.mode,
-            input_dir: dir,
             effective_settings: EffectiveSettings::defaults(),
         });
         *self.sink.lock().unwrap() = Some((1, request.mode, sink));

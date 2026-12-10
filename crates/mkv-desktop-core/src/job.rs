@@ -34,18 +34,12 @@ pub struct JobDone {
 pub struct JobStarted {
     pub job_id: u64,
     pub mode: PipelineMode,
-    pub input_dir: DirectoryIdentity,
     pub effective_settings: EffectiveSettings,
 }
 
 impl JobStarted {
     pub fn snapshot(&self) -> JobSnapshot {
-        JobSnapshot::begin(
-            self.job_id,
-            self.mode,
-            self.input_dir.clone(),
-            self.effective_settings.clone(),
-        )
+        JobSnapshot::begin(self.job_id, self.mode, self.effective_settings.clone())
     }
 }
 
@@ -58,7 +52,6 @@ pub trait JobSink: Send + Sync + 'static {
 
 pub struct JobConfig {
     pub mode: PipelineMode,
-    pub input_dir: DirectoryIdentity,
     pub effective_settings: EffectiveSettings,
     pub cancel_token: CancellationToken,
 }
@@ -105,7 +98,6 @@ impl JobState {
     {
         let JobConfig {
             mode,
-            input_dir,
             effective_settings,
             cancel_token,
         } = config;
@@ -114,7 +106,6 @@ impl JobState {
         let started = JobStarted {
             job_id,
             mode,
-            input_dir,
             effective_settings,
         };
         let mut ledger = started.snapshot();
@@ -421,10 +412,6 @@ impl DirectoryIdentity {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    pub fn into_string(self) -> String {
-        self.0
-    }
 }
 
 impl Deref for DirectoryIdentity {
@@ -571,7 +558,6 @@ mod tests {
     fn config(cancel_token: CancellationToken) -> JobConfig {
         JobConfig {
             mode: PipelineMode::Remux,
-            input_dir: DirectoryIdentity::from_display_canonical("/anime"),
             effective_settings: effective_settings(),
             cancel_token,
         }

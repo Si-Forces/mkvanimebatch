@@ -132,11 +132,9 @@ impl Launcher for FakeLauncher {
         guard.next_id += 1;
         let job_id = guard.next_id;
         let mode = request.mode;
-        let dir = DirectoryIdentity::from_display_canonical(request.input_dir.to_string_lossy());
         sink.started(&JobStarted {
             job_id,
             mode,
-            input_dir: dir,
             effective_settings: effective_settings(),
         });
         guard.launched.push(request);

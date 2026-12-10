@@ -2,8 +2,8 @@
 
 use crate::job::DirectoryIdentity;
 use crate::presentation::{
-    bucket, failed_meta, inspected_meta, job_only_meta, one_line, status_label, status_title,
-    status_tone, Bucket, ReleaseSubtitles, Tone, NO_SUBTITLES,
+    bucket, failed_meta, inspected_meta, job_only_meta, one_line, status_label, status_tone,
+    Bucket, ReleaseSubtitles, Tone, NO_SUBTITLES,
 };
 use crate::snapshot::{ItemSnapshot, ItemStatus, JobSnapshot};
 use mkv_core::manifest::{InspectionManifest, ManifestItem};
@@ -29,7 +29,6 @@ pub struct Row {
     pub participant: bool,
     pub label: String,
     pub tone: Tone,
-    pub title: String,
     pub meta: String,
     pub meta_error: bool,
     pub bucket: Option<Bucket>,
@@ -49,7 +48,6 @@ impl Row {
             participant: false,
             label: "Queued".into(),
             tone: Tone::Mute,
-            title: String::new(),
             meta: String::new(),
             meta_error: false,
             bucket: Some(Bucket::Todo),
@@ -321,7 +319,6 @@ fn present(
         participant: item.is_some(),
         label: status_label(status, progress, elapsed, duration_sec),
         tone: status_tone(status),
-        title: status_title(status, error, reason),
         meta,
         meta_error,
         bucket: bucket(status, selected),

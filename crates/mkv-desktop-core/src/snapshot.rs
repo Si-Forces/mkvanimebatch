@@ -1,6 +1,5 @@
 //! In-memory projection of one running or finished job, reduced from its `JobEvent` stream.
 
-use crate::job::DirectoryIdentity;
 use mkv_core::item_id::ItemId;
 use mkv_core::pipeline::{ItemOutcome, JobEvent, PipelineMode, CANCELLED_REASON, EVENT_VERSION};
 use mkv_core::request::EffectiveSettings;
@@ -74,24 +73,17 @@ pub struct JobSnapshot {
     pub job_id: u64,
     pub mode: PipelineMode,
     pub status: BatchStatus,
-    pub input_dir: DirectoryIdentity,
     pub effective_settings: EffectiveSettings,
     pub ordered_item_ids: Vec<String>,
     pub items: HashMap<String, ItemSnapshot>,
 }
 
 impl JobSnapshot {
-    pub fn begin(
-        job_id: u64,
-        mode: PipelineMode,
-        input_dir: DirectoryIdentity,
-        effective_settings: EffectiveSettings,
-    ) -> Self {
+    pub fn begin(job_id: u64, mode: PipelineMode, effective_settings: EffectiveSettings) -> Self {
         Self {
             job_id,
             mode,
             status: BatchStatus::Running,
-            input_dir,
             effective_settings,
             ordered_item_ids: Vec::new(),
             items: HashMap::new(),
@@ -245,7 +237,6 @@ fn terminal_status(success: bool, cancelled: bool, has_failed_items: bool) -> Ba
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::JobSnapshot;
-    use crate::job::DirectoryIdentity;
     use mkv_core::item_id::ItemId;
     use mkv_core::pipeline::{BatchItemInfo, ItemOutcome, JobEvent, PipelineMode};
     use mkv_core::request::EffectiveSettings;
@@ -261,12 +252,7 @@ pub(crate) mod test_support {
     }
 
     pub fn begun(job_id: u64) -> JobSnapshot {
-        JobSnapshot::begin(
-            job_id,
-            PipelineMode::Remux,
-            DirectoryIdentity::from_display_canonical("/anime"),
-            effective_settings(),
-        )
+        JobSnapshot::begin(job_id, PipelineMode::Remux, effective_settings())
     }
 
     pub fn batch_start(ids: &[&str]) -> JobEvent {

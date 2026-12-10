@@ -92,24 +92,6 @@ pub fn row_error(status: ItemStatus, error: Option<&str>) -> Option<&str> {
         .or((status == ItemStatus::Error).then_some(DEFAULT_FAILED))
 }
 
-pub fn row_reason(status: ItemStatus, reason: Option<&str>) -> Option<&str> {
-    reason.filter(|r| !r.is_empty()).or(match status {
-        ItemStatus::Skipped => Some(DEFAULT_SKIPPED),
-        ItemStatus::Cancelled => Some(DEFAULT_CANCELLED),
-        _ => None,
-    })
-}
-
-pub fn status_title(status: ItemStatus, error: Option<&str>, reason: Option<&str>) -> String {
-    if status == ItemStatus::Processing {
-        return String::new();
-    }
-    row_error(status, error)
-        .or_else(|| row_reason(status, reason))
-        .unwrap_or_default()
-        .into()
-}
-
 pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -473,7 +455,6 @@ pub fn progress_segments(rows: &[Row], batch: Option<&Batch>) -> Progress {
 pub struct LibraryEntry {
     pub release: Option<String>,
     pub label: String,
-    pub tooltip: String,
     pub count: usize,
     pub group_label: String,
 }
@@ -492,7 +473,6 @@ pub fn library(directory: Option<&str>, rows: &[Row]) -> Vec<LibraryEntry> {
     let mut entries = vec![LibraryEntry {
         release: None,
         label: path_segments(dir).last().unwrap_or(&dir).to_string(),
-        tooltip: shown_dir.clone(),
         count: rows.len(),
         group_label: group_label("."),
     }];
@@ -510,7 +490,6 @@ pub fn library(directory: Option<&str>, rows: &[Row]) -> Vec<LibraryEntry> {
             entries.push(LibraryEntry {
                 release: Some(release.to_string()),
                 label: pretty_path(release),
-                tooltip: pretty_path(release),
                 count: 0,
                 group_label: group_label(release),
             });
