@@ -253,6 +253,12 @@ pub fn score_subtitle_category(language: &str, is_ass: bool) -> i32 {
 
 // ─── NAMING & PATH HELPERS ───────────────────────────────────────────────────
 
+/// Names Windows refuses whatever the extension. Font and subtitle names come from downloaded MKVs.
+const WINDOWS_DEVICES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
 pub fn safe_filename(name: &str) -> String {
     let file_name = Path::new(name)
         .file_name()
@@ -260,7 +266,14 @@ pub fn safe_filename(name: &str) -> String {
         .unwrap_or_default();
     let sanitized = file_name.replace(['/', ':', '*', '?', '"', '<', '>', '|', '\\'], "_");
     if sanitized.trim().is_empty() || sanitized == "." || sanitized == ".." {
-        "unnamed".to_string()
+        return "unnamed".to_string();
+    }
+    let stem = sanitized.split('.').next().unwrap_or_default();
+    if WINDOWS_DEVICES
+        .iter()
+        .any(|device| device.eq_ignore_ascii_case(stem))
+    {
+        format!("_{sanitized}")
     } else {
         sanitized
     }
@@ -406,7 +419,7 @@ static SEASON_WORD_RE: LazyLock<Regex> =
 static SEASON_SHORT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bS(\d{1,2})\b").unwrap());
 
 static LONE_DIGIT_SEASON_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b([a-z0-9]*[a-z])\s+(\d)\s+([a-z]+)\b").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)\b([\p{L}0-9]*\p{L})\s+(\d)\s+([a-z]+)\b").unwrap());
 
 // Episode markers in priority order (leftmost match wins):
 // 1: spaced dash (`- 01`), 2: bracketed (`[01]`/`(01)`), 3(+4): `EP01`, 5: CJK `第01`.

@@ -289,6 +289,8 @@ fn test_parse_episode_lone_digit_after_marker_word_is_not_a_season() {
         ("Show 2 Part - 01", ("2", "E", "01")),
         // Only the whole word counts: "Nova" is not "OVA"
         ("Nova 2 Part - 01", ("2", "E", "01")),
+        // An accented title word keeps its season
+        ("Pokémon 2 Part - 01", ("2", "E", "01")),
         // A two-digit number is never a lone-digit season
         ("Show OVA 03.eng", ("", "OVA", "03")),
         // Nor is a spaced bit depth
@@ -762,6 +764,14 @@ fn test_safe_filename_traversal_prevention() {
     assert_eq!(safe_filename("../../../etc/passwd"), "passwd");
     assert_eq!(safe_filename("font.ttf"), "font.ttf");
     assert_eq!(safe_filename("font:test?.ttf"), "font_test_.ttf");
+}
+
+#[test]
+fn test_safe_filename_prefixes_windows_device_names() {
+    // Windows cannot write a font attachment named after a device, whatever its extension.
+    assert_eq!(safe_filename("CON.ttf"), "_CON.ttf");
+    assert_eq!(safe_filename("aux.ass.ttf"), "_aux.ass.ttf");
+    assert_eq!(safe_filename("Consolas.ttf"), "Consolas.ttf");
 }
 
 #[test]
