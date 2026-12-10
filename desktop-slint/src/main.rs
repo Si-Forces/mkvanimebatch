@@ -36,15 +36,15 @@ fn main() -> std::process::ExitCode {
     let Err(error) = run() else {
         return std::process::ExitCode::SUCCESS;
     };
-    // A Windows release build has no console, so a failed start (no usable OpenGL) must say so
-    // itself; Linux keeps stderr and the log.
+    // Started from a launcher, the app has no console to show a failed start (no usable OpenGL),
+    // so it says so itself: a message box on Windows, zenity on Linux where it is installed. The
+    // log keeps the error too.
     let text = format!(
         "{error}\n\nIf the window could not be drawn, start the app with the environment \
          variable {}=software.",
         renderer::RENDERER_ENV
     );
     tracing::error!("Startup failed: {text}");
-    #[cfg(windows)]
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title("MKV Anime Batch could not start")

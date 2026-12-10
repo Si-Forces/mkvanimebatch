@@ -243,7 +243,7 @@ One audio track is kept. Japanese is preferred, then undetermined language (`und
 
 ## Troubleshooting
 
-**The desktop app cannot start OpenGL or has graphics issues.** By default it renders with Skia on OpenGL. Set `MKV_RENDERER=software` to force Slint's software renderer (solid/faked glass without GPU blur; see [ADR-0017](docs/adr/0017-slint-native-desktop-host-and-packaging.md)).
+**The desktop app cannot start OpenGL or has graphics issues.** By default it renders with Skia on OpenGL. Set `MKV_RENDERER=software` to force Slint's software renderer (solid/faked glass without GPU blur; see [ADR-0017](docs/adr/0017-slint-native-desktop-host-and-packaging.md)). With the `.deb` or `.rpm` package, the launcher's **Start in software mode** action does this.
 
 **An episode was skipped or failed.** The log line for that episode says why, for example no matching subtitle, or the `mkvmerge` or `ffmpeg` error.
 

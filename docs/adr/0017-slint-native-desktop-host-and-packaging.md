@@ -20,8 +20,8 @@ Replacing the WebKitGTK/Tauri host eliminates WebKitGTK rendering workarounds, r
 
 2. **Renderer Selection (`renderer.rs`)**:
    - Defaults to Skia on OpenGL (`renderer-skia-opengl`) with real σ10 blur on glass overlays.
-   - Setting `MKV_RENDERER=software` selects Slint's software renderer (`renderer-software`, faked glass without blur).
-   - No automatic relaunch/watchdog or external dialog probe (`zenity`/`kdialog`). A failed start is logged with the `MKV_RENDERER=software` hint and, on Windows (no console), shown in a native message box.
+   - Setting `MKV_RENDERER=software` selects Slint's software renderer (`renderer-software`, faked glass without blur). With `MKV_RENDERER` unset, a `software` choice saved by 2.0.0-rc.1 (`<local config dir>/com.mkvanimebatch.desktop/renderer`) is still read; nothing writes or clears it now.
+   - No automatic relaunch/watchdog or hand-written dialog probe (`zenity`/`kdialog`). A failed start is logged with the `MKV_RENDERER=software` hint and shown in an `rfd` message box (on Linux through `zenity`, when installed). The `.deb`/`.rpm` launcher has a **Start in software mode** action.
 
 3. **Window Chrome, Theme & Dialogs**:
    - Frameless window (`no-frame`, `WindowMoveArea`) preferring native Wayland; `unstable-winit-030` handles minimize/maximize edge cases on Wayland and X11.

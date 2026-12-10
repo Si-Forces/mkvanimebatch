@@ -134,10 +134,13 @@ fn crumbs(crumbs: &[String]) -> (String, String) {
 pub(crate) fn map_head(view: &ModeView, filter: QueueFilter) -> QueueHead {
     let (crumbs_lead, crumbs_end) = crumbs(&view.crumbs);
     let card = match &view.scan {
-        ScanView::Scanning { .. } if view.rows.is_empty() => {
-            Some((SCANNING_TITLE, SCANNING_TEXT, "", true))
+        // A rescan of the folder on screen (every Run forces one) keeps its rows.
+        ScanView::Scanning { directory }
+            if !view.rows.is_empty() && view.directory.as_deref() == Some(directory.as_str()) =>
+        {
+            None
         }
-        ScanView::Scanning { .. } => None,
+        ScanView::Scanning { .. } => Some((SCANNING_TITLE, SCANNING_TEXT, "", true)),
         ScanView::Failed => Some((FAILED_TITLE, FAILED_TEXT, FAILED_ACTION, false)),
         ScanView::Idle => view
             .empty

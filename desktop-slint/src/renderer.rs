@@ -1,4 +1,5 @@
-//! Renderer selection (`MKV_RENDERER=software|opengl`) and config directory path.
+//! Renderer selection (`MKV_RENDERER=software|opengl`, then the choice 2.0.0-rc.1 saved) and
+//! config directory path.
 
 use std::path::PathBuf;
 
@@ -20,7 +21,17 @@ impl Renderer {
             .as_deref()
         {
             Some("software") => Self::Software,
-            _ => Self::OpenGl,
+            Some(_) => Self::OpenGl,
+            // 2.0.0-rc.1 saved its software fallback here. Nothing clears it now: deleting the
+            // file, or MKV_RENDERER=opengl for one start, goes back to the GPU.
+            None if dirs::config_local_dir().is_some_and(|dir| {
+                std::fs::read_to_string(dir.join(crate::diagnostics::IDENTIFIER).join("renderer"))
+                    .is_ok_and(|text| text.trim() == "software")
+            }) =>
+            {
+                Self::Software
+            }
+            None => Self::OpenGl,
         }
     }
 

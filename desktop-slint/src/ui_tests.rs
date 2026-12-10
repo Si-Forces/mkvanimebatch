@@ -172,6 +172,17 @@ fn queue_scan_selection_filter_and_inspector_flow() {
     publisher.flush();
     assert!(app.get_remux_head().filter_empty);
     assert!(!app.get_remux_rows().row_data(0).unwrap().shown);
+
+    // A rescan of the folder on screen keeps its rows; scanning another folder shows the card.
+    let mut view = rt.block_on(core.state()).unwrap().remux;
+    view.scan = ScanView::Scanning {
+        directory: "/anime".into(),
+    };
+    assert!(!crate::queue::map_head(&view, QueueFilter::All).card_shown);
+    view.scan = ScanView::Scanning {
+        directory: "/other".into(),
+    };
+    assert!(crate::queue::map_head(&view, QueueFilter::All).card_shown);
 }
 
 #[test]
