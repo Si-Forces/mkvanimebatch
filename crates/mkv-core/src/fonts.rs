@@ -4,20 +4,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufWriter, Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
 
 use blake2::{Blake2b512, Digest};
-use parking_lot::{Mutex, MutexGuard};
-use serde::{Deserialize, Serialize};
-use tempfile::NamedTempFile;
-use tracing::warn;
+use parking_lot::Mutex;
 
 use crate::domain::{
     font_mime, natural_sort_key, promote_file, safe_filename, unique_file_token, FONT_EXTENSIONS,
 };
-use crate::scan::FileSignature;
 
 pub(crate) const FONT_DIR_NAMES: &[&str] = &["fonts", "font", "attachments"];
 
@@ -46,9 +41,7 @@ pub struct FontInfo {
 }
 
 /// Builds the mkvmerge attachment arguments for every font in `fonts_dir`, serving and filling
-/// `font_cache`. A `fonts_dir` that is not a directory is not cached, so if extraction creates
-/// it later in the run, the next scan sees its fonts. An existing directory is cached on its
-/// first scan, even when it is empty.
+/// `font_cache`.
 pub fn scan_fonts(fonts_dir: &Path, font_cache: &mut HashMap<PathBuf, FontInfo>) -> FontInfo {
     if let Some(info) = font_cache.get(fonts_dir) {
         return info.clone();
@@ -93,14 +86,8 @@ pub fn scan_fonts(fonts_dir: &Path, font_cache: &mut HashMap<PathBuf, FontInfo>)
     info
 }
 
-/// Resolve which directory to use for fonts, in priority order:
-///   1. `input_dir/fonts`, when it is a directory
-///   2. the first (by path order) child directory of `input_dir` named `fonts`, `font`, or
-///      `attachments`, ignoring ASCII case
-///   3. `input_dir/fonts`, even though it is not a directory
-///
-/// An explicit fonts directory (`--fonts-dir`) outranks all of these: the caller
-/// (`ReleasePreparer`) applies it before consulting this function.
+/// Resolves which directory to use for fonts under `input_dir`: `input_dir/fonts` if present,
+/// else the first ASCII-case-insensitive match among `fonts`/`font`/`attachments`, else `input_dir/fonts`.
 pub fn find_fonts_dir(
     input_dir: &Path,
     fonts_dir_cache: &mut HashMap<PathBuf, PathBuf>,
@@ -135,125 +122,6 @@ fn locate_fonts_dir(input_dir: &Path) -> PathBuf {
         .unwrap_or(exact)
 }
 
-// ─── FONT HASH MEMO ──────────────────────────────────────────────────────────
-
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
-struct FontMemoEntry {
-    size: u64,
-    mtime_ns: u128,
-    hash: String,
-}
-
-/// Persistent font path -> content hash cache, valid while a file's signature is unchanged.
-#[derive(Debug)]
-pub struct FontHashMemo {
-    memo_file: PathBuf,
-    data: HashMap<String, FontMemoEntry>,
-    dirty: bool,
-}
-
-impl FontHashMemo {
-    pub fn new(memo_file: PathBuf) -> Self {
-        let data = Self::load(&memo_file);
-        Self {
-            memo_file,
-            data,
-            dirty: false,
-        }
-    }
-
-    fn load(memo_file: &Path) -> HashMap<String, FontMemoEntry> {
-        if !memo_file.exists() {
-            return HashMap::new();
-        }
-        let content = match fs::read_to_string(memo_file) {
-            Ok(content) => content,
-            Err(e) => {
-                warn!(
-                    "Failed to read font hash memo from {}: {e}",
-                    memo_file.display()
-                );
-                return HashMap::new();
-            }
-        };
-        serde_json::from_str(&content).unwrap_or_else(|e| {
-            warn!(
-                "Failed to parse font hash memo from {}: {e}",
-                memo_file.display()
-            );
-            HashMap::new()
-        })
-    }
-
-    pub fn get(&self, path: &Path, sig: FileSignature) -> Option<String> {
-        self.data
-            .get(path.to_string_lossy().as_ref())
-            .filter(|entry| entry.size == sig.size && entry.mtime_ns == sig.mtime_ns)
-            .map(|entry| entry.hash.clone())
-    }
-
-    pub fn put(&mut self, path: &Path, sig: FileSignature, hash: String) {
-        let entry = FontMemoEntry {
-            size: sig.size,
-            mtime_ns: sig.mtime_ns,
-            hash,
-        };
-        let key = path.to_string_lossy();
-        if self.data.get(key.as_ref()) != Some(&entry) {
-            self.data.insert(key.into_owned(), entry);
-            self.dirty = true;
-        }
-    }
-
-    pub fn save(&mut self) {
-        if !self.dirty {
-            return;
-        }
-
-        let parent = match self.memo_file.parent() {
-            Some(p) if !p.as_os_str().is_empty() => {
-                let _ = fs::create_dir_all(p);
-                p
-            }
-            _ => Path::new("."),
-        };
-
-        // Stream straight into the temp file, as `PersistentInspectCache` does (ADR-0013
-        // Decision 4). Building one `String` first would hold the entire memo in the heap
-        // in addition to the file being written.
-        let mut temp_file = match NamedTempFile::new_in(parent) {
-            Ok(f) => f,
-            Err(e) => {
-                warn!(
-                    "Failed to create tempfile for font hash memo save in {}: {e}",
-                    parent.display()
-                );
-                return;
-            }
-        };
-
-        {
-            let mut writer = BufWriter::new(&mut temp_file);
-            if let Err(e) = serde_json::to_writer(&mut writer, &self.data) {
-                warn!("Failed to write font hash memo: {e}");
-                return;
-            }
-            if let Err(e) = writer.flush() {
-                warn!("Failed to flush font hash memo stream: {e}");
-                return;
-            }
-        }
-
-        match temp_file.persist(&self.memo_file) {
-            Ok(_) => self.dirty = false,
-            Err(e) => warn!(
-                "Failed to atomically replace font hash memo at {}: {e}",
-                self.memo_file.display()
-            ),
-        }
-    }
-}
-
 // ─── FONT CLAIM & REGISTRY ───────────────────────────────────────────────────
 
 /// What `FontRegistry::promote` did with a staged font.
@@ -281,32 +149,14 @@ impl FontClaim {
     pub fn name(&self) -> &str {
         &self.identity.0
     }
-
-    pub fn is_promoted(&self) -> bool {
-        self.promoted
-    }
-
-    pub fn is_released(&self) -> bool {
-        self.released
-    }
-}
-
-/// The seeded fonts of one size. They are hashed once, by the first promote of a staged font
-/// of that size; a concurrent promote of the same size waits on `hashes` instead of hashing
-/// them again or checking before their hashes are in.
-struct SeededSizeBucket {
-    fonts: Vec<(PathBuf, FileSignature)>,
-    hashes: OnceLock<Vec<String>>,
 }
 
 #[derive(Default)]
 struct FontRegistryState {
     claimed_hashes: HashSet<String>,
     claimed_name_size: HashSet<(String, u64)>,
-    /// Seeded fonts whose hashes are not yet in `claimed_hashes`, by size. A bucket leaves
-    /// the map in the critical section that inserts its hashes, so a promote that finds no
-    /// bucket for its size finds those hashes instead.
-    unhashed_seeded: HashMap<u64, Arc<SeededSizeBucket>>,
+    /// Seeded font paths by file size, hashed lazily when a staged font of that size is promoted.
+    unhashed_seeded: HashMap<u64, Vec<PathBuf>>,
 }
 
 /// Drops `claim`'s (name, size) reservation and its staging file.
@@ -319,36 +169,27 @@ fn release_locked(state: &mut FontRegistryState, claim: &mut FontClaim) {
 pub struct FontRegistry {
     fonts_dir: PathBuf,
     staging_dir: PathBuf,
-    hash_memo: Option<Arc<Mutex<FontHashMemo>>>,
     state: Mutex<FontRegistryState>,
 }
 
 impl FontRegistry {
-    pub fn new(fonts_dir: PathBuf, hash_memo: Option<Arc<Mutex<FontHashMemo>>>) -> Self {
+    pub fn new(fonts_dir: PathBuf) -> Self {
         let staging_dir = fonts_dir.join(".font_staging");
         let registry = Self {
             fonts_dir,
             staging_dir,
-            hash_memo,
             state: Mutex::new(FontRegistryState::default()),
         };
         registry.seed_existing();
         registry
     }
 
-    /// Reserves the name and resolved size of every regular font file already in
-    /// `fonts_dir`, so extraction does not re-stage them, and files each one by size for
-    /// [`Self::lock_with_seeded_hashes`]. Nothing is hashed here: identical content implies
-    /// identical size, so a seeded font is hashed only when a staged font of its size is
-    /// promoted.
     fn seed_existing(&self) {
         let Ok(entries) = fs::read_dir(&self.fonts_dir) else {
             return;
         };
 
-        let mut discovered_name_sizes = Vec::new();
-        let mut by_size: HashMap<u64, Vec<(PathBuf, FileSignature)>> = HashMap::new();
-
+        let mut state = self.state.lock();
         for entry in entries.flatten() {
             let path = entry.path();
             let is_font = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -359,87 +200,25 @@ impl FontRegistry {
             if !is_font {
                 continue;
             }
-
-            let Some(sig) = entry
-                .metadata()
-                .ok()
-                .and_then(|meta| FileSignature::of_dir_entry(&entry, &meta))
-            else {
+            let Ok(meta) = fs::metadata(&path) else {
                 continue;
             };
-            let file_name = entry.file_name().to_string_lossy().into_owned();
-            discovered_name_sizes.push((file_name, sig.size));
-            by_size.entry(sig.size).or_default().push((path, sig));
-        }
-
-        let mut state = self.state.lock();
-        state.claimed_name_size.extend(discovered_name_sizes);
-        state
-            .unhashed_seeded
-            .extend(by_size.into_iter().map(|(size, fonts)| {
-                let bucket = SeededSizeBucket {
-                    fonts,
-                    hashes: OnceLock::new(),
-                };
-                (size, Arc::new(bucket))
-            }));
-    }
-
-    /// Locks the registry with every seeded font of `size` hashed into `claimed_hashes`, so a
-    /// duplicate check made under the returned guard sees them all. The hashing runs without the
-    /// registry lock held, and the bucket leaves the map in the critical section that inserts its
-    /// hashes. Each font goes through [`Self::memoized_hash`] with its seed-time signature:
-    /// without a memo or on a memo miss, a font that changed since seeding is hashed as found and
-    /// one that vanished is skipped, while a memo hit returns the stored hash without opening the
-    /// file.
-    fn lock_with_seeded_hashes(&self, size: u64) -> MutexGuard<'_, FontRegistryState> {
-        // Two statements on purpose: the temporary guard drops at the end of the first, before
-        // the lock is taken again below; folding them into one `let else` would self-deadlock.
-        let bucket = self.state.lock().unhashed_seeded.get(&size).cloned();
-        let Some(bucket) = bucket else {
-            // Never seeded, or already absorbed: `claimed_hashes` only grows.
-            return self.state.lock();
-        };
-        // `OnceLock` runs the hashing once; a concurrent caller blocks until it is done. A
-        // panicking initializer leaves the cell empty for the next caller to retry.
-        let hashes = bucket.hashes.get_or_init(|| {
-            bucket
-                .fonts
-                .iter()
-                .filter_map(|(path, sig)| self.memoized_hash(path, *sig))
-                .collect()
-        });
-        let mut state = self.state.lock();
-        state.unhashed_seeded.remove(&size);
-        state.claimed_hashes.extend(hashes.iter().cloned());
-        state
-    }
-
-    /// Content hash of `path`, served from the memo when `sig` matches. Hashing runs without
-    /// the memo lock held, since the memo is shared across registries.
-    fn memoized_hash(&self, path: &Path, sig: FileSignature) -> Option<String> {
-        if let Some(memo) = &self.hash_memo {
-            if let Some(hash) = memo.lock().get(path, sig) {
-                return Some(hash);
+            if !meta.is_file() {
+                continue;
             }
+            let size = meta.len();
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            state.claimed_name_size.insert((file_name, size));
+            state.unhashed_seeded.entry(size).or_default().push(path);
         }
-        let hash = hash_file(path).ok()?;
-        if let Some(memo) = &self.hash_memo {
-            memo.lock().put(path, sig, hash.clone());
-        }
-        Some(hash)
     }
 
-    /// The content hashes computed so far: every promoted font's, and those of the seeded
-    /// fonts whose size a promote has met. A seeded font is not hashed until a staged font of
-    /// its size is promoted, so until then its hash is absent here.
+    /// The content hashes computed so far.
     pub fn claimed_hashes(&self) -> HashSet<String> {
         self.state.lock().claimed_hashes.clone()
     }
 
-    /// Reserves a font by sanitized name and size, returning a claim whose staging path is in
-    /// `fonts_dir/.font_staging` (the same filesystem as the target), or `None` if the font is
-    /// already claimed.
+    /// Reserves a font by sanitized name and size, or returns `None` if already claimed.
     pub fn claim(&self, name: &str, size: u64) -> Option<FontClaim> {
         let identity = (safe_filename(name), size);
         let mut state = self.state.lock();
@@ -460,8 +239,6 @@ impl FontRegistry {
     }
 
     /// Validates, hashes, deduplicates, and atomically promotes a staged font into `fonts_dir`.
-    /// A duplicate drops the staged file and keeps its `(name, size)` reservation; a failure
-    /// removes it and releases the claim, and its reason is for the caller's Log Channel line.
     pub fn promote(&self, claim: &mut FontClaim) -> FontPromotion {
         let staged = match fs::metadata(&claim.staging_path) {
             Err(e) => Err(format!("could not read it: {e}")),
@@ -480,11 +257,15 @@ impl FontRegistry {
             }
         };
 
-        // Only a seeded font of the staged file's size can share its content.
-        let mut state = self.lock_with_seeded_hashes(size);
+        let mut state = self.state.lock();
+        if let Some(paths) = state.unhashed_seeded.remove(&size) {
+            for path in paths {
+                if let Ok(hash) = hash_file(&path) {
+                    state.claimed_hashes.insert(hash);
+                }
+            }
+        }
 
-        // A content duplicate keeps its (name, size) reservation, so later files carrying the
-        // same attachment skip extracting it.
         if state.claimed_hashes.contains(&file_hash) {
             let _ = fs::remove_file(&claim.staging_path);
             claim.released = true;
@@ -509,18 +290,11 @@ impl FontRegistry {
         }
 
         claim.promoted = true;
-        if let Some(memo) = &self.hash_memo {
-            if let Some(sig) = FileSignature::of(&target_path) {
-                memo.lock().put(&target_path, sig, file_hash.clone());
-            }
-        }
         state.claimed_hashes.insert(file_hash);
-
         FontPromotion::Promoted(target_path)
     }
 
-    /// `fonts_dir/name`, or when that is taken, a sibling disambiguated by the hash prefix
-    /// and, if needed, a counter.
+    /// `fonts_dir/name`, or a sibling disambiguated by hash prefix and counter when taken.
     fn vacant_target(&self, name: &str, file_hash: &str) -> PathBuf {
         let target = self.fonts_dir.join(name);
         if !target.exists() {
@@ -548,8 +322,7 @@ impl FontRegistry {
         candidate
     }
 
-    /// Releases a claim that is not yet promoted and deletes its staging file. Idempotent, and a
-    /// no-op on a promoted claim.
+    /// Releases a claim that is not yet promoted and deletes its staging file.
     pub fn release(&self, claim: &mut FontClaim) {
         if claim.promoted || claim.released {
             return;
@@ -563,8 +336,7 @@ impl FontRegistry {
     }
 }
 
-/// RAII guard that releases every claim still held when it drops. Take a claim out with
-/// [`FontClaimsGuard::pop`] to settle it yourself.
+/// RAII guard that releases every claim still held when it drops.
 pub struct FontClaimsGuard<'a> {
     registry: &'a FontRegistry,
     claims: Vec<(u32, FontClaim)>,

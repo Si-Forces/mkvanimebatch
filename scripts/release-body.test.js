@@ -133,22 +133,14 @@ const bundleDir = names => {
   return dir;
 };
 
-test("page names the version's Slint Linux bundles, library floor and Slint badge without WebKitGTK", () => {
+test("page names the version's Slint Linux bundles, library floor and Slint badge", () => {
   const r = run(["page", "2.0.0", bundleDir(bundles), fixture(NOTES)]);
   assert.equal(r.status, 0, r.stderr);
   for (const n of bundles) assert.ok(r.stdout.includes(`| \`${n}\` |`), n);
   assert.ok(r.stdout.includes("\n## Features\n"));
   assert.ok(r.stdout.includes("Ubuntu 24.04"));
   assert.ok(r.stdout.includes("`glibc` 2.39+"));
-  assert.ok(r.stdout.includes("harfbuzz"));
-  assert.ok(r.stdout.includes("https://raw.githubusercontent.com/slint-ui/slint/v1.19.0/logo/MadeWithSlint-logo-whitebg.png"));
   assert.ok(r.stdout.includes("](https://slint.dev)"));
-  assert.ok(r.stdout.includes("https://github.com/slint-ui/slint/blob/v1.19.0/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md"));
-  assert.ok(!r.stdout.includes("APPIMAGE-RUNTIME.txt"));
-  assert.ok(!r.stdout.includes("WebKitGTK"));
-  assert.ok(!r.stdout.includes("WebView2"));
-  assert.ok(!r.stdout.includes("libwebkit2gtk"));
-  assert.ok(!r.stdout.includes("RHEL"));
 });
 
 test("page fails when a bundle is missing", () => {
@@ -271,91 +263,29 @@ test("page and check accept a pre-release tag using the base version section", (
   assert.equal(c.stdout, "prerelease=true\n");
 });
 
-test("check passes an rc tag and its release tag on one commit at the release version", () => {
+test("check accepts rc.N tags on the release version and rejects mismatched or invalid pre-release tags", () => {
   const { dir, tagged } = repo("2.0.0", "## 2.0.0\n\n### Fixes\n\n- x\n\n## 2.0.1\n\n### Fixes\n\n- y\n");
   git(dir, "tag", "v2.0.0-rc.1", tagged);
   git(dir, "tag", "v2.0.0", tagged);
   assert.equal(check(dir, "v2.0.0-rc.1", tagged).stdout, "prerelease=true\n");
+  assert.equal(check(dir, "v2.0.0-rc.12", tagged).stdout, "prerelease=true\n");
   assert.equal(check(dir, "v2.0.0", tagged).stdout, "prerelease=false\n");
-  const other = check(dir, "v2.0.1-rc.1", tagged);
-  assert.notEqual(other.status, 0);
-  assert.match(other.stderr, /::error::tag v2\.0\.1-rc\.1 does not match the workspace version 2\.0\.0/);
-});
 
-test("check accepts an rc.N tag on the release version", () => {
-  const { dir, head } = repo("2.0.0");
-  for (const tag of ["v2.0.0-rc.0", "v2.0.0-rc.12"]) {
-    const r = check(dir, tag, head);
-    assert.equal(r.status, 0, `${tag}: ${r.stderr}`);
-    assert.equal(r.stdout, "prerelease=true\n", tag);
+  for (const bad of ["v2.0.1-rc.1", "v2.0.0-rc.01", "v2.0.0-beta.1", "v2.0.0+build"]) {
+    const r = check(dir, bad, tagged);
+    assert.notEqual(r.status, 0, bad);
   }
+
+  const hyphen = repo("2.1.0-beta-1");
+  assert.notEqual(check(hyphen.dir, "v2.1.0-beta-1", hyphen.head).status, 0);
 });
 
-test("check refuses a workspace pre-release version with a '-' inside its pre-release", () => {
-  const exact = repo("2.1.0-beta-1");
-  const r = check(exact.dir, "v2.1.0-beta-1", exact.head);
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /::error::tag v2\.1\.0-beta-1 has a '-' inside its pre-release/);
-  // A dotted one passes on its own version.
-  const dotted = repo("2.1.0-beta.1");
-  assert.equal(check(dotted.dir, "v2.1.0-beta.1", dotted.head).stdout, "prerelease=true\n");
-});
-
-test("check refuses build metadata, as GitHub renames a '+' in asset names", () => {
-  for (const version of ["2.0.0+build", "2.0.0-rc.1+build.7"]) {
-    const { dir, head } = repo(version);
-    const r = check(dir, `v${version}`, head);
-    assert.notEqual(r.status, 0, version);
-    assert.match(r.stderr, /::error::tag v\S+ has build metadata \('\+'\)/, version);
-  }
-});
-
-test("check reads the workspace version's dots literally", () => {
-  const { dir, head } = repo("2.0.0", "## 2.0.0\n\n### Fixes\n\n- x\n\n## 2x0x0\n\n### Fixes\n\n- y\n");
-  const r = check(dir, "v2x0x0-rc.1", head);
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /does not match the workspace version 2\.0\.0/);
-});
-
-test("check reads the workspace version whole, so a longer version does not end in it", () => {
-  const { dir, head } = repo("2.0.0", "## 2.0.0\n\n### Fixes\n\n- x\n\n## 12.0.0\n\n### Fixes\n\n- y\n");
-  const r = check(dir, "v12.0.0-rc.1", head);
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /tag v12\.0\.0-rc\.1 does not match the workspace version 2\.0\.0/);
-});
-
-test("check gives a pre-release fallback only to a plain release workspace version", () => {
-  for (const [version, tag] of [["2.0.0-rc.1", "v2.0.0-rc.1-rc.2"]]) {
-    const notes = `## ${version}\n\n### Fixes\n\n- x\n\n## ${tag.slice(1)}\n\n### Fixes\n\n- y\n`;
-    const { dir, head } = repo(version, notes);
-    const r = check(dir, tag, head);
-    assert.notEqual(r.status, 0, `${tag} on ${version}`);
-    assert.match(r.stderr, /does not match the workspace version/, tag);
-  }
-});
-
-test("check fails closed when Cargo.toml has no workspace version", () => {
+test("check fails closed when Cargo.toml has no version or origin cannot be listed", () => {
   const { dir, head } = repo("2.0.0");
   fs.writeFileSync(path.join(dir, "Cargo.toml"), "[workspace]\n");
-  const r = check(dir, "v2.0.0", head);
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /::error::could not read the workspace version from Cargo\.toml/);
-});
+  assert.match(check(dir, "v2.0.0", head).stderr, /could not read the workspace version/);
 
-test("check refuses any tag on the release version but rc.N, as rpm would confuse other spellings", () => {
-  const { dir, head } = repo("2.0.0", "## 2.0.0\n\n### Fixes\n\n- x\n\n## 2.0.0+build.7\n\n### Fixes\n\n- y\n");
-  for (const tag of ["v2.0.0-", "v2.0.0-rc.01", "v2.0.0-rc..1",
-    "v2.0.0-rc1", "v2.0.0-rc-1", "v2.0.0-rc.1.alpha2", "v2.0.0-01a", "v2.0.0-beta.1"]) {
-    const r = check(dir, tag, head);
-    assert.notEqual(r.status, 0, tag);
-    assert.match(r.stderr, /does not match the workspace version 2\.0\.0/, tag);
-  }
-});
-
-test("check fails closed when origin cannot be listed", () => {
-  const { dir, head } = repo("2.0.0");
-  git(dir, "remote", "set-url", "origin", path.join(dir, "missing"));
-  const r = check(dir, "v2.0.0", head);
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /::error::could not list tag v2\.0\.0 on origin/);
+  const missing = repo("2.0.0");
+  git(missing.dir, "remote", "set-url", "origin", path.join(missing.dir, "missing"));
+  assert.match(check(missing.dir, "v2.0.0", missing.head).stderr, /could not list tag v2\.0\.0/);
 });

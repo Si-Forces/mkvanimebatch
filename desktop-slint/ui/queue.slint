@@ -1,21 +1,12 @@
-// Redesign C's episode list (ported from the retired Tauri app (v1.1.0)). Layout and bindings
-// only: the host maps every row and the header (desktop-slint/src/queue.rs) and does what the
-// controls ask.
+// Episode queue pane: header, filter chips, virtualized episode rows, and status cards.
 import { ListView } from "std-widgets.slint";
-import { Surface, Theme } from "theme.slint";
-import { Focus, Pressable, TipArea } from "focus.slint";
+import { ClickArea, Surface, Theme } from "theme.slint";
 
 export enum Mode { remux, extract }
-
 export enum QueueFilter { all, todo, done, failed }
-
 export enum RowTone { info, ok, err, mute }
-
-// The status mark beside the label.
 export enum RowMark { none, ring, spin, ok, err }
 
-// EpRow copies the fields its cached body draws in a change handler (`update-row`): a new field
-// drawn there needs copying too, or each patch draws the row's layer again.
 export struct QueueRow {
     id: string,
     num: string,
@@ -23,27 +14,14 @@ export struct QueueRow {
     meta: string,
     meta-error: bool,
     label: string,
-    // What the status column measures in place of `label`: a processing row's digit shape, else
-    // the label itself (`queue::map_rows`).
-    label-shape: string,
     tone: RowTone,
     mark: RowMark,
-    // Percent, for the ring's arc.
     progress: float,
-    // The status hover text.
-    title: string,
     selected: bool,
-    // Whether the filter shows the row; a hidden row stays in the model with no height.
     shown: bool,
-    // The header of the row's release, and how many rows of its run the filter shows, when the
-    // queue spans more than one release; `opens`: the row starts the run, with the header above.
     head: string,
     head-count: int,
     opens: bool,
-    // The shown rows before and after it, where Tab and Shift+Tab go from its controls (-1 for
-    // none, and on a hidden row).
-    prev: int,
-    next: int,
 }
 
 export struct QueueHead {
@@ -52,19 +30,13 @@ export struct QueueHead {
     crumbs-end: string,
     filter: QueueFilter,
     filter-empty: bool,
-    // The card shown instead of the rows: its texts, its button (none when empty) and a spinner.
     card-shown: bool,
     card-title: string,
     card-text: string,
     card-action: string,
     card-spinner: bool,
     selection-locked: bool,
-    // The row the Episode Inspector shows.
     inspected: string,
-    // The first and the last row the filter shows (-1 for none): where Tab enters the list from
-    // the controls above it, and Shift+Tab from those after it.
-    first: int,
-    last: int,
 }
 
 export struct QueueCounts {
@@ -74,18 +46,11 @@ export struct QueueCounts {
     failed: int,
 }
 
-// The spinning rings' turn, one for all of them: still under Reduce motion, as style.css's
-// prefers-reduced-motion stops .ep-ring and .scan-spinner. Read only while a ring spins, so the
-// window draws no frame for it otherwise.
-export global Spin {
-    out property <angle> turn: Theme.reduce-motion ? 0deg : mod(animation-tick(), 1100ms) / 1100ms * 360deg;
-    // .scan-spinner's: a turn a second.
-    out property <angle> scan-turn: Theme.reduce-motion ? 0deg : mod(animation-tick(), 1000ms) / 1000ms * 360deg;
+global Spin {
+    out property <angle> turn: mod(animation-tick(), 1100ms) / 1100ms * 360deg;
+    out property <angle> scan-turn: mod(animation-tick(), 1000ms) / 1000ms * 360deg;
 }
 
-// The status ring (.ep-ring): a track and the progress arc, or a spinning quarter. Its paths keep
-// their coordinates (`fit: preserve`, which takes no viewbox) so the 3px stroke fills 19px of the
-// 20px box instead of shrinking to the viewbox's inset.
 component Ring inherits Rectangle {
     in property <float> progress;
     in property <bool> spinning;
@@ -122,10 +87,6 @@ component Ring inherits Rectangle {
     }
 }
 
-// The scanning card's spinner (.scan-spinner): a 26px ring 3px wide, its top quarter (the
-// border-top between the corners' diagonals) in the info tone. Its paths keep their coordinates
-// (`fit: preserve`, which takes no viewbox), which already keep the stroke inside the 26px. The
-// default fit scales each path to its own bounds, so the quarter arc would drift off the ring.
 component ScanSpinner inherits Rectangle {
     width: 26px;
     height: 26px;
@@ -145,7 +106,6 @@ component ScanSpinner inherits Rectangle {
         stroke: Theme.info;
         stroke-width: 3px;
         transform-rotation: Spin.scan-turn;
-        // From -45deg to 45deg on the 11.5 radius: 13 ∓ 11.5 × sin 45deg.
         commands: "M 4.868 4.868 A 11.5 11.5 0 0 1 21.132 4.868";
     }
 }
@@ -155,18 +115,14 @@ component Glyph inherits Rectangle {
     in property <brush> stroke;
     width: 14px;
     height: 14px;
-    // Grow the Path by stroke-width so Slint's default fit (which insets the viewbox by
-    // stroke-width and offsets by stroke-width / 2) fits the 24-unit viewbox into the full 14px.
+
     Path {
-        x: -self.stroke-width / 2;
-        y: -self.stroke-width / 2;
-        width: parent.width + self.stroke-width;
-        height: parent.height + self.stroke-width;
+        width: 14px;
+        height: 14px;
         viewbox-width: 24;
         viewbox-height: 24;
         stroke: root.stroke;
-        // The SVG's 3 in its 24-unit viewbox.
-        stroke-width: 3px * 14 / 24;
+        stroke-width: 1.8px;
         stroke-line-cap: round;
         stroke-line-join: round;
         commands: root.glyph;
@@ -174,61 +130,39 @@ component Glyph inherits Rectangle {
     }
 }
 
-component ReorderButton inherits Pressable {
+component ReorderButton inherits ClickArea {
     in property <string> glyph;
-    // Applied on the leaf Path below rather than on this Pressable or its container: Slint 1.19's
-    // `Opacity::need_layer` gives an item whose content is more than one leaf an offscreen layer
-    // at any opacity but 1, even 0, every frame (#250).
-    in property <float> visual-opacity: 1.0;
     width: 22px;
     height: 18px;
     border-radius: 5px;
-    // The hover fill fades with the chevron.
-    background: self.hovered && self.enabled ? Theme.sel.with-alpha((Theme.sel.alpha / 255.0) * root.visual-opacity) : transparent;
+    background: self.hovered && self.enabled ? Theme.sel : transparent;
+    opacity: self.enabled ? 1 : Theme.disabled-opacity;
 
     Path {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        // At 0 the chevron is not drawn at all, rather than drawn transparent (above).
-        visible: root.visual-opacity > 0;
-        // Grow by stroke-width to cancel Slint's default-fit stroke inset (10px visual box).
-        width: 10px + self.stroke-width;
-        height: 10px + self.stroke-width;
+        width: 10px;
+        height: 10px;
         viewbox-width: 24;
         viewbox-height: 24;
         stroke: root.hovered && root.enabled ? Theme.fg : Theme.mute;
-        // The SVG's 3 in its 24-unit viewbox.
-        stroke-width: 3px * 10 / 24;
+        stroke-width: 1.5px;
         stroke-line-cap: round;
         stroke-line-join: round;
         commands: root.glyph;
-        opacity: root.visual-opacity * (root.enabled ? 1 : Theme.disabled-opacity);
         accessible-role: none;
     }
 }
 
-// .ep-group-head's height: a release's header over its first row, and the copy pinned at the
-// list's top. The tests and the queue bench repeat it as 34.0.
-global ListMetrics {
-    out property <length> head-height: 34px;
-}
-
-// A release's header (.ep-group-head): its name and how many rows of its run the filter shows.
 component GroupHead inherits Rectangle {
     in property <string> text;
     in property <int> count;
-    // The copy pinned at the list's top: a click on it reaches no row. Only the row's own header
-    // is read out (its instance's label).
-    in property <bool> pinned;
-    // .ep-group-head: 12px of padding above the 11px line (× 1.45), 6px below.
-    height: ListMetrics.head-height;
-    // Square at the top, as style.css's `border-radius: 0 0 10px 10px`.
-    border-top-left-radius: 0px;
-    border-top-right-radius: 0px;
+
+    height: 34px;
     border-bottom-left-radius: 10px;
     border-bottom-right-radius: 10px;
-    if root.pinned: TouchArea { }
     background: Theme.head;
+
     HorizontalLayout {
         padding-top: 12px;
         padding-bottom: 6px;
@@ -236,317 +170,144 @@ component GroupHead inherits Rectangle {
         padding-right: 8px;
         Text {
             text: root.text;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.mute;
             font-size: 11px;
             font-weight: 600;
             letter-spacing: 0.66px;
-            line-height-factor: Theme.lh-body;
             vertical-alignment: center;
             overflow: elide;
-            accessible-role: none;
+            horizontal-stretch: 1;
         }
         Text {
             text: root.count;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.mute;
             font-size: 11px;
             font-weight: 600;
-            line-height-factor: Theme.lh-body;
-            horizontal-alignment: right;
             vertical-alignment: center;
-            accessible-role: none;
         }
     }
 }
 
-// The release header pinned at the list's top: its text and count, none when `text` is empty;
-// `y`, the place of the row that pins it, so a row laid out anew reports it again (without it
-// a scroll that brings back the same text, count and row index pins nothing: tested); `row`, its
-// index in the rows, so a header whose row was replaced (another folder) is no longer shown.
-struct PinnedHead {
-    text: string,
-    count: int,
-    y: length,
-    row: int,
-}
-
-struct EpisodeText {
-    num: string,
-    name: string,
-    meta: string,
-    meta-error: bool,
-    selected: bool,
-}
-
-// One row (.ep-row) with the release header above it when it starts a run.
 component EpRow inherits Rectangle {
     in property <QueueRow> item;
     in property <bool> inspected;
     in property <bool> locked;
-    // A filter shows: the order cannot change.
     in property <bool> filtered;
-    // Names the row's controls for `Focus.restore`: the mode and the row's id.
-    in property <string> key;
-    // The row's index in the list's rows.
-    in property <int> index;
-    // The list's scroll offset (negative going down), against which the row finds the list's top.
-    in property <length> scroll;
     callback toggle();
     callback pick();
     callback move-up();
     callback move-down();
-    // Tab off its last control, or Shift+Tab off its first, to the shown row `row`.
-    callback tab-to(row: int, forward: bool);
-    // A control of the row took the focus from the keyboard: the row scrolls into view, below
-    // the release header pinned at the list's top, if any (`under-pin`: the row's body starts
-    // within the 34px that header covers).
-    callback scroll-into-view(under-pin: bool);
 
-    // Progress updates replace the QueueRow. Copy the text, status and width-measuring fields
-    // separately so progress ticks don't invalidate the filename layer or resize the pick column,
-    // unless the label's digit shape changes.
-    property <EpisodeText> episode-text;
-    property <string> status-label;
-    property <string> status-measure;
-    property <RowMark> status-mark;
-    property <length> status-mark-width;
-    property <RowTone> status-tone;
-    function update-row() {
-        let item = self.item;
-        self.episode-text = {
-            num: item.num,
-            name: item.name,
-            meta: item.meta,
-            meta-error: item.meta-error,
-            selected: item.selected,
-        };
-        self.status-label = item.label;
-        self.status-measure = item.label-shape;
-        self.status-mark = item.mark;
-        // Ring is 20px + 8px spacing; Glyph is 14px + 8px spacing.
-        self.status-mark-width = item.mark == RowMark.ring || item.mark == RowMark.spin ? 20px + 8px
-            : item.mark == RowMark.ok || item.mark == RowMark.err ? 14px + 8px
-            : 0px;
-        self.status-tone = item.tone;
-    }
-    init => { self.update-row(); }
-    changed item => { self.update-row(); }
-
-    // The row spans the list's top edge: its run's header pins there (`position: sticky`), unless
-    // the row's own header shows whole at the top. One comparison per row laid out, on a scroll.
-    out property <PinnedHead> pinned: item.shown && item.head != ""
-        && self.y + root.scroll <= 0 && self.y + self.height + root.scroll > 0
-        && !(item.opens && self.y + root.scroll >= 0)
-        ? { text: item.head, count: item.head-count, y: self.y, row: root.index } : { text: "", count: 0, y: 0, row: -1 };
-
-    property <length> head-height: item.opens ? ListMetrics.head-height : 0px;
-    property <color> tone-color: status-tone == RowTone.info ? Theme.info
-        : status-tone == RowTone.ok ? Theme.ok
-        : status-tone == RowTone.err ? Theme.err
+    property <length> head-height: item.opens ? 34px : 0px;
+    property <color> tone-color: item.tone == RowTone.info ? Theme.info
+        : item.tone == RowTone.ok ? Theme.ok
+        : item.tone == RowTone.err ? Theme.err
         : Theme.mute;
-    // Not `visible`: on a ListView row's root it wraps the row, and the ListView then cannot
-    // place it. A hidden row has no height and draws nothing; a filter that hides every row makes
-    // the ListView make and lay out all of them, looking for one to fill its height with. The last
-    // shown row (no next) takes the list's 16px bottom padding (.list: 0 12px 16px) under it.
-    height: item.shown ? self.head-height + 52px + (item.next < 0 ? 16px : 0px) : 0px;
+
+    height: item.shown ? self.head-height + 52px : 0px;
 
     if item.shown && item.opens: GroupHead {
         x: 12px;
         y: 0;
         width: parent.width - 24px;
-        accessible-role: text;
-        accessible-label: root.item.head + " " + root.item.head-count;
         text: root.item.head;
         count: root.item.head-count;
     }
 
-    // The list's side padding (.list: 0 12px). Tab off the row's last control and Shift+Tab off
-    // its first go to the next or the previous shown row, which a ListView may not have made
-    // yet (out of view): the pane scrolls it in and hands it the focus. Within the row, and out
-    // of the list past its first or last shown row, Tab goes on as the window orders it.
-    if item.shown: FocusScope {
-        focus-on-click: false;
-        focus-on-tab-navigation: false;
-        capture-key-pressed(event) => {
-            // Slint moves no focus on Tab with Ctrl, Alt or Meta, so neither does a row.
-            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
-                return reject;
-            }
-            let back = event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift);
-            if !back && event.text == Key.Tab && root.item.next >= 0
-                && (root.locked || root.filtered ? pick.focused : down.focused) {
-                root.tab-to(root.item.next, true);
-                return accept;
-            }
-            if back && root.item.prev >= 0 && (root.locked ? pick.focused : check.focused) {
-                root.tab-to(root.item.prev, false);
-                return accept;
-            }
-            reject
+    if item.shown: body := TouchArea {
+        x: 12px;
+        y: root.head-height;
+        width: parent.width - 24px;
+        height: 52px;
+
+        Rectangle {
+            border-radius: 10px;
+            background: root.inspected ? Theme.accent-soft : body.has-hover ? Theme.hover : transparent;
+            border-width: root.inspected ? 1px : 0px;
+            border-color: Theme.accent-ring;
         }
 
-        body := TouchArea {
-            x: 12px;
-            y: root.head-height;
-            width: parent.width - 24px;
-            height: 52px;
-            // A row with a static status needs one texture. Keep the progress mark and keyboard
-            // focus outline out of that texture so they can repaint or clip as the row moves.
-            property <bool> cache-body: Surface.gpu && root.status-mark != RowMark.ring
-                && root.status-mark != RowMark.spin && !(Focus.keyboard && self.focus-within);
-            cache-rendering-hint: self.cache-body;
-            // A control of the row has the focus: Move up / Move down show (.ep-row:focus-within).
-            property <bool> focus-within: check.focused || pick.focused || up.focused || down.focused;
-            // Which of them has it: one taken from the keyboard scrolls the row into view, as a
-            // browser's focus does; not one a press took (the row would move under the pointer).
-            property <int> focused-control: check.focused ? 1
-                : pick.focused ? 2
-                : up.focused ? 3
-                : down.focused ? 4
-                : 0;
-            changed focused-control => {
-                if self.focused-control != 0 && Focus.keyboard {
-                    root.scroll-into-view(root.y + root.head-height + root.scroll < ListMetrics.head-height);
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 4px;
+            spacing: 10px;
+
+            VerticalLayout {
+                alignment: center;
+                ClickArea {
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 4px;
+                    background: root.item.selected ? Theme.accent : Theme.field;
+                    border-width: root.item.selected ? 0px : 1.5px;
+                    border-color: Theme.mute;
+                    opacity: root.locked ? Theme.disabled-opacity : 1;
+                    enabled: !root.locked;
+                    accessible-role: checkbox;
+                    accessible-checkable: true;
+                    accessible-checked: root.item.selected;
+                    accessible-label: "Include " + root.item.name;
+                    clicked => { root.toggle(); }
+
+                    if root.item.selected: Path {
+                        x: 3px;
+                        y: 3px;
+                        width: 10px;
+                        height: 10px;
+                        fit: preserve;
+                        commands: "M 1.5 5.2 L 4 7.7 L 8.5 2.5";
+                        stroke: Theme.accent-fg;
+                        stroke-width: 1.8px;
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                        accessible-role: none;
+                    }
                 }
             }
 
-            // Measure `label-shape` rather than the live `status-label`, so a progress tick dirties
-            // `status-width` and `pick.width` only when the label's digit shape changes, while
-            // resizes and status changes update synchronously with zero lag.
-            status-measure-text := Text {
-                x: 0;
-                y: 0;
-                visible: false;
-                text: root.status-measure;
-                font-size: 12px;
-                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                accessible-role: none;
-            }
-            // .ep-row column metrics: padding 10px left / 4px right, 10px gaps, 16px checkbox,
-            // 22px reorder column, 150px status max; the pick keeps its text's minimum (the number,
-            // the gap and the name's ellipsis). A layout's minimum doesn't depend on its width, so
-            // it can't cycle with the status width that sets the pick's.
-            property <length> pad-left: 10px;
-            property <length> pad-right: 4px;
-            property <length> gap: 10px;
-            property <length> check-width: 16px;
-            property <length> reorder-width: 22px;
-            property <length> pick-min-width: pick-text.min-width;
-            property <length> status-max-width: 150px;
-            property <length> pick-x: self.pad-left + self.check-width + self.gap;
-            property <length> reorder-x: self.width - self.pad-right - self.reorder-width;
-            property <length> fixed-width: self.pad-left + self.check-width + 3 * self.gap
-                + self.reorder-width + self.pad-right;
-            // Pick keeps at least `pick-min-width` when the row gets very narrow, letting status
-            // elide cleanly.
-            property <length> status-width: max(
-                0px,
-                min(
-                    self.status-max-width,
-                    min(
-                        root.status-mark-width + status-measure-text.preferred-width,
-                        max(0px, self.width - self.fixed-width - self.pick-min-width),
-                    ),
-                ),
-            );
-
-            Rectangle {
-                border-radius: 10px;
-                background: root.inspected ? Theme.accent-soft : body.has-hover ? Theme.hover : transparent;
-                border-width: root.inspected ? 1px : 0px;
-                border-color: Theme.accent-ring;
-            }
-
-            // The checkbox (.ep-select-check).
-            check := Pressable {
-                // Dimmed via leaf fill/border/Path alpha while locked so scrolling during
-                // a batch avoids an unbounded `save_layer` FBO per visible row.
-                property <float> dim: root.locked ? Theme.disabled-opacity : 1;
-                x: body.pad-left;
-                y: (parent.height - self.height) / 2;
-                width: body.check-width;
-                height: 16px;
-                border-radius: 4px;
-                background: root.episode-text.selected
-                    ? Theme.accent.with-alpha((Theme.accent.alpha / 255.0) * self.dim)
-                    : Theme.field.with-alpha((Theme.field.alpha / 255.0) * self.dim);
-                border-width: root.episode-text.selected ? 0px : 1.5px;
-                border-color: Theme.mute.with-alpha((Theme.mute.alpha / 255.0) * self.dim);
-                enabled: !root.locked;
-                cursor: default;
-                focus-key: "check:" + root.key;
-                accessible-role: checkbox;
-                accessible-checkable: true;
-                accessible-checked: root.item.selected;
-                accessible-label: "Include " + root.item.name + " in the batch";
-                clicked => { root.toggle(); }
-
-                if root.episode-text.selected: Path {
-                    width: 10px;
-                    height: 10px;
-                    fit: preserve;
-                    commands: "M 1.5 5.2 L 4 7.7 L 8.5 2.5";
-                    stroke: Theme.accent-fg;
-                    stroke-width: 1.8px;
-                    stroke-line-cap: round;
-                    stroke-line-join: round;
-                    opacity: check.dim;
-                    accessible-role: none;
-                }
-            }
-
-            // The pick (.ep-pick): number, name and meta line; it inspects the row. Read as the
-            // name, then the meta line; the webview's button also reads the row number. Placed
-            // directly from `body.width` and `body.status-width` so the name's cached layer tracks
-            // resizes and status width changes in the same frame without being dirtied by progress
-            // ticks.
-            pick := Pressable {
-                x: body.pick-x;
-                y: 0;
-                width: max(0px, parent.width - body.fixed-width - body.status-width);
-                height: parent.height;
+            ClickArea {
+                horizontal-stretch: 1;
+                min-width: 0px;
                 border-radius: 8px;
-                focus-key: "pick:" + root.key;
                 accessible-label: root.item.name;
-                accessible-description: root.item.meta;
                 clicked => { root.pick(); }
-                // Leaf Text opacity avoids an unbounded `save_layer` FBO on unselected rows.
-                pick-text := HorizontalLayout {
-                    x: 0;
-                    y: 0;
-                    width: parent.width;
-                    height: parent.height;
+
+                HorizontalLayout {
                     spacing: 12px;
-                    cache-rendering-hint: Surface.gpu && !body.cache-body;
                     Text {
                         width: 44px;
-                        text: root.episode-text.num;
+                        text: root.item.num;
+                        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                         color: Theme.fg;
-                        opacity: root.episode-text.selected ? 1 : 0.45;
+                        opacity: root.item.selected ? 1 : 0.45;
                         font-family: "Unbounded";
                         font-size: 17px;
                         font-weight: 700;
-                        // .ep-num's -0.02em.
                         letter-spacing: -0.34px;
                         vertical-alignment: center;
                         accessible-role: none;
                     }
                     VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         alignment: center;
                         Text {
-                            text: root.episode-text.name;
+                            text: root.item.name;
+                            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                             color: Theme.fg;
-                            opacity: root.episode-text.selected ? 1 : 0.45;
+                            opacity: root.item.selected ? 1 : 0.45;
                             font-weight: 600;
-                            line-height-factor: Theme.lh-body;
                             overflow: elide;
                             accessible-role: none;
                         }
                         Text {
-                            text: root.episode-text.meta;
-                            color: root.episode-text.meta-error ? Theme.err : Theme.path;
-                            opacity: root.episode-text.selected ? 1 : 0.45;
+                            text: root.item.meta;
+                            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                            color: root.item.meta-error ? Theme.err : Theme.path;
+                            opacity: root.item.selected ? 1 : 0.45;
                             font-size: 12px;
-                            line-height-factor: Theme.lh-body;
                             overflow: elide;
                             accessible-role: none;
                         }
@@ -554,108 +315,68 @@ component EpRow inherits Rectangle {
                 }
             }
 
-            // The status (.ep-status): the mark, then the label in the row's tone; its `title`
-            // the hover tooltip.
-            Rectangle {
-                x: body.reorder-x - body.gap - body.status-width;
-                y: 0;
-                width: body.status-width;
-                height: parent.height;
-                clip: true;
-                accessible-role: text;
-                accessible-label: root.item.label;
-                accessible-description: root.item.title;
-                HorizontalLayout {
-                    x: 0;
-                    y: 0;
-                    width: parent.width;
-                    height: parent.height;
-                    spacing: 8px;
-                    alignment: end;
-                    if root.status-mark == RowMark.ring || root.status-mark == RowMark.spin: VerticalLayout {
-                        alignment: center;
-                        Ring {
-                            progress: root.item.progress;
-                            spinning: root.status-mark == RowMark.spin;
-                        }
-                    }
-                    if root.status-mark == RowMark.ok || root.status-mark == RowMark.err: VerticalLayout {
-                        alignment: center;
-                        Glyph {
-                            stroke: root.tone-color;
-                            glyph: root.status-mark == RowMark.ok ? "M5 12.5l4.5 4.5L19 7.5" : "M6 6l12 12M18 6L6 18";
-                        }
-                    }
-                    Text {
-                        text: root.status-label;
-                        color: root.tone-color;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        accessible-role: none;
+            HorizontalLayout {
+                max-width: 150px;
+                spacing: 8px;
+                alignment: end;
+                if root.item.mark == RowMark.ring || root.item.mark == RowMark.spin: VerticalLayout {
+                    alignment: center;
+                    Ring {
+                        progress: root.item.progress;
+                        spinning: root.item.mark == RowMark.spin;
                     }
                 }
-                // Always made, off while the title is empty: a title that empties under the
-                // pointer hides its card (an `if` would destroy the area and leave it shown).
-                TipArea {
-                    tip: root.item.title;
-                    owner: "status:" + root.key;
+                if root.item.mark == RowMark.ok || root.item.mark == RowMark.err: VerticalLayout {
+                    alignment: center;
+                    Glyph {
+                        stroke: root.tone-color;
+                        glyph: root.item.mark == RowMark.ok ? "M5 12.5l4.5 4.5L19 7.5" : "M6 6l12 12M18 6L6 18";
+                    }
+                }
+                Text {
+                    text: root.item.label;
+                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                    color: root.tone-color;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
             }
 
-            // Move up / Move down (.ep-reorder): shown on hover or with a row control focused;
-            // while a filter shows, gone from the accessibility tree too, their width kept
-            // (style.css's `visibility: hidden`), and disabled, so no programmatic focus
-            // (`Focus.restore`, `follow-key`) reaches them: a hidden scope still takes it.
-            // They fade in and out over 150ms, as .ep-reorder's transition (which style.css's
-            // prefers-reduced-motion rule keeps).
-            reorder-box := Rectangle {
-                x: body.reorder-x;
-                y: 0;
-                width: body.reorder-width;
-                height: parent.height;
+            VerticalLayout {
+                width: 22px;
+                alignment: center;
                 visible: !root.filtered;
-                property <float> shown-opacity: body.has-hover || body.focus-within ? 1 : 0;
-                animate shown-opacity { duration: 150ms; easing: ease; }
-                VerticalLayout {
-                    alignment: center;
-                    up := ReorderButton {
-                        glyph: "M6 15l6-6 6 6";
-                        visual-opacity: reorder-box.shown-opacity;
-                        enabled: !root.locked && !root.filtered;
-                        focus-key: "up:" + root.key;
-                        accessible-label: "Move up";
-                        clicked => { root.move-up(); }
-                    }
-                    down := ReorderButton {
-                        glyph: "M6 9l6 6 6-6";
-                        visual-opacity: reorder-box.shown-opacity;
-                        enabled: !root.locked && !root.filtered;
-                        focus-key: "down:" + root.key;
-                        accessible-label: "Move down";
-                        clicked => { root.move-down(); }
-                    }
+                opacity: body.has-hover || up.focused || down.focused ? 1 : 0;
+                up := ReorderButton {
+                    glyph: "M6 15l6-6 6 6";
+                    enabled: !root.locked && !root.filtered;
+                    accessible-label: "Move up";
+                    clicked => { root.move-up(); }
+                }
+                down := ReorderButton {
+                    glyph: "M6 9l6 6 6-6";
+                    enabled: !root.locked && !root.filtered;
+                    accessible-label: "Move down";
+                    clicked => { root.move-down(); }
                 }
             }
         }
     }
 }
 
-// A filter chip (.chip): its label and how many rows it shows.
-component Chip inherits Pressable {
+component Chip inherits ClickArea {
     in property <string> label;
     in property <int> count;
     in property <bool> on;
-    // .chip: a 12px line (× 1.45) in 4px of padding and a 1px border.
-    height: 12px * 1.45 + 10px;
+
+    height: 28px;
     width: content.preferred-width + 24px;
-    border-radius: self.height / 2;
+    border-radius: 14px;
     background: on ? Theme.fg : Theme.sel;
     border-width: 1px;
     border-color: on ? Theme.fg : self.hovered ? Theme.mute : Theme.line;
     accessible-label: label + " " + count;
-    accessible-checkable: true;
-    accessible-checked: on;
 
     content := HorizontalLayout {
         x: 12px;
@@ -663,366 +384,194 @@ component Chip inherits Pressable {
         spacing: 4px;
         Text {
             text: root.label;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: root.on ? Theme.bg : Theme.mute;
             font-size: 12px;
             font-weight: 500;
             vertical-alignment: center;
-            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             accessible-role: none;
         }
         Text {
             text: root.count;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: root.on ? Theme.bg : Theme.mute;
             font-size: 12px;
             font-weight: 500;
             vertical-alignment: center;
-            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             accessible-role: none;
         }
     }
 }
 
-// A text button (.link-btn).
-export component LinkButton inherits Pressable {
+export component LinkButton inherits ClickArea {
     in property <string> text;
     width: label.preferred-width + 8px;
-    // .link-btn: a 12px line (× 1.45) in 4px of padding.
-    height: 12px * 1.45 + 8px;
+    height: 26px;
     border-radius: 6px;
     accessible-label: text;
+
     label := Text {
         text: root.text;
+        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
         color: Theme.accent;
         opacity: root.enabled ? 1 : Theme.disabled-opacity;
         font-size: 12px;
         font-weight: 600;
+        horizontal-alignment: center;
         vertical-alignment: center;
-        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
         accessible-role: none;
     }
 }
 
-// The accent button (.btn.btn-accent).
-component AccentButton inherits Pressable {
+component AccentButton inherits ClickArea {
     in property <string> text;
     width: label.preferred-width + 36px;
     height: 36px;
-    border-radius: self.height / 2;
+    border-radius: 18px;
     background: Theme.accent;
     opacity: self.enabled ? 1 : Theme.disabled-opacity;
     accessible-label: text;
+
     label := Text {
         text: root.text;
+        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
         color: Theme.accent-fg;
         font-weight: 700;
-        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+        horizontal-alignment: center;
+        vertical-alignment: center;
         accessible-role: none;
     }
 }
 
-// One mode's list pane (.main): the list header, the filters, then the rows or a card.
 export component QueuePane inherits Rectangle {
     in property <QueueHead> head;
     in property <QueueCounts> counts;
     in property <[QueueRow]> rows;
-    // A start or a job holds the batch: the selection hint says so (html.job-locked).
     in property <bool> busy;
-    // That, or a Run not answered yet: the card's Open folder is locked.
-    in property <bool> locked;
-    // A row picked for the Episode Inspector whose Inspect is not answered yet: marked at once.
-    in property <string> pending-inspect;
+    in-out property <length> list-scroll;
     callback set-selected(id: string, selected: bool);
     callback set-all-selected(selected: bool);
     callback reorder(id: string, up: bool);
     callback inspect(id: string);
     callback set-filter(filter: QueueFilter);
     callback open-folder();
-    // The list's scroll offset (negative going down), kept by the window per mode.
-    in-out property <length> list-scroll;
-    // The mode, which names the pane's controls for `Focus.restore` apart from the other pane's.
-    in property <string> name;
 
-    // Scrolls the list so row `row` heads it (queue-view.js `revealRelease`; row 0 for the top, as
-    // the folder's Library entry and a card put it), or as near as the end of the list lets it.
-    // `ensure-row-visible` puts a row above the viewport at its top edge, measuring the rows it
-    // lays out, where a scroll offset (even 0, after the rows were replaced) is placed by the
-    // ListView's estimated row height: so the list first moves past every row. It measures only
-    // once the list laid out a row with a height: after a filter that hid every row, its content
-    // has none (`content-height` 0) and the row would land at the bottom, so the reveal waits for
-    // the layout that shows the rows again (`changed content-height` below), in that same frame.
-    // A reveal that leaves the list where it was (the last release again, at the list's end)
-    // moves no row across the top, so none reports its header again: it keeps the one pinned.
     public function reveal(row: int) {
-        let scroll = root.list-scroll;
-        let head = root.pinned-head;
-        let by = root.pinned-by;
-        root.unpin();
-        root.reveal-pending = -1;
-        if row < 0 || row >= root.rows.length {
-            root.list-scroll = 0;
-            return;
-        }
-        if list.content-height <= 0 {
-            root.reveal-pending = row;
-            return;
-        }
-        // Past the end of every row: none is taller than `tallest-row`.
-        root.list-scroll = -root.rows.length * root.tallest-row;
-        list.ensure-row-visible(row, ScrollBehavior.instant);
-        if root.list-scroll == scroll {
-            root.pinned-head = head;
-            root.pinned-by = by;
+        if row >= 0 && row < root.rows.length {
+            list.ensure-row-visible(row, ScrollBehavior.instant);
+        } else {
+            root.list-scroll = 0px;
         }
     }
 
-    // Scrolls shown row `row` fully into view. A row above the list's top lands at its top edge,
-    // under the release header pinned there (34px) when the row has one (a queue of more than one
-    // release), so going up (`up`) the shown row before it is scrolled in first: the row lands
-    // below that one, which is taller than the header. With no header it stays at the edge. The
-    // two calls run before a layout, so for a row not made yet the landing is an estimate, which
-    // the row's keyboard focus (`under-pin`) corrects on the laid-out rows.
-    function show-row(row: int, up: bool) {
-        if up && root.rows[row].head != "" && root.rows[row].prev >= 0 {
-            list.ensure-row-visible(root.rows[row].prev, ScrollBehavior.instant);
-        }
-        list.ensure-row-visible(row, ScrollBehavior.instant);
-    }
-
-    // Hands the focus to shown row `row`, scrolled into view: to its first control going forward,
-    // its last going back. Made already, it takes the focus back (`Focus.restore`); out of view,
-    // as its row is made (`Focus.follow-key`).
-    function hand-focus(row: int, forward: bool) {
-        let key = (forward ? root.first-control : root.last-control) + root.name + ":"
-            + root.rows[row].id;
-        root.show-row(row, !forward);
-        Focus.restore(key);
-        // Last: at 45cb2b3 the generated Rust moves a local set into a global's property, so a
-        // later read of `key` would not compile.
-        Focus.follow-key = key;
-    }
-    // A row's first and last control that takes the focus: its checkbox and Move down, unless
-    // locked (the checkbox) or a filter shows (Move up / Move down).
-    property <string> first-control: root.head.selection-locked ? "pick:" : "check:";
-    property <string> last-control: root.head.selection-locked || root.filtered ? "pick:" : "down:";
-    // Tab can enter the list: no card covers it, the filter shows a row, and no sheet or dialog
-    // makes it inert.
-    property <bool> enterable: !root.head.card-shown && root.head.first >= 0 && Focus.modal == 0;
-
-    // A filter chip clicked: the filter wins over a reveal still waiting for its layout.
-    function filter(filter: QueueFilter) {
-        root.reveal-pending = -1;
-        root.set-filter(filter);
-    }
-
-    // The row a reveal waits to scroll to, or -1.
-    property <int> reveal-pending: -1;
-    // EpRow at its tallest: a release head over the list's last row, with the 16px under it.
-    property <length> tallest-row: ListMetrics.head-height + 52px + 16px;
-    // The row marked as inspected: the one picked, until its Inspect is answered.
-    out property <string> marked: pending-inspect != "" ? pending-inspect : head.inspected;
-
-    // The release header pinned at the list's top, and the row instance that pinned it: rows
-    // report it as they cross the top (in no set order), and only the one that pinned it unpins
-    // it. A ListView keeps its row instances as it scrolls, so each is numbered once, when made.
-    // New rows (another folder) make new instances, and the old one never unpins: the header shows
-    // only while the row it names still belongs to that release.
-    property <PinnedHead> pinned-head;
-    // The pinned header's text (empty for none shown) and count, for the host's tests. An index
-    // past the rows (a smaller folder's) reads a default row, whose empty head never matches:
-    // `pin` keeps only a non-empty head.
-    out property <string> pinned-text: !root.head.card-shown && root.list-scroll < 0
-        && root.pinned-head.row >= 0 && root.rows[root.pinned-head.row].head == root.pinned-head.text
-        ? root.pinned-head.text : "";
-    out property <int> pinned-count: root.pinned-text == "" ? 0 : root.pinned-head.count;
-    property <int> pinned-by: -1;
-    property <int> rows-made;
-    // The first rows made after a reset disarm `Focus.follow-key` (this handler runs once that
-    // pass made them): a moved episode's row not made then (scrolled out) or disabled takes no
-    // focus when a scroll makes it later. A Tab hand-off (`hand-focus`) arms it after that, for
-    // the row its scroll makes.
-    changed rows-made => {
-        Focus.follow-key = "";
-    }
-    // The rows were replaced (the instance that pinned the header is gone without unpinning it,
-    // and a same-folder reset keeps the heads `pinned-text` checks), or a reveal puts a row at the
-    // top: the rows made, or moved across the top, report again.
-    public function unpin() {
-        root.pinned-head = { text: "", count: 0, y: 0, row: -1 };
-        root.pinned-by = -1;
-    }
-    function pin(instance: int, head: PinnedHead) {
-        if head.text != "" {
-            root.pinned-head = head;
-            root.pinned-by = instance;
-        } else if root.pinned-by == instance {
-            root.pinned-head = { text: "", count: 0, y: 0, row: -1 };
-            root.pinned-by = -1;
-        }
-    }
     property <bool> filtered: head.filter != QueueFilter.all;
-    // Theme.content fill is baked into app.slint's cached wallpaper layer.
 
     VerticalLayout {
-        // The list header (.list-head): its own height; the list or the card takes the rest.
         VerticalLayout {
             vertical-stretch: 0;
-            cache-rendering-hint: Surface.gpu;
             padding-left: 20px;
             padding-right: 20px;
             padding-top: 16px;
             padding-bottom: 10px;
             spacing: 10px;
-            HorizontalLayout {
-                spacing: 12px;
+
+            Text {
+                text: root.head.title;
+                color: Theme.fg;
+                font-size: 18px;
+                font-weight: 700;
+                wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
+                min-width: 0px;
+            }
+
+            if root.head.crumbs-end != "": HorizontalLayout {
+                alignment: start;
                 Text {
-                    text: root.head.title;
-                    color: Theme.fg;
-                    font-size: 18px;
-                    font-weight: 700;
-                    line-height-factor: Theme.lh-body;
-                    // At a space, else anywhere, as .release-title's overflow-wrap: anywhere: a
-                    // folder name may have no space to break at. `text-wrap: balance` has no
-                    // counterpart.
-                    wrap: word-wrap;
-                    // Not its longest word's width: the list's width is the header's.
-                    min-width: 0px;
                     horizontal-stretch: 1;
+                    text: root.head.crumbs-lead;
+                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                    color: Theme.path;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.head.crumbs-end;
+                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                    color: Theme.fg;
+                    font-size: 12px;
+                    font-weight: 600;
+                    overflow: elide;
                 }
             }
-            // The whole path on hover, as the crumbs' `title`: they elide.
-            if root.head.crumbs-end != "": Rectangle {
-                HorizontalLayout {
-                    alignment: start;
-                    // An overflow shrinks only the stretching lead, down to its ellipsis, before the
-                    // leaf: the leaf keeps its width while the lead elides.
-                    Text {
-                        horizontal-stretch: 1;
-                        text: root.head.crumbs-lead;
-                        color: Theme.path;
-                        font-size: 12px;
-                        line-height-factor: Theme.lh-crumbs;
-                        overflow: elide;
-                    }
-                    Text {
-                        text: root.head.crumbs-end;
-                        color: Theme.fg;
-                        font-size: 12px;
-                        line-height-factor: Theme.lh-crumbs;
-                        font-weight: 600;
-                        overflow: elide;
-                    }
-                }
-                TipArea {
-                    tip: root.head.crumbs-lead + root.head.crumbs-end;
-                    owner: "head-crumbs:" + root.name;
-                }
-            }
-            // .list-tools: the chips, then Select all / None at the end, wrapping in a narrow list.
+
             FlexboxLayout {
                 spacing: 6px;
                 alignment: stretch;
                 cross-axis-alignment: center;
                 Chip {
                     label: "All";
-                    focus-key: root.name + ":" + self.label;
                     count: root.counts.all;
                     on: root.head.filter == QueueFilter.all;
-                    clicked => { root.filter(QueueFilter.all); }
+                    clicked => { root.set-filter(QueueFilter.all); }
                 }
                 Chip {
                     label: "To do";
-                    focus-key: root.name + ":" + self.label;
                     count: root.counts.todo;
                     on: root.head.filter == QueueFilter.todo;
-                    clicked => { root.filter(QueueFilter.todo); }
+                    clicked => { root.set-filter(QueueFilter.todo); }
                 }
                 Chip {
                     label: "Done";
-                    focus-key: root.name + ":" + self.label;
                     count: root.counts.done;
                     on: root.head.filter == QueueFilter.done;
-                    clicked => { root.filter(QueueFilter.done); }
+                    clicked => { root.set-filter(QueueFilter.done); }
                 }
                 Chip {
                     label: "Failed";
-                    focus-key: root.name + ":" + self.label;
                     count: root.counts.failed;
                     on: root.head.filter == QueueFilter.failed;
-                    clicked => { root.filter(QueueFilter.failed); }
+                    clicked => { root.set-filter(QueueFilter.failed); }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 LinkButton {
                     text: "Select all";
-                    focus-key: root.name + ":" + self.text;
                     enabled: !root.head.selection-locked;
                     clicked => { root.set-all-selected(true); }
                 }
                 LinkButton {
                     text: "None";
-                    focus-key: root.name + ":" + self.text;
                     enabled: !root.head.selection-locked;
                     clicked => { root.set-all-selected(false); }
                 }
             }
+
             Text {
                 text: root.busy ? "Selection is locked while the batch runs." : "Tick episodes to include them. Click a row to inspect it.";
                 color: Theme.mute;
                 font-size: 12px;
-                line-height-factor: Theme.lh-body;
-                // Wraps in a narrow list, as the webview's hint does.
-                wrap: word-wrap;
+                wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
             }
         }
+
         Rectangle {
             height: 1px;
             background: Theme.line;
         }
 
-        // The rows, or a card over the hidden list. The list stays made, so the host can scroll
-        // it to a row (`reveal`).
         Rectangle {
             vertical-stretch: 1;
-            // Where Tab enters the list from the controls above it: the first shown row takes
-            // the focus, as the webview's first row in the DOM does, even with the list scrolled
-            // (Tab would take the first row made). Shift+Tab passes it.
-            FocusScope {
-                width: 0px;
-                height: 0px;
-                focus-on-click: false;
-                focus-on-tab-navigation: root.enterable && !Focus.backward;
-                focus-gained => { root.hand-focus(root.head.first, true); }
-            }
+
             list := ListView {
                 accessible-label: "Episodes";
-                // The pane's own width, set from the window (app.slint): the same value as
-                // `parent.width` here, without a dependency on the layout the list head changes.
-                width: root.width;
+                width: parent.width;
                 height: parent.height;
                 visible: !root.head.card-shown;
                 content-y <=> root.list-scroll;
-                changed content-height => {
-                    if root.reveal-pending >= 0 && self.content-height > 0 {
-                        root.reveal(root.reveal-pending);
-                    }
-                }
-                for row[index] in root.rows: EpRow {
-                    property <int> instance;
-                    // A row made already across the top reports it too: `changed` misses a first value.
-                    init => {
-                        self.instance = root.rows-made;
-                        root.rows-made += 1;
-                        root.pin(self.instance, self.pinned);
-                    }
+                for row in root.rows: EpRow {
                     item: row;
-                    index: index;
-                    inspected: row.id == root.marked;
+                    inspected: row.id == root.head.inspected;
                     locked: root.head.selection-locked;
                     filtered: root.filtered;
-                    key: root.name + ":" + row.id;
-                    scroll: root.list-scroll;
-                    changed pinned => { root.pin(self.instance, self.pinned); }
-                    tab-to(to, forward) => { root.hand-focus(to, forward); }
-                    scroll-into-view(under-pin) => { root.show-row(index, under-pin); }
                     toggle => { root.set-selected(row.id, !row.selected); }
                     pick => { root.inspect(row.id); }
                     move-up => { root.reorder(row.id, true); }
@@ -1030,37 +579,10 @@ export component QueuePane inherits Rectangle {
                 }
             }
 
-            // Where Shift+Tab enters the list from the controls after it: the last shown row takes
-            // the focus, not the last one made. Tab passes it.
-            FocusScope {
-                width: 0px;
-                height: 0px;
-                focus-on-click: false;
-                focus-on-tab-navigation: root.enterable && Focus.backward;
-                focus-gained => { root.hand-focus(root.head.last, false); }
-            }
-
-            // The pinned header (style.css's sticky .ep-group-head), over the rows at the list's
-            // top; a click on it reaches no row. Read out once, by the row's own header.
-            if root.pinned-text != "": GroupHead {
-                x: 12px;
-                y: 0;
-                width: parent.width - 24px;
-                pinned: true;
-                // Read out once, by the row's own header.
-                accessible-role: none;
-                text: root.pinned-head.text;
-                count: root.pinned-head.count;
-            }
-
-            // .empty-state-card: at most 340px wide, centred; the folder icon, or the spinner
-            // while scanning. Its 48px margin is vertical only; at the sides the list's own 12px
-            // padding is all (`margin: 48px auto`, `.list`'s `padding: 0 12px 16px`).
             if root.head.card-shown: HorizontalLayout {
                 width: parent.width;
                 height: parent.height;
                 padding-top: 48px;
-                padding-bottom: 48px;
                 padding-left: 12px;
                 padding-right: 12px;
                 alignment: center;
@@ -1080,8 +602,7 @@ export component QueuePane inherits Rectangle {
                             viewbox-width: 24;
                             viewbox-height: 24;
                             stroke: Theme.mute;
-                            // The SVG's 1.8 in its 24-unit viewbox: a Path's stroke is not scaled.
-                            stroke-width: 1.8px * 28 / 24;
+                            stroke-width: 2px;
                             stroke-line-join: round;
                             commands: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
                             accessible-role: none;
@@ -1092,14 +613,12 @@ export component QueuePane inherits Rectangle {
                         color: Theme.fg;
                         font-size: 15px;
                         font-weight: 700;
-                        line-height-factor: Theme.lh-body;
                         horizontal-alignment: center;
                         wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                     }
                     Text {
                         text: root.head.card-text;
                         color: Theme.mute;
-                        line-height-factor: Theme.lh-body;
                         horizontal-alignment: center;
                         wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                     }
@@ -1107,10 +626,8 @@ export component QueuePane inherits Rectangle {
                         alignment: center;
                         padding-top: 6px;
                         AccentButton {
-                            // The mode's, as each pane has one.
-                            focus-key: root.name + ":open-folder";
                             text: root.head.card-action;
-                            enabled: !root.locked;
+                            enabled: !root.busy;
                             clicked => { root.open-folder(); }
                         }
                     }
@@ -1118,7 +635,6 @@ export component QueuePane inherits Rectangle {
             }
         }
 
-        // After the list, as index.html's .filter-empty (padding 0 32px 20px).
         if root.head.filter-empty: HorizontalLayout {
             padding-left: 32px;
             padding-right: 32px;
@@ -1126,7 +642,6 @@ export component QueuePane inherits Rectangle {
             Text {
                 text: "No episodes match this filter.";
                 color: Theme.mute;
-                line-height-factor: Theme.lh-body;
                 wrap: word-wrap;
             }
         }

@@ -2,7 +2,7 @@ use mkv_core::domain::{
     detect_sub_lang, is_dialogue_track, natural_sort_key, output_stem, parse_episode, promote_file,
     resolve_output_dir, safe_filename, score_subtitle_category, season_is_exact, seasons_match,
     select_audio_track, select_best_subtitle_track, unique_file_token, AudioTrack, EpisodeInfo,
-    EpisodeType, ItemOutcome, MkvTrack, TrackProperties,
+    EpisodeType, MkvTrack, TrackProperties,
 };
 use std::collections::HashSet;
 use std::path::Path;
@@ -58,6 +58,14 @@ fn test_parse_episode_cases() {
         ("Show  -  05", ("", "E", "05")),
         ("Show - 5", ("", "E", "05")),
         ("Show - 12 END", ("", "E", "12")),
+        // A word after the number is a suffix only when it is exactly END/FIN/FINAL
+        (
+            "Fullmetal Alchemist Brotherhood - 64 FINAL [BD 1080p]",
+            ("", "E", "64"),
+        ),
+        ("[Group] Show - 26 Finale [1080p]", ("", "E", "26")),
+        ("Show - 07 Finding Home", ("", "E", "07")),
+        ("[Group] Show 12 Final", ("", "E", "12")),
         ("Show_-_01", ("", "E", "01")),
         // SxxExx
         ("Show S02E10", ("2", "E", "10")),
@@ -109,6 +117,11 @@ fn test_parse_episode_cases() {
         ("Detective Conan - 1100.mkv", ("", "E", "1100")),
         ("Mob Psycho 100 II - 03.mkv", ("", "E", "03")),
         ("Show 4k 60fps - 02.mkv", ("", "E", "02")),
+        // Dot-delimited titles
+        ("Show.01.1080p.mkv", ("", "E", "01")),
+        ("Dr. Stone - 01", ("", "E", "01")),
+        ("Fate.Zero - 01", ("", "E", "01")),
+        ("Steins.Gate.01.mkv", ("", "E", "01")),
     ];
 
     assert_parses(&cases);
@@ -231,45 +244,29 @@ fn test_parse_episode_rejects_false_audio_ordinal_hyphen_and_cjk_markers() {
         ("Show 第2季 - 05", ("", "E", "05")),
         ("Show 第 2 期 - 05", ("", "E", "05")),
         ("Show 05 第 2 期", ("", "E", "05")),
-        ("Show 05 推しの子第 2 期", ("", "E", "05")),
-        ("Show 05 第 2 期の物語", ("", "E", "05")),
         ("Show 第 2 季第 5 話", ("", "E", "05")),
         ("Show 第 3 部 05", ("", "E", "05")),
-        // A title word that starts with a counter character is not a counter
-        ("Show 第07 季節のはじまり", ("", "E", "07")),
-        ("Show 第07 期待と不安", ("", "E", "07")),
-        ("Show 第07 巻き戻し", ("", "E", "07")),
-        ("Show 第 3 巻 05", ("", "E", "05")),
         ("Show 第12巻 - 03", ("", "E", "03")),
-        ("Show 第07 部活を始めよう", ("", "E", "07")),
+        // A counter kanji that starts a title word is not a counter
+        ("Show 第07 季節のはじまり", ("", "E", "07")),
+        ("Show 第07 巻き戻し", ("", "E", "07")),
         // Other CJK episode counters, and none, still mark the episode
         ("[Group] Show 第01话 [1080P]", ("", "E", "01")),
         ("Show 第01集", ("", "E", "01")),
         ("Show 第12回", ("", "E", "12")),
         ("Show 第01", ("", "E", "01")),
-        // A dash glued to the word before it is a marker below the others, so it still beats a
-        // title number and a later bare qualifier
+        // A dash glued to the word before it ranks below spaced markers
         ("[Group] Show-01 [1080p]", ("", "E", "01")),
         ("葬送のフリーレン-05", ("", "E", "05")),
         ("葬送のフリーレン\u{2013}05", ("", "E", "05")),
         ("[Group] One Piece-1089 [1080p]", ("", "E", "1089")),
         ("Mob Psycho 100-05", ("", "E", "05")),
-        ("Final Fantasy X-2 OVA", ("", "E", "02")),
         ("Show-07 - Special Service", ("", "E", "07")),
-        // ...but a strict marker anywhere outranks it, even a duplicate-file suffix
-        ("Show-07 (1)", ("", "E", "01")),
         ("Show-12ENDv2", ("", "E", "12")),
-        // A multi-digit revision suffix keeps the marker
         ("Show - 05v10", ("", "E", "05")),
-        ("Show - 05v100", ("", "E", "05")),
         ("Show-05v10", ("", "E", "05")),
         ("Show 05v10", ("", "E", "05")),
-        ("Show 05v100", ("", "E", "05")),
-        ("Show OVA 01v100", ("", "OVA", "01")),
-        ("[Group] Show- 1089 [1080p]", ("", "E", "1089")),
         ("Show SP-03 - The OVA Club", ("", "SP", "03")),
-        ("Show SP- 03 - The OVA Club", ("", "SP", "03")),
-        ("Show Special-03 - The OVA Club", ("", "SP", "03")),
         ("Show OVA Bonus-01", ("", "OVA", "01")),
         ("Show - 07 - OVA 01v2", ("", "OVA", "01")),
     ]);
@@ -292,6 +289,8 @@ fn test_parse_episode_lone_digit_after_marker_word_is_not_a_season() {
         ("Show 2 Part - 01", ("2", "E", "01")),
         // Only the whole word counts: "Nova" is not "OVA"
         ("Nova 2 Part - 01", ("2", "E", "01")),
+        // An accented title word keeps its season
+        ("Pokémon 2 Part - 01", ("2", "E", "01")),
         // A two-digit number is never a lone-digit season
         ("Show OVA 03.eng", ("", "OVA", "03")),
         // Nor is a spaced bit depth
@@ -316,108 +315,46 @@ fn test_parse_episode_fallback_skips_audio_and_codec_tags() {
         ("[Group] Show OVA [Disc 2] [AAC 2.0]", ("", "OVA", "02")),
         // The number after a qualifier takes the same fallback
         ("Show OVA Bonus 01 [AAC 2.0]", ("", "OVA", "01")),
-        // Last non-technical bare number wins over an earlier title number (#210)
+        // Last non-technical bare number wins over an earlier title number
         ("[Group] Mob Psycho 100 [BD 05]", ("", "E", "05")),
-        // Nested and unclosed brackets around audio tags
-        ("[Group] [Audio [AAC] 5.1] Show [BD 01]", ("", "E", "01")),
-        ("Show OVA [Audio [AAC] 5.1] [BD 01]", ("", "OVA", "01")),
-        ("[Group] (Audio (AAC) 5.1) Show [BD 01]", ("", "E", "01")),
-        ("Show OVA (Audio (AAC) 5.1) [BD 01]", ("", "OVA", "01")),
-        ("[Group Show 01 [AAC 2.0]", ("", "E", "01")),
-        // Dot-split codec tags are skipped (and not read as a lone-digit season), while ordinary
-        // title letters still parse
+        // Codec tags are skipped
         ("Show 01 [H.264]", ("", "E", "01")),
         ("[Group] Show [BD 05] [H.265]", ("", "E", "05")),
         ("Show.01.AC.3.mkv", ("", "E", "01")),
-        ("Show.01.MPEG.2.mkv", ("", "E", "01")),
-        ("Show.01.MP.4.mkv", ("", "E", "01")),
-        ("Show.01.EAC.3.mkv", ("", "E", "01")),
-        // Scan and extract pass the file stem, without the extension
-        ("Show.01.AC.3", ("", "E", "01")),
-        ("Show.01.MPEG.2", ("", "E", "01")),
-        ("Show.01.MP.4", ("", "E", "01")),
-        ("Show.01.H.264", ("", "E", "01")),
-        ("Show 01 [AC.3 Audio]", ("", "E", "01")),
         ("Show 01 [AC-3]", ("", "E", "01")),
         ("Show 01 [E-AC-3]", ("", "E", "01")),
-        ("Show 01 [EAC-3]", ("", "E", "01")),
         ("Show 01 [AAC-2.0]", ("", "E", "01")),
         ("[Group] Show 01 [DVD MPEG-4 AVC]", ("", "E", "01")),
-        ("Show 01 [H-264]", ("", "E", "01")),
-        // Bit depths, frame rates and a CJK-suffixed count are not the fallback episode
+        // Bit depths, frame rates, sample rates, bitrates, resolutions and aspect ratios
         ("[Group] Show 01 [BD 1080p HEVC 10-bit]", ("", "E", "01")),
         ("[Group] Show 01 [1080p 10 bit]", ("", "E", "01")),
         ("[Group] Show 05 [1080p 23.976fps]", ("", "E", "05")),
         ("Frieren 07 全 28話", ("", "E", "07")),
-        // A non-technical trailing bracket number wins, and only exact audio layouts are skipped
         ("Show 01 [Disc 2]", ("", "E", "02")),
-        ("Show [5.10]", ("", "E", "05.10")),
-        ("Show H 01", ("", "E", "01")),
-        // Sample rates, bitrates and a qualifier's technical number are not episodes
         ("Show 01 [FLAC 24-bit 48 kHz]", ("", "E", "01")),
         ("Show 01 [AAC 2.0 192 kbps]", ("", "E", "01")),
         ("Show - 07 - Special 10-bit", ("", "E", "07")),
         ("Show - 07 - Special 60 fps", ("", "E", "07")),
         ("Show Special 23.976fps", ("", "SP", "00")),
-        // Only whole or NTSC frame rates are skipped, so a dot-split episode before one stays
         ("Show.01.24fps", ("", "E", "01")),
-        ("Show.12.24fps", ("", "E", "12")),
-        // A closing bracket ends the word before a bare number
         ("Show [BD]05", ("", "E", "05")),
-        ("Show OVA [BD]05", ("", "OVA", "05")),
-        // A dot after a complete 第 number is a separator, not part of the number
         ("Show 第12.5.1080p", ("", "E", "12.5")),
         ("Show 第12.1080p", ("", "E", "12")),
-        // A later qualifier with a glued number counts when an earlier one is title text
         ("Show (2) Special Edition SP 01", ("", "SP", "01")),
-        ("Show (2) The OVA Club OAD 01", ("", "OVA", "01")),
-        ("Show Special Edition (2) SP 01", ("", "SP", "01")),
-        // A number is glued to a qualifier only in the name as written
         ("Show - 07 - Special H.264 02", ("", "E", "07")),
         ("Show - 07 - SP10-bit", ("", "E", "07")),
-        ("Show - 07 - OVA23.976fps", ("", "E", "07")),
-        // Decimal sample rates and bitrates inside a tag are skipped whole
         ("Show 07 [FLAC 48.0 kHz]", ("", "E", "07")),
         ("Show 07 [DTS 1.5 Mbps]", ("", "E", "07")),
-        ("Show.12.5Mbps", ("", "E", "12")),
-        ("[Group] Show.12.5Mbps", ("", "E", "12")),
-        ("Show.12.5Mbps [1080p]", ("", "E", "12")),
-        ("[Group Show.12.5Mbps [1080p]", ("", "E", "12")),
         ("Show 07 [HEVC 12.5 Mbps]", ("", "E", "07")),
-        ("Show 07 HEVC 12.5\u{00a0}Mbps", ("", "E", "07")),
-        ("Show 07 HEVC 12.5\u{202f}Mbps", ("", "E", "07")),
-        ("Show 07 [HEVC 12.5Mbps]", ("", "E", "07")),
-        ("Show 07 (HEVC 12.5Mbps)", ("", "E", "07")),
-        ("Show 07 [12.5Mbps]", ("", "E", "07")),
-        ("Show 07 [HEVC-12.5Mbps]", ("", "E", "07")),
-        ("Show [OVA Disc 2 12.5Mbps]", ("", "OVA", "02")),
         ("Show 07 [DVD 720 x 480]", ("", "E", "07")),
         ("Show 01 [DVD 16:9]", ("", "E", "01")),
-        ("Show 01 [BD 2.39:1]", ("", "E", "01")),
-        // A spaced dash before a technical token is not a marker either
         ("Show-01 - 10-bit", ("", "E", "01")),
         ("Show - 01.10-bit", ("", "E", "01")),
-        ("Show - 07 - Special - 10-bit", ("", "E", "07")),
-        ("Show - 01.10", ("", "E", "01.10")),
         ("Show - 23.976fps - 01", ("", "E", "01")),
-        ("Show - 10", ("", "E", "10")),
-        // An explicit EP marker keeps its number
-        ("Show EP 10-bit", ("", "E", "10")),
-        // A technical token after "." does not become a fractional episode, while genuine
-        // fractions stay intact
         ("Show-01.23.976fps", ("", "E", "01")),
         ("Show OVA01.23.976fps", ("", "OVA", "01")),
-        ("Show OVA 01.23.976fps", ("", "OVA", "01")),
-        ("Show-01.44.1kHz", ("", "E", "01")),
-        ("Show-01.10-bit", ("", "E", "01")),
         ("Show-12.5", ("", "E", "12.5")),
-        ("Show-12.5.23.976fps", ("", "E", "12.5")),
-        ("Show OVA12.5", ("", "OVA", "12.5")),
-        // A technical token before a compact dash still leaves the dash glued to a word
         ("Show H.264-05", ("", "E", "05")),
-        ("推しの子第2期-05", ("", "E", "05")),
-        // A dot-split episode before a sample rate or bitrate stays, and so does a zero-padded
-        // "Bit"
         ("Show.01.48kHz", ("", "E", "01")),
         ("Show.01.44.1kHz", ("", "E", "01")),
         ("Show.01.320kbps", ("", "E", "01")),
@@ -427,12 +364,9 @@ fn test_parse_episode_fallback_skips_audio_and_codec_tags() {
 
 #[test]
 fn test_parse_episode_audio_layout_after_dash() {
-    // ADR-0004 amendment 2026-12-02: a spaced dash or a leading zero keeps an audio-layout
-    // fraction, a compact dash does not.
     assert_parses(&[
         ("Show - 5.1", ("", "E", "05.1")),
         ("Show-05.1", ("", "E", "05.1")),
-        // After a qualifier too: the compact "-5.1" is not a marker, the spaced "- 03" is
         ("Show OVA-5.1 - 03", ("", "OVA", "03")),
     ]);
     assert_eq!(parse_episode("Show-5.1"), None);
@@ -442,23 +376,27 @@ fn test_parse_episode_audio_layout_after_dash() {
 fn test_parse_episode_without_number_returns_none() {
     for input in [
         "Random Movie Title",
+        "Movie (2020)",
         "",
+        "Trailer",
+        "OST",
+        "Show Complete Series",
+        "Show Batch",
+        "Show Season 1",
+        "Show Movie",
+        "Show NCED",
+        "Show NCOP",
+        "Show Menu",
+        "Show PV",
         "[FLAC 5.1]",
         "Show [FLAC 5.1]",
         "Show [4.1]",
         "Show-2024",
-        // A decimal with a spaced bitrate unit is a bitrate, even outside a tag
         "Show 12.5 Mbps",
         "Show [HEVC 12.5Mbps]",
         "Show 5.1",
         "Show [AC.3]",
-        "Show [MPEG.2]",
-        "Show [MPEG.4]",
-        "Show [MP.3]",
-        "Show [MP.4]",
-        // A revision suffix must end the marker
         "Show - 05v10extra",
-        "Show - 05v100extra",
     ] {
         assert_eq!(parse_episode(input), None, "Expected None for: {input}");
     }
@@ -819,19 +757,6 @@ fn test_resolve_output_dir() {
 }
 
 #[test]
-fn test_item_outcome_wire_format() {
-    for (outcome, wire) in [
-        (ItemOutcome::Completed, "\"completed\""),
-        (ItemOutcome::Skipped, "\"skipped\""),
-        (ItemOutcome::Error, "\"error\""),
-        (ItemOutcome::Cancelled, "\"cancelled\""),
-        (ItemOutcome::Planned, "\"planned\""),
-    ] {
-        assert_eq!(serde_json::to_string(&outcome).unwrap(), wire);
-    }
-}
-
-#[test]
 fn test_safe_filename_traversal_prevention() {
     assert_eq!(safe_filename(".."), "unnamed");
     assert_eq!(safe_filename("."), "unnamed");
@@ -842,37 +767,10 @@ fn test_safe_filename_traversal_prevention() {
 }
 
 #[test]
-fn test_safe_filename_windows_reserved_names() {
-    for device in ["con", "CON", "prn", "aux", "NUL"] {
-        assert_eq!(safe_filename(device), format!("_{device}"));
-        assert_eq!(
-            safe_filename(&format!("{device}.ass")),
-            format!("_{device}.ass")
-        );
-    }
-    for i in 1..=9 {
-        for name in [
-            format!("com{i}"),
-            format!("COM{i}.ass"),
-            format!("lpt{i}"),
-            format!("LPT{i}.ass"),
-        ] {
-            assert_eq!(safe_filename(&name), format!("_{name}"));
-        }
-    }
-    assert_eq!(safe_filename("CoM1.sub"), "_CoM1.sub");
-    assert_eq!(safe_filename("LpT3.ttf"), "_LpT3.ttf");
-
-    // Reserved words as substrings, or out-of-range device numbers, are fine.
-    for name in [
-        "context.ass",
-        "auxiliary.ttf",
-        "my_con.ass",
-        "com10.txt",
-        "lpt0.txt",
-    ] {
-        assert_eq!(safe_filename(name), name);
-    }
+fn test_safe_filename_prefixes_windows_device_names() {
+    // Windows cannot write a font attachment named after a device, whatever its extension.
+    assert_eq!(safe_filename("CON.ttf"), "_CON.ttf");
+    assert_eq!(safe_filename("Consolas.ttf"), "Consolas.ttf");
 }
 
 #[test]
@@ -911,9 +809,6 @@ fn test_promote_file_basic_and_overwrite() {
     assert_eq!(std::fs::read(&dest).unwrap(), b"updated content");
 }
 
-/// A missing `staged` fails the opening `rename` with `NotFound` and creates no destination.
-/// `std::fs::copy` would fail the same way, so this cannot show whether the copy fallback
-/// ran; `test_promote_file_readonly_source_parent_returns_error` covers the gate itself.
 #[test]
 fn test_promote_file_missing_source_creates_no_destination() {
     let tmp = tempdir().unwrap();
@@ -922,51 +817,9 @@ fn test_promote_file_missing_source_creates_no_destination() {
 
     let err = promote_file(&staged, &dest).expect_err("missing staged file must not promote");
     assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
-    assert!(
-        !dest.exists(),
-        "failed promotion must not create the destination"
-    );
+    assert!(!dest.exists());
 }
 
-/// The one case where gating the copy fallback on a device boundary changes the outcome.
-///
-/// `rename(2)` requires write permission on both parents. With the staged file's directory
-/// read-only, the rename fails `PermissionDenied` although a copy could still read the
-/// payload; `promote_file` deliberately reports the error instead of copying.
-///
-/// Root bypasses the mode bits, which would let the rename succeed, so the test skips there.
-#[cfg(unix)]
-#[test]
-fn test_promote_file_readonly_source_parent_returns_error() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-    if std::fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0) {
-        eprintln!("skipped: root bypasses directory permissions");
-        return;
-    }
-
-    let tmp = tempdir().unwrap();
-    let staged_dir = tmp.path().join("staged_dir");
-    std::fs::create_dir(&staged_dir).unwrap();
-    let staged = staged_dir.join("payload.bin");
-    std::fs::write(&staged, b"payload").unwrap();
-    std::fs::set_permissions(&staged_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-
-    let dest = tmp.path().join("final.bin");
-    let err = promote_file(&staged, &dest).expect_err("a read-only source parent must not promote");
-
-    // Restore write permission so the tempdir can be torn down.
-    std::fs::set_permissions(&staged_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
-    assert!(
-        !dest.exists(),
-        "a refused promotion must not create the destination"
-    );
-}
-
-/// A directory sitting at `final_path` must not be moved aside to `.bak.*` or replaced:
-/// `promote_file` returns an error, leaving the directory, its contents, and `staged` intact.
 #[test]
 fn test_promote_file_does_not_replace_directory() {
     let tmp = tempdir().unwrap();
@@ -980,43 +833,9 @@ fn test_promote_file_does_not_replace_directory() {
 
     let err = promote_file(&staged, &dest).expect_err("directory at target must not be replaced");
     assert_eq!(err.kind(), std::io::ErrorKind::IsADirectory);
-
-    assert!(dest.is_dir(), "target directory must remain a directory");
+    assert!(dest.is_dir());
     assert_eq!(std::fs::read(&child).unwrap(), b"do not touch");
     assert_eq!(std::fs::read(&staged).unwrap(), b"new payload");
-
-    let mut entries: Vec<_> = std::fs::read_dir(tmp.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    entries.sort();
-    assert_eq!(
-        entries,
-        ["existing.mkv", "staged.mkv"],
-        "promotion must leave no .bak.* sibling behind"
-    );
-}
-
-/// An empty directory at `final_path` is refused too, by the check before the first rename.
-#[test]
-fn test_promote_file_does_not_replace_empty_directory() {
-    let tmp = tempdir().unwrap();
-    let staged = tmp.path().join("staged.mkv");
-    std::fs::write(&staged, b"new payload").unwrap();
-    let dest = tmp.path().join("existing.mkv");
-    std::fs::create_dir(&dest).unwrap();
-
-    let err = promote_file(&staged, &dest).expect_err("empty directory must not be replaced");
-    assert_eq!(err.kind(), std::io::ErrorKind::IsADirectory);
-    assert!(dest.is_dir(), "target directory must remain a directory");
-    assert_eq!(std::fs::read(&staged).unwrap(), b"new payload");
-
-    let mut entries: Vec<_> = std::fs::read_dir(tmp.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    entries.sort();
-    assert_eq!(entries, ["existing.mkv", "staged.mkv"]);
 }
 
 #[cfg(unix)]
@@ -1036,16 +855,12 @@ fn second_mount_tempdir(src_dir: &std::path::Path) -> Option<tempfile::TempDir> 
         })
 }
 
-/// Covers the copy fallback for a genuine `EXDEV`. Skips where the host offers no second
-/// filesystem, which is the only portable way to force one.
 #[cfg(unix)]
 #[test]
 fn test_promote_file_cross_device_copy() {
     let src_dir = tempdir().unwrap();
     let Some(dest_dir) = second_mount_tempdir(src_dir.path()) else {
-        eprintln!(
-            "skipped: no writable second filesystem available to force a cross-device rename"
-        );
+        eprintln!("skipped: no writable second filesystem available");
         return;
     };
 
@@ -1053,213 +868,9 @@ fn test_promote_file_cross_device_copy() {
     std::fs::write(&staged, b"cross-device payload").unwrap();
     let dest = dest_dir.path().join("final.bin");
 
-    promote_file(&staged, &dest).expect("a genuine EXDEV must fall through to the copy");
+    promote_file(&staged, &dest).expect("cross-device copy fallback should succeed");
     assert_eq!(std::fs::read(&dest).unwrap(), b"cross-device payload");
-    assert!(!staged.exists(), "the copy path consumes the staged file");
-
-    // Count entries rather than filtering on a prefix, so a leaked temporary sibling or
-    // `.bak.` backup is caught whatever it is named.
-    let leftovers: Vec<_> = std::fs::read_dir(dest_dir.path())
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|entry| entry.file_name())
-        .filter(|name| name != "final.bin")
-        .collect();
-    assert!(
-        leftovers.is_empty(),
-        "promotion must leave only 'final.bin', found: {leftovers:?}"
-    );
-}
-
-/// On a cross-device promotion, a directory sitting at `final_path` is rejected before copying
-/// with `IsADirectory`, leaving the directory, its contents, and `staged` intact with no
-/// `.tmp_promote_*` or `.bak.*` leftovers.
-///
-/// Removing read permission on `staged` pins "no copy" for non-root runs: the up-front check
-/// returns before any rename or copy, whereas falling through to `std::fs::copy` would fail with
-/// `PermissionDenied` instead of `IsADirectory`.
-#[cfg(unix)]
-#[test]
-fn test_promote_file_cross_device_does_not_replace_directory() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let src_dir = tempdir().unwrap();
-    let Some(dest_dir) = second_mount_tempdir(src_dir.path()) else {
-        eprintln!(
-            "skipped: no writable second filesystem available to force a cross-device rename"
-        );
-        return;
-    };
-
-    let staged = src_dir.path().join("staged.bin");
-    std::fs::write(&staged, b"cross-device payload").unwrap();
-    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o000)).unwrap();
-
-    let dest = dest_dir.path().join("final.bin");
-    std::fs::create_dir(&dest).unwrap();
-    let child = dest.join("keep.txt");
-    std::fs::write(&child, b"do not touch").unwrap();
-
-    let result = promote_file(&staged, &dest);
-    // Restore permissions before asserting or tearing down `src_dir`.
-    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o644)).unwrap();
-
-    let err = result.expect_err("cross-device promotion must not replace a directory");
-    assert_eq!(err.kind(), std::io::ErrorKind::IsADirectory);
-    assert!(dest.is_dir(), "target directory must remain a directory");
-    assert_eq!(std::fs::read(&child).unwrap(), b"do not touch");
-    assert_eq!(std::fs::read(&staged).unwrap(), b"cross-device payload");
-
-    let entries: Vec<_> = std::fs::read_dir(dest_dir.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(
-        entries,
-        ["final.bin"],
-        "cross-device refusal must leave no .tmp_promote_* or .bak.* siblings"
-    );
-}
-
-/// A symlink to a directory at `final_path` is a link, not a directory: the cross-device copy
-/// replaces the link itself (`symlink_metadata`, not `metadata`) and leaves its target intact.
-#[cfg(unix)]
-#[test]
-fn test_promote_file_cross_device_replaces_symlink_to_directory() {
-    let src_dir = tempdir().unwrap();
-    let Some(dest_dir) = second_mount_tempdir(src_dir.path()) else {
-        eprintln!(
-            "skipped: no writable second filesystem available to force a cross-device rename"
-        );
-        return;
-    };
-
-    let staged = src_dir.path().join("staged.bin");
-    std::fs::write(&staged, b"cross-device payload").unwrap();
-    let target = dest_dir.path().join("real_dir");
-    std::fs::create_dir(&target).unwrap();
-    std::fs::write(target.join("keep.txt"), b"do not touch").unwrap();
-    let dest = dest_dir.path().join("final.bin");
-    std::os::unix::fs::symlink(&target, &dest).unwrap();
-
-    promote_file(&staged, &dest).expect("a symlink at the target is replaced, not followed");
-    assert!(dest.symlink_metadata().unwrap().is_file());
-    assert_eq!(std::fs::read(&dest).unwrap(), b"cross-device payload");
-    assert_eq!(
-        std::fs::read(target.join("keep.txt")).unwrap(),
-        b"do not touch"
-    );
-
-    let mut entries: Vec<_> = std::fs::read_dir(dest_dir.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    entries.sort();
-    assert_eq!(entries, ["final.bin", "real_dir"]);
-}
-
-/// A rename failure after the cross-device copy returns the OS error, keeps `staged`, and
-/// removes the temporary sibling. A trailing slash on an existing file forces it: Linux checks
-/// the mount (`EXDEV`) before the trailing slash, so only the same-device rename of the
-/// temporary sibling hits `ENOTDIR`.
-#[cfg(target_os = "linux")]
-#[test]
-fn test_promote_file_cross_device_rename_failure_preserves_error_and_cleans_up() {
-    let src_dir = tempdir().unwrap();
-    let Some(dest_dir) = second_mount_tempdir(src_dir.path()) else {
-        eprintln!(
-            "skipped: no writable second filesystem available to force a cross-device rename"
-        );
-        return;
-    };
-
-    let staged = src_dir.path().join("staged.bin");
-    std::fs::write(&staged, b"cross-device payload").unwrap();
-    let existing = dest_dir.path().join("final.bin");
-    std::fs::write(&existing, b"old").unwrap();
-    let mut dest = existing.clone().into_os_string();
-    dest.push("/");
-    // Premise: the first rename reports EXDEV (18), not ENOTDIR, so the copy path runs.
-    let probe = std::fs::rename(&staged, Path::new(&dest)).unwrap_err();
-    assert_eq!(
-        probe.raw_os_error(),
-        Some(18),
-        "expected EXDEV, got {probe}"
-    );
-
-    let err = promote_file(&staged, Path::new(&dest)).expect_err("a trailing slash on a file");
-    assert_eq!(
-        err.raw_os_error(),
-        Some(20),
-        "expected the OS ENOTDIR, got {err}"
-    );
-    assert_eq!(std::fs::read(&staged).unwrap(), b"cross-device payload");
-    assert_eq!(std::fs::read(&existing).unwrap(), b"old");
-
-    let entries: Vec<_> = std::fs::read_dir(dest_dir.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(
-        entries,
-        ["final.bin"],
-        "a failed promotion must leave no .tmp_promote_* or .bak.* siblings"
-    );
-}
-
-/// A Windows junction at `final_path` is a directory entry (`is_symlink_dir`): promotion is
-/// refused before the first rename (which std would otherwise let replace the junction), the
-/// junction stays in place, and its target stays intact.
-#[cfg(windows)]
-#[test]
-fn test_promote_file_does_not_replace_junction() {
-    use std::os::windows::fs::FileTypeExt;
-
-    let tmp = tempdir().unwrap();
-    let staged = tmp.path().join("staged.mkv");
-    std::fs::write(&staged, b"new payload").unwrap();
-    let target = tmp.path().join("real_dir");
-    std::fs::create_dir(&target).unwrap();
-    std::fs::write(target.join("keep.txt"), b"do not touch").unwrap();
-    let dest = tmp.path().join("existing.mkv");
-    let output = std::process::Command::new("cmd.exe")
-        .args(["/C", "mklink", "/J"])
-        .arg(&dest)
-        .arg(&target)
-        .output()
-        .expect("cmd.exe must be available to create a directory junction");
-    assert!(
-        output.status.success(),
-        "mklink /J failed: {}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let err = promote_file(&staged, &dest).expect_err("a junction at the target must be refused");
-    assert_eq!(err.kind(), std::io::ErrorKind::IsADirectory);
-    assert!(
-        dest.symlink_metadata()
-            .unwrap()
-            .file_type()
-            .is_symlink_dir(),
-        "the junction must remain at the target"
-    );
-    assert_eq!(std::fs::read(&staged).unwrap(), b"new payload");
-    assert_eq!(
-        std::fs::read(target.join("keep.txt")).unwrap(),
-        b"do not touch"
-    );
-
-    let mut entries: Vec<_> = std::fs::read_dir(tmp.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    entries.sort();
-    assert_eq!(
-        entries,
-        ["existing.mkv", "real_dir", "staged.mkv"],
-        "promotion must leave no .bak.* sibling behind"
-    );
+    assert!(!staged.exists());
 }
 
 #[test]

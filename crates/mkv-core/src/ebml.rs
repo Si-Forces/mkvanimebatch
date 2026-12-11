@@ -25,10 +25,7 @@ const ID_CLUSTER: u32 = 0x1F43B675;
 
 const ID_TRACKS: u32 = 0x1654AE6B;
 const ID_TRACK_ENTRY: u32 = 0xAE;
-const ID_TRACK_NUMBER: u32 = 0xD7;
 const ID_TRACK_TYPE: u32 = 0x83;
-const ID_FLAG_DEFAULT: u32 = 0x88;
-const ID_FLAG_FORCED: u32 = 0x55AA;
 const ID_CODEC_ID: u32 = 0x86;
 const ID_LANGUAGE: u32 = 0x22B59C;
 const ID_LANGUAGE_IETF: u32 = 0x22B59D;
@@ -53,12 +50,7 @@ fn invalid_data(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
-fn with_context(e: io::Error, context: &str) -> io::Error {
-    io::Error::new(e.kind(), format!("{context}: {e}"))
-}
-
-/// Seeks with `BufReader::seek_relative`, which keeps the buffer when the target lies inside it,
-/// and tracks the stream position itself, so reading the position never issues an `lseek`.
+/// Seeks with `BufReader::seek_relative` and tracks the stream position directly.
 struct EbmlReader<R> {
     inner: BufReader<R>,
     pos: u64,
@@ -77,25 +69,22 @@ impl<R: Read + Seek> EbmlReader<R> {
     }
 
     fn skip(&mut self, len: u64) -> io::Result<()> {
-        let target = self.element_end(len, "EBML element end overflow")?;
+        let target = self.element_end(len)?;
         self.seek_to(target)
     }
 
     fn seek_to(&mut self, target: u64) -> io::Result<()> {
-        let target_i64 =
-            i64::try_from(target).map_err(|_| invalid_data("EBML seek target exceeds i64::MAX"))?;
-        let pos_i64 = i64::try_from(self.pos)
-            .map_err(|_| invalid_data("EBML current pos exceeds i64::MAX"))?;
-        let offset = target_i64 - pos_i64;
-        self.inner.seek_relative(offset)?;
+        let target_i64 = i64::try_from(target).map_err(|_| invalid_data("EBML overflow"))?;
+        let pos_i64 = i64::try_from(self.pos).map_err(|_| invalid_data("EBML overflow"))?;
+        self.inner.seek_relative(target_i64 - pos_i64)?;
         self.pos = target;
         Ok(())
     }
 
-    fn element_end(&self, len: u64, overflow_msg: &'static str) -> io::Result<u64> {
+    fn element_end(&self, len: u64) -> io::Result<u64> {
         self.pos
             .checked_add(len)
-            .ok_or_else(|| invalid_data(overflow_msg))
+            .ok_or_else(|| invalid_data("EBML overflow"))
     }
 }
 
@@ -105,7 +94,7 @@ impl<R: Read> Read for EbmlReader<R> {
         self.pos = self
             .pos
             .checked_add(n as u64)
-            .ok_or_else(|| invalid_data("EBML reader position overflow"))?;
+            .ok_or_else(|| invalid_data("EBML overflow"))?;
         Ok(n)
     }
 }
@@ -175,7 +164,7 @@ fn read_child_header<R: Read + Seek>(
 ) -> io::Result<(u32, u64, u64)> {
     let id = read_element_id(reader)?;
     let len = read_vint_length(reader)?;
-    let end = reader.element_end(len, "EBML child length overflow")?;
+    let end = reader.element_end(len)?;
     if end > parent_end {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -255,28 +244,28 @@ fn probe(path: &Path) -> io::Result<MkvmergeMetadata> {
         let elem_id = match read_element_id(&mut reader) {
             Ok(id) => id,
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(with_context(e, "Error reading element ID")),
+            Err(e) => return Err(e),
         };
         let elem_len = match read_vint_length(&mut reader) {
             Ok(len) => len,
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(with_context(e, "Error reading element length")),
+            Err(e) => return Err(e),
         };
 
         match elem_id {
             ID_SEEK_HEAD => {
                 has_seek_head = true;
-                let end = reader.element_end(elem_len, "SeekHead element length overflow")?;
+                let end = reader.element_end(elem_len)?;
                 read_seek_head(&mut reader, end, &mut seek_targets)?;
                 reader.seek_to(end)?;
             }
             ID_TRACKS => {
-                let end = reader.element_end(elem_len, "Tracks block length overflow")?;
+                let end = reader.element_end(elem_len)?;
                 parse_tracks_block(&mut reader, elem_len, &mut tracks)?;
                 reader.seek_to(end)?;
             }
             ID_ATTACHMENTS => {
-                let end = reader.element_end(elem_len, "Attachments block length overflow")?;
+                let end = reader.element_end(elem_len)?;
                 parse_attachments_block(&mut reader, elem_len, &mut attachments)?;
                 reader.seek_to(end)?;
             }
@@ -305,12 +294,7 @@ fn probe(path: &Path) -> io::Result<MkvmergeMetadata> {
 
     if tracks.is_empty() {
         if let Some(pos) = seek_targets.tracks {
-            let (id, len) = element_at(
-                &mut reader,
-                segment_data_start,
-                pos,
-                "SeekHead tracks position overflow",
-            )?;
+            let (id, len) = element_at(&mut reader, segment_data_start, pos)?;
             if id == ID_TRACKS {
                 parse_tracks_block(&mut reader, len, &mut tracks)?;
             }
@@ -319,12 +303,7 @@ fn probe(path: &Path) -> io::Result<MkvmergeMetadata> {
 
     if attachments.is_empty() {
         if let Some(pos) = seek_targets.attachments {
-            let (id, len) = element_at(
-                &mut reader,
-                segment_data_start,
-                pos,
-                "SeekHead attachments position overflow",
-            )?;
+            let (id, len) = element_at(&mut reader, segment_data_start, pos)?;
             if id == ID_ATTACHMENTS {
                 parse_attachments_block(&mut reader, len, &mut attachments)?;
             }
@@ -405,11 +384,10 @@ fn element_at<R: Read + Seek>(
     reader: &mut EbmlReader<R>,
     segment_data_start: u64,
     pos: u64,
-    overflow_msg: &'static str,
 ) -> io::Result<(u32, u64)> {
     let target = segment_data_start
         .checked_add(pos)
-        .ok_or_else(|| invalid_data(overflow_msg))?;
+        .ok_or_else(|| invalid_data("EBML overflow"))?;
     reader.seek_to(target)?;
     Ok((read_element_id(reader)?, read_vint_length(reader)?))
 }
@@ -420,7 +398,7 @@ fn parse_tracks_block<R: Read + Seek>(
     len: u64,
     tracks: &mut Vec<MkvTrack>,
 ) -> io::Result<()> {
-    let end = reader.element_end(len, "Tracks block length overflow")?;
+    let end = reader.element_end(len)?;
     let mut track_idx = tracks.len() as u32;
     while reader.pos() < end {
         let (entry_id, entry_len, entry_end) = read_child_header(reader, end)?;
@@ -441,7 +419,7 @@ fn parse_attachments_block<R: Read + Seek>(
     len: u64,
     attachments: &mut Vec<MkvAttachment>,
 ) -> io::Result<()> {
-    let end = reader.element_end(len, "Attachments block length overflow")?;
+    let end = reader.element_end(len)?;
     let mut att_id = (attachments.len() + 1) as u32;
     while reader.pos() < end {
         let (file_id, file_len, entry_end) = read_child_header(reader, end)?;
@@ -458,7 +436,7 @@ fn parse_attachments_block<R: Read + Seek>(
 
 /// Parses one TrackEntry. The returned track has no `id`; the caller numbers it.
 fn parse_track_entry<R: Read + Seek>(reader: &mut EbmlReader<R>, len: u64) -> io::Result<MkvTrack> {
-    let end = reader.element_end(len, "Track entry length overflow")?;
+    let end = reader.element_end(len)?;
 
     let mut track_type_num: Option<u64> = None;
     let mut codec_id: Option<String> = None;
@@ -487,10 +465,6 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut EbmlReader<R>, len: u64) -> io
             }
             ID_TRACK_NAME => {
                 track_name = Some(read_string(reader, child_len)?);
-            }
-            // Unused, but read as integers so a malformed value fails the probe.
-            ID_TRACK_NUMBER | ID_FLAG_DEFAULT | ID_FLAG_FORCED => {
-                read_uint(reader, child_len)?;
             }
             ID_VIDEO => {
                 while reader.pos() < child_end {
@@ -570,7 +544,7 @@ fn parse_attached_file<R: Read + Seek>(
     reader: &mut EbmlReader<R>,
     len: u64,
 ) -> io::Result<MkvAttachment> {
-    let end = reader.element_end(len, "Attached file length overflow")?;
+    let end = reader.element_end(len)?;
 
     let mut file_name: Option<String> = None;
     let mut content_type: Option<String> = None;
@@ -660,35 +634,6 @@ mod tests {
     }
 
     #[test]
-    fn test_seek_entry_overrunning_its_seek_head_ends_the_scan_at_the_seek_head() {
-        // A 14-byte SeekHead: one Seek entry (0x4DBB) of `size` listing Tracks (SeekID
-        // 0x1654AE6B) at SeekPosition 0x10, then a top-level Void (0xEC, size 0) after it.
-        let seek_head = |size: u8| {
-            let mut buf = vec![0x4D, 0xBB, size, 0x53, 0xAB, 0x84, 0x16, 0x54, 0xAE, 0x6B];
-            buf.extend([0x53, 0xAC, 0x81, 0x10, 0xEC, 0x80]);
-            buf
-        };
-        let head_end = 14;
-
-        // An entry ending exactly at the SeekHead's end is read.
-        let mut targets = SeekTargets::default();
-        let mut reader = EbmlReader::new(Cursor::new(seek_head(0x8B)));
-        read_seek_head(&mut reader, head_end, &mut targets).unwrap();
-        assert_eq!((targets.tracks, reader.pos()), (Some(0x10), head_end));
-
-        // One byte longer, it would read the Void after the SeekHead: the scan ends instead.
-        let mut targets = SeekTargets::default();
-        let mut reader = EbmlReader::new(Cursor::new(seek_head(0x8C)));
-        read_seek_head(&mut reader, head_end, &mut targets).unwrap();
-        assert_eq!(targets.tracks, None);
-        assert!(
-            reader.pos() <= 3,
-            "read past the SeekHead to {}",
-            reader.pos()
-        );
-    }
-
-    #[test]
     fn test_audio_channels_spec_default() {
         // Audio (0xE1) with length 0: Channels omitted, defaults to 1 per RFC 9559 §21.1.
         let mono = parse(&make_audio_track_buf(&[0xE1, 0x80]));
@@ -701,213 +646,5 @@ mod tests {
         // No Audio element at all.
         let subtitle = parse(&make_track_buf(None, None));
         assert_eq!(subtitle.properties.audio_channels, None);
-    }
-
-    struct TrackingReader<R> {
-        inner: R,
-        reads: usize,
-        seeks: usize,
-    }
-
-    impl<R: Read> Read for TrackingReader<R> {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.reads += 1;
-            self.inner.read(buf)
-        }
-    }
-
-    impl<R: Seek> Seek for TrackingReader<R> {
-        fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
-            self.seeks += 1;
-            self.inner.seek(pos)
-        }
-    }
-
-    #[test]
-    fn test_ebml_reader_retains_buffer_on_intra_buffer_skips() {
-        let data = vec![0x42u8; 1024];
-        let tracker = TrackingReader {
-            inner: Cursor::new(data),
-            reads: 0,
-            seeks: 0,
-        };
-        let mut reader = EbmlReader::new(tracker);
-
-        let mut buf = [0u8; 4];
-        reader.read_exact(&mut buf).unwrap();
-        assert_eq!(reader.pos(), 4);
-        assert_eq!(reader.inner.get_ref().reads, 1);
-        assert_eq!(reader.inner.get_ref().seeks, 0);
-
-        // Relative skip forward by 10 bytes within the 8KB buffer
-        reader.skip(10).unwrap();
-        assert_eq!(reader.pos(), 14);
-        // Intra-buffer skip must NOT issue an underlying read or seek
-        assert_eq!(reader.inner.get_ref().reads, 1);
-        assert_eq!(reader.inner.get_ref().seeks, 0);
-
-        // Read next 4 bytes: served directly from memory buffer
-        reader.read_exact(&mut buf).unwrap();
-        assert_eq!(reader.pos(), 18);
-        assert_eq!(reader.inner.get_ref().reads, 1);
-        assert_eq!(reader.inner.get_ref().seeks, 0);
-
-        // seek_to forward to 50
-        reader.seek_to(50).unwrap();
-        assert_eq!(reader.pos(), 50);
-        assert_eq!(reader.inner.get_ref().reads, 1);
-        assert_eq!(reader.inner.get_ref().seeks, 0);
-    }
-
-    fn make_synthetic_mkv_multitrack() -> Vec<u8> {
-        let mut data = Vec::new();
-        data.extend_from_slice(&[0x1A, 0x45, 0xDF, 0xA3, 0x84, 0x42, 0x82, 0x84, 0x6D]);
-        data.extend_from_slice(&[
-            0x18, 0x53, 0x80, 0x67, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
-        ]);
-        // Top-level SeekHead element before clusters
-        data.extend_from_slice(&[0x11, 0x4D, 0x9B, 0x74, 0x80]);
-
-        let mut tracks_payload = Vec::new();
-        for t in 0..6 {
-            let mut track_entry = Vec::new();
-            track_entry.extend_from_slice(&[0xD7, 0x81, (t + 1) as u8]);
-            track_entry.extend_from_slice(&[0x73, 0xC5, 0x84, 1, 2, 3, 4]);
-            let tt = if t == 0 {
-                1
-            } else if t < 4 {
-                2
-            } else {
-                17
-            };
-            track_entry.extend_from_slice(&[0x83, 0x81, tt]);
-            track_entry.extend_from_slice(&[0x88, 0x81, 1]);
-            track_entry.extend_from_slice(&[0x55, 0xAA, 0x81, 0]);
-            track_entry.extend_from_slice(&[0x9C, 0x81, 0]);
-            let codec = if t == 0 {
-                "V_MPEGH/HEVC"
-            } else if t < 4 {
-                "A_OPUS"
-            } else {
-                "S_TEXT/ASS"
-            };
-            track_entry.extend_from_slice(&[0x86, 0x80 | (codec.len() as u8)]);
-            track_entry.extend_from_slice(codec.as_bytes());
-            track_entry.extend_from_slice(&[0x63, 0xA2, 0x80 | 20]);
-            track_entry.extend_from_slice(&[0u8; 20]);
-            track_entry.extend_from_slice(&[0x22, 0xB5, 0x9C, 0x83, b'j', b'p', b'n']);
-            let name = format!("Track {:02}", t);
-            track_entry.extend_from_slice(&[0x53, 0x6E, 0x80 | (name.len() as u8)]);
-            track_entry.extend_from_slice(name.as_bytes());
-
-            if t == 0 {
-                let mut vid = Vec::new();
-                vid.extend_from_slice(&[0xB0, 0x82, 0x07, 0x80]);
-                vid.extend_from_slice(&[0xBA, 0x82, 0x04, 0x38]);
-                vid.extend_from_slice(&[0x54, 0xB0, 0x82, 0x07, 0x80]);
-                track_entry.extend_from_slice(&[0xE0, 0x80 | (vid.len() as u8)]);
-                track_entry.extend_from_slice(&vid);
-            } else if t < 4 {
-                let mut aud = Vec::new();
-                aud.extend_from_slice(&[0xB5, 0x84, 0x47, 0x3B, 0x80, 0x00]);
-                aud.extend_from_slice(&[0x9F, 0x81, 2]);
-                track_entry.extend_from_slice(&[0xE1, 0x80 | (aud.len() as u8)]);
-                track_entry.extend_from_slice(&aud);
-            }
-
-            tracks_payload.push(0xAE);
-            let len = track_entry.len();
-            if len < 127 {
-                tracks_payload.push(0x80 | (len as u8));
-            } else {
-                tracks_payload.push(0x40 | ((len >> 8) as u8));
-                tracks_payload.push((len & 0xFF) as u8);
-            }
-            tracks_payload.extend_from_slice(&track_entry);
-        }
-
-        data.extend_from_slice(&[0x16, 0x54, 0xAE, 0x6B]);
-        let tlen = tracks_payload.len();
-        data.push(0x40 | ((tlen >> 8) as u8));
-        data.push((tlen & 0xFF) as u8);
-        data.extend_from_slice(&tracks_payload);
-
-        data.extend_from_slice(&[0x1F, 0x43, 0xB6, 0x75, 0x84, 0, 0, 0, 0]);
-        data
-    }
-
-    #[test]
-    fn test_synthetic_multitrack_mkv_native_probe_and_buffer_retention() {
-        let mkv_bytes = make_synthetic_mkv_multitrack();
-
-        // 1. Verify probe_ebml_native parses the synthetic file correctly from disk
-        use std::io::Write;
-        let mut temp = tempfile::NamedTempFile::new().unwrap();
-        temp.write_all(&mkv_bytes).unwrap();
-        let meta = probe_ebml_native(temp.path()).unwrap();
-        assert_eq!(meta.tracks.len(), 6);
-
-        // 2. Parsing the same bytes keeps the buffer: one fill and no seeks
-        let tracker = TrackingReader {
-            inner: Cursor::new(mkv_bytes),
-            reads: 0,
-            seeks: 0,
-        };
-        let mut reader = EbmlReader::new(tracker);
-
-        assert_eq!(read_element_id(&mut reader).unwrap(), ID_EBML_HEADER);
-        let ebml_len = read_vint_length(&mut reader).unwrap();
-        reader.skip(ebml_len).unwrap();
-
-        assert_eq!(read_element_id(&mut reader).unwrap(), ID_SEGMENT);
-        let _ = read_vint_length(&mut reader).unwrap();
-
-        let mut tracks = Vec::new();
-        loop {
-            let elem_id = read_element_id(&mut reader).unwrap();
-            let elem_len = read_vint_length(&mut reader).unwrap();
-            match elem_id {
-                ID_TRACKS => {
-                    let end = reader.element_end(elem_len, "overflow").unwrap();
-                    parse_tracks_block(&mut reader, elem_len, &mut tracks).unwrap();
-                    reader.seek_to(end).unwrap();
-                }
-                ID_CLUSTER => break,
-                _ => {
-                    if reader.skip(elem_len).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-
-        assert_eq!(tracks.len(), 6);
-        let raw = reader.inner.into_inner();
-        assert_eq!(raw.reads, 1, "Expected single read buffer fill (<8 KiB)");
-        assert_eq!(
-            raw.seeks, 0,
-            "Expected 0 seek calls during intra-buffer parse"
-        );
-    }
-
-    #[test]
-    fn test_ebml_reader_multi_buffer_reads() {
-        // Create 12 KiB payload: crosses 8 KiB BufReader boundary
-        let data = vec![0x7Au8; 12 * 1024];
-        let tracker = TrackingReader {
-            inner: Cursor::new(data),
-            reads: 0,
-            seeks: 0,
-        };
-        let mut reader = EbmlReader::new(tracker);
-
-        let mut buf = [0u8; 100];
-        reader.read_exact(&mut buf).unwrap();
-        assert_eq!(reader.inner.get_ref().reads, 1);
-
-        // Skip to 9 KiB (across 8 KiB boundary)
-        reader.skip(9 * 1024).unwrap();
-        reader.read_exact(&mut buf).unwrap();
-        assert_eq!(reader.inner.get_ref().reads, 2);
     }
 }

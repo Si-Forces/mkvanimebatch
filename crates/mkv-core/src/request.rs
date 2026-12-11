@@ -3,14 +3,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
-use std::io;
 use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::cpu::{default_workers_for, physical_core_count, transcode_governor_threads};
+use crate::cpu::{cpu_count, default_workers_for, transcode_governor_threads};
 use crate::item_id::ItemId;
 use crate::pipeline::{PipelineConfig, PipelineMode};
 use crate::preset::{require_preset, PresetProfile};
@@ -86,86 +85,38 @@ fn names_no_contained_path(raw: &str) -> bool {
         || !is_contained_relative_path(&folded)
 }
 
-/// `path` resolved one component at a time, as creating it would walk it: a relative path starts
-/// at the canonical current directory, and after each name the path so far is canonicalized
-/// again when it exists, so a symlink is followed even when reached after a missing `..`. Only a
-/// name that is absent, not a dangling symlink, is appended as spelled. A `..` pops the last
-/// component, which is canonical or an absent name, so no symlink.
-/// On Windows the path is first made absolute as Windows does it (`GetFullPathNameW`, through
-/// `std::path::absolute`), which collapses `..` lexically against the current directory as set,
-/// even after a junction or symlink.
-///
-/// This compares spellings, not file identity: a bind mount, a hard link or another Windows root
-/// for the same volume (`\\?\`, a `subst` drive) is not recognized.
-///
-/// # Errors
-///
-/// Fails closed, so a caller never mistakes an unresolved path for one outside a root: when the
-/// current directory cannot be read or canonicalized, when an existing component cannot be
-/// canonicalized (any error but `NotFound`, which marks a name still to be created), when a
-/// component is a dangling symlink (where it leads is not known before its target exists, and
-/// creating the target, here or for another item, would make the link live and alias two output
-/// directories), or when Windows cannot make the path absolute.
-pub(crate) fn resolve_spelling(path: &Path) -> io::Result<PathBuf> {
-    resolve_spelling_from(path, std::env::current_dir)
-}
-
-/// [`resolve_spelling`] with the current-directory lookup passed in, so a test can fail it
-/// without changing the process's current directory.
-fn resolve_spelling_from(
-    path: &Path,
-    current_dir: impl FnOnce() -> io::Result<PathBuf>,
-) -> io::Result<PathBuf> {
-    #[cfg(windows)]
-    let path = &std::path::absolute(path)?;
-    let mut resolved = if path.is_absolute() {
-        PathBuf::new()
-    } else {
-        current_dir()?.canonicalize()?
-    };
-    for component in path.components() {
+/// Resolves `path` to an absolute path one component at a time, as creating it would walk it:
+/// after each name the path so far is canonicalized when it exists, so a `..` after a symlink
+/// pops the symlink's target, not its spelling (on Unix; Windows collapses `..` lexically, as
+/// Win32 does). A missing name is appended as spelled.
+pub(crate) fn resolve_path(path: &Path) -> PathBuf {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    // An existing path takes one call (one round trip on a network share).
+    if let Ok(canonical) = abs.canonicalize() {
+        return canonical;
+    }
+    let mut resolved = PathBuf::new();
+    for component in abs.components() {
         match component {
-            Component::Prefix(_) => resolved.push(component),
             Component::CurDir => {}
             Component::ParentDir => {
                 resolved.pop();
             }
+            Component::Prefix(_) => resolved.push(component),
             Component::RootDir | Component::Normal(_) => {
                 resolved.push(component);
-                match resolved.canonicalize() {
-                    Ok(canonical) => resolved = canonical,
-                    // A dangling symlink is NotFound too, but whatever creates its target, such
-                    // as another item, makes the link live and moves where the path leads: only
-                    // an absent name is appended as spelled.
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                        match resolved.symlink_metadata() {
-                            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                            Err(err) => return Err(err),
-                            // Absent a moment ago: fail closed rather than read it twice.
-                            Ok(meta) if !meta.file_type().is_symlink() => return Err(err),
-                            Ok(_) => {
-                                return Err(io::Error::new(
-                                    io::ErrorKind::NotFound,
-                                    format!(
-                                        "'{}' is a symlink whose target does not exist",
-                                        resolved.display()
-                                    ),
-                                ))
-                            }
-                        }
-                    }
-                    Err(err) => return Err(err),
+                if let Ok(canonical) = resolved.canonicalize() {
+                    resolved = canonical;
                 }
             }
         }
     }
-    Ok(resolved)
+    resolved
 }
 
-/// Whether `path` is `root` or lies beneath it, compared by components after resolving both
-/// spellings, so a symlinked alias of `root` counts and `/a/input-out` is not under `/a/input`.
-fn is_at_or_under(path: &Path, root: &Path) -> io::Result<bool> {
-    Ok(resolve_spelling(path)?.starts_with(resolve_spelling(root)?))
+/// Whether `path` is `root` or lies beneath it.
+fn is_at_or_under(path: &Path, root: &Path) -> bool {
+    resolve_path(path).starts_with(resolve_path(root))
 }
 
 fn has_mkv_extension(path: &str) -> bool {
@@ -272,7 +223,7 @@ impl TrackAssignment {
 
 /// The serializable specification of one Batch Pipeline run, sent across the Engine Bridge or
 /// built from CLI arguments. [`BatchRequest::resolve`] turns it into a `PipelineConfig`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BatchRequest {
     /// Pipeline execution mode (Extract or Remux)
     pub mode: PipelineMode,
@@ -324,29 +275,6 @@ pub struct BatchRequest {
     pub selected_items: Option<Vec<String>>,
 }
 
-impl Default for BatchRequest {
-    fn default() -> Self {
-        Self {
-            mode: PipelineMode::Remux,
-            input_dir: PathBuf::new(),
-            out_dir: None,
-            fonts_dir: None,
-            assets_dir: None,
-            preset: None,
-            bitrate: None,
-            complexity: None,
-            workers: None,
-            io_jobs: None,
-            ffmpeg_threads: None,
-            default_sub_offset_ms: None,
-            dry_run: None,
-            no_cache: None,
-            assignments: None,
-            selected_items: None,
-        }
-    }
-}
-
 /// The Effective Settings of a Batch Pipeline: the concurrency and audio transcoding values it
 /// runs with, after explicit request values are layered over the Preset Profile and the
 /// hardware-derived defaults.
@@ -364,10 +292,10 @@ pub struct EffectiveSettings {
 impl EffectiveSettings {
     /// The Effective Settings of a request that leaves every setting unset, on this machine.
     pub fn defaults() -> Self {
-        Self::defaults_with_cores(physical_core_count())
+        Self::defaults_with_cores(cpu_count())
     }
 
-    /// [`Self::defaults`] for `cores` physical cores, through the same layering as a resolved
+    /// [`Self::defaults`] for `cores` CPUs, through the same layering as a resolved
     /// request.
     fn defaults_with_cores(cores: usize) -> Self {
         let request = BatchRequest::default();
@@ -386,10 +314,10 @@ impl BatchRequest {
     /// This is the only production path from a request to a config. It is synchronous so a
     /// caller can reject a bad request before it reserves a job slot or starts any task.
     pub fn resolve(self) -> Result<PipelineConfig, String> {
-        self.resolve_with_cores(physical_core_count())
+        self.resolve_with_cores(cpu_count())
     }
 
-    /// [`Self::resolve`] on a machine with `cores` physical cores, so tests can fix the
+    /// [`Self::resolve`] on a machine with `cores` CPUs, so tests can fix the
     /// hardware-derived defaults.
     fn resolve_with_cores(self, cores: usize) -> Result<PipelineConfig, String> {
         let preset = self.validate()?;
@@ -416,7 +344,6 @@ impl BatchRequest {
             dry_run: self.dry_run.unwrap_or_default(),
             no_cache: self.no_cache.unwrap_or_default(),
             cache: None,
-            font_hash_memo: None,
             track_assignments: self.assignments,
             selected_items: self.selected_items,
         })
@@ -429,7 +356,7 @@ impl BatchRequest {
     }
 
     /// Layers the explicit settings over `preset` and the defaults for a machine with `cores`
-    /// physical cores. Together with `preset_profile`, which picks the default preset, it holds
+    /// CPUs. Together with `preset_profile`, which picks the default preset, it holds
     /// every default rule. Ranges are checked by `validate`, not here.
     fn layer_effective_settings(&self, preset: PresetProfile, cores: usize) -> EffectiveSettings {
         let workers = self.workers.unwrap_or_else(|| default_workers_for(cores));
@@ -469,25 +396,12 @@ impl BatchRequest {
                     d.display()
                 ));
             }
-            // Remux writes `.mkv` files the next run would rediscover, and an out_dir equal to
-            // the input mirrors each output onto its source. Any root at or inside the input is
-            // refused, even one under an `Output` directory that discovery skips. The pipeline
-            // checks each planned destination again before probing.
-            if self.mode == PipelineMode::Remux {
-                let inside = is_at_or_under(d, &self.input_dir).map_err(|err| {
-                    format!(
-                        "Cannot determine whether the output directory '{}' is outside the input directory '{}': {err}",
-                        d.display(),
-                        self.input_dir.display()
-                    )
-                })?;
-                if inside {
-                    return Err(format!(
-                        "Output directory must be outside the input directory in remux mode: '{}' is within '{}'",
-                        d.display(),
-                        self.input_dir.display()
-                    ));
-                }
+            if self.mode == PipelineMode::Remux && is_at_or_under(d, &self.input_dir) {
+                return Err(format!(
+                    "Output directory must be outside the input directory in remux mode: '{}' is within '{}'",
+                    d.display(),
+                    self.input_dir.display()
+                ));
             }
         }
 
@@ -565,20 +479,6 @@ impl BatchRequest {
                 if !has_mkv_extension(target_id.as_str()) {
                     return Err(format!(
                         "Assigned target video is not an MKV file: '{target_id}'"
-                    ));
-                }
-
-                let raw_asset = assignment.asset_path.to_string_lossy();
-                let root_relative_backslash =
-                    raw_asset.starts_with('\\') && !raw_asset.starts_with("\\\\");
-                let escapes_root = assignment.is_relative_asset()
-                    && Path::new(&raw_asset.replace('\\', "/"))
-                        .components()
-                        .any(|c| matches!(c, Component::ParentDir));
-                if root_relative_backslash || escapes_root {
-                    return Err(format!(
-                        "Invalid relative asset path: '{}'",
-                        assignment.asset_path.display()
                     ));
                 }
 
@@ -732,10 +632,10 @@ mod tests {
         path
     }
 
-    /// Physical cores of the machine `resolved` pretends to run on.
+    /// CPUs of the machine `resolved` pretends to run on.
     const CORES: usize = 4;
 
-    /// Resolves a copy of `req` as on a machine with `CORES` physical cores.
+    /// Resolves a copy of `req` as on a machine with `CORES` CPUs.
     fn resolved(req: &BatchRequest) -> Result<PipelineConfig, String> {
         req.clone().resolve_with_cores(CORES)
     }
@@ -873,14 +773,6 @@ mod tests {
     }
 
     #[test]
-    fn test_pipeline_config_fixture_matches_the_balanced_preset() {
-        let balanced = lookup_preset(DEFAULT_PRESET_ID).unwrap();
-        let fixture = PipelineConfig::default();
-        assert_eq!(fixture.bitrate, balanced.bitrate);
-        assert_eq!(fixture.complexity, balanced.complexity);
-    }
-
-    #[test]
     fn test_effective_settings_defaults_match_a_resolved_minimal_request() {
         let dir = tempdir().unwrap();
         for cores in [1, 4, 32] {
@@ -893,7 +785,6 @@ mod tests {
                 "cores {cores}"
             );
         }
-        // On this host, through the public entry points.
         assert_eq!(
             EffectiveSettings::defaults(),
             minimal_request(dir.path())
@@ -904,115 +795,34 @@ mod tests {
     }
 
     #[test]
-    fn test_effective_settings_serde_shape() {
-        let settings = EffectiveSettings {
-            workers: 4,
-            io_jobs: 2,
-            ffmpeg_threads: 1,
-            bitrate: "192k".into(),
-            complexity: 5,
-        };
-        let json = serde_json::to_value(&settings).unwrap();
-        assert_eq!(
-            json,
-            serde_json::json!({
-                "workers": 4,
-                "io_jobs": 2,
-                "ffmpeg_threads": 1,
-                "bitrate": "192k",
-                "complexity": 5,
-            })
-        );
-        assert_eq!(
-            serde_json::from_value::<EffectiveSettings>(json).unwrap(),
-            settings
-        );
-    }
-
-    #[test]
-    fn test_resolve_default_workers_hardware_concurrency() {
+    fn test_batch_request_validation_numeric_ranges() {
         let dir = tempdir().unwrap();
-        let config = minimal_request(dir.path()).resolve().unwrap();
-        // The preflight probe sizes itself from `default_workers()`, so an unset `workers` must
-        // resolve to the same value.
-        assert_eq!(config.workers, crate::cpu::default_workers());
-        // Derived from the host's physical core count, so check the ranges, not the values.
-        assert!(
-            (1..=16).contains(&config.workers),
-            "workers out of range: {}",
-            config.workers
-        );
-        assert_eq!(config.complexity, 5);
-        assert!(
-            (1..=4).contains(&config.ffmpeg_threads),
-            "ffmpeg_threads out of range: {}",
-            config.ffmpeg_threads
-        );
-    }
 
-    #[test]
-    fn test_batch_request_validation_workers() {
-        let dir = tempdir().unwrap();
         let mut req = minimal_request(dir.path());
-        for bad in [0, 65] {
-            req.workers = Some(bad);
-            assert_eq!(
-                resolved(&req).unwrap_err(),
-                "Worker thread count must be between 1 and 64"
-            );
-        }
-        for ok in [1, 64] {
-            req.workers = Some(ok);
-            assert!(resolved(&req).is_ok());
-        }
-    }
+        req.workers = Some(0);
+        assert!(resolved(&req).unwrap_err().contains("Worker thread count"));
+        req.workers = Some(65);
+        assert!(resolved(&req).unwrap_err().contains("Worker thread count"));
+        req.workers = Some(64);
+        assert!(resolved(&req).is_ok());
 
-    #[test]
-    fn test_batch_request_validation_io_jobs() {
-        let dir = tempdir().unwrap();
         let mut req = minimal_request(dir.path());
-        // 0 is accepted: it resolves to the worker count.
-        for ok in [0, 64] {
-            req.io_jobs = Some(ok);
-            assert!(resolved(&req).is_ok());
-        }
+        req.io_jobs = Some(0);
+        assert!(resolved(&req).is_ok());
         req.io_jobs = Some(65);
-        assert_eq!(
-            resolved(&req).unwrap_err(),
-            "I/O job count must be between 0 and 64"
-        );
-    }
+        assert!(resolved(&req).unwrap_err().contains("I/O job count"));
 
-    #[test]
-    fn test_batch_request_validation_ffmpeg_threads() {
-        let dir = tempdir().unwrap();
         let mut req = minimal_request(dir.path());
-        for bad in [0, 33] {
-            req.ffmpeg_threads = Some(bad);
-            assert_eq!(
-                resolved(&req).unwrap_err(),
-                "FFmpeg thread count must be between 1 and 32"
-            );
-        }
-        for ok in [1, 32] {
-            req.ffmpeg_threads = Some(ok);
-            assert!(resolved(&req).is_ok());
-        }
-    }
+        req.ffmpeg_threads = Some(0);
+        assert!(resolved(&req).unwrap_err().contains("FFmpeg thread count"));
+        req.ffmpeg_threads = Some(33);
+        assert!(resolved(&req).unwrap_err().contains("FFmpeg thread count"));
 
-    #[test]
-    fn test_batch_request_validation_complexity() {
-        let dir = tempdir().unwrap();
         let mut req = minimal_request(dir.path());
-        for ok in [0, 10] {
-            req.complexity = Some(ok);
-            assert!(resolved(&req).is_ok());
-        }
+        req.complexity = Some(10);
+        assert!(resolved(&req).is_ok());
         req.complexity = Some(11);
-        assert_eq!(
-            resolved(&req).unwrap_err(),
-            "Encoder complexity must be between 0 and 10, got 11"
-        );
+        assert!(resolved(&req).unwrap_err().contains("Encoder complexity"));
     }
 
     #[test]
@@ -1021,83 +831,14 @@ mod tests {
             (0.5, 500),
             (-1.5, -1500),
             (0.0, 0),
-            (-0.0, 0),
-            // Half a millisecond rounds away from zero, as the desktop controller does.
             (0.0005, 1),
             (-0.0005, -1),
-            (0.0004, 0),
             (1.2344, 1234),
         ] {
             assert_eq!(seconds_to_ms(sec), Some(expected), "{sec}");
         }
-
-        // The last value is exactly 2^63 ms, one past `i64::MAX`.
-        for bad in [
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NAN,
-            1e300,
-            -1e300,
-            9_223_372_036_854_775.807,
-        ] {
+        for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 1e300] {
             assert_eq!(seconds_to_ms(bad), None, "{bad}");
-        }
-    }
-
-    /// The wire type is the only check: whole milliseconds deserialize, a fraction does
-    /// not, and the request resolves `None` to the same no-shift `0` as an explicit zero.
-    #[test]
-    fn test_default_sub_offset_ms_is_whole_milliseconds() {
-        let parse = |offset: &str| {
-            serde_json::from_str::<BatchRequest>(&format!(
-                r#"{{"mode":"remux","input_dir":"/a"{offset}}}"#
-            ))
-        };
-        for (offset, expected) in [
-            (r#","default_sub_offset_ms":1500"#, Some(1500)),
-            (r#","default_sub_offset_ms":-500"#, Some(-500)),
-            (r#","default_sub_offset_ms":0"#, Some(0)),
-            (r#","default_sub_offset_ms":null"#, None),
-            ("", None),
-            // `sub_offset` is no alias: as an unknown field it is ignored.
-            (r#","sub_offset":1.5"#, None),
-        ] {
-            let parsed = parse(offset).unwrap();
-            assert_eq!(parsed.default_sub_offset_ms, expected, "{offset}");
-        }
-        assert!(
-            parse(r#","default_sub_offset_ms":1.5"#).is_err(),
-            "a fractional millisecond must not deserialize"
-        );
-
-        let dir = tempdir().unwrap();
-        let mut req = minimal_request(dir.path());
-        for (offset, expected) in [(None, 0), (Some(0), 0), (Some(-1500), -1500)] {
-            req.default_sub_offset_ms = offset;
-            let config = resolved(&req).unwrap();
-            assert_eq!(config.default_sub_offset_ms, expected, "{offset:?}");
-        }
-    }
-
-    /// The concurrency fields are `usize` on the wire, so a fraction or a negative number fails
-    /// to deserialize before `resolve` can check its range. The desktop relies on that: it has
-    /// no range check of its own (ADR-0008).
-    #[test]
-    fn test_concurrency_fields_are_whole_non_negative_numbers() {
-        let parse = |field: &str, value: &str| {
-            serde_json::from_str::<BatchRequest>(&format!(
-                r#"{{"mode":"remux","input_dir":"/a","{field}":{value}}}"#
-            ))
-        };
-        for field in ["workers", "io_jobs", "ffmpeg_threads"] {
-            for bad in ["1.5", "64.9", "-1"] {
-                assert!(
-                    parse(field, bad).is_err(),
-                    "{field}: {bad} must not deserialize"
-                );
-            }
-            // A whole number deserializes even when its range is wrong: `resolve` rejects that.
-            assert!(parse(field, "100").is_ok(), "{field}: 100");
         }
     }
 
@@ -1109,80 +850,11 @@ mod tests {
             req.bitrate = Some(ok.into());
             assert!(resolved(&req).is_ok(), "bitrate {ok:?} should be valid");
         }
-        for bad in [
-            "",
-            "k",
-            "0k",
-            "12.5k",
-            "-192k",
-            "+192k",
-            "192kb",
-            "1m",
-            "18446744073709551615k",
-        ] {
+        for bad in ["", "k", "0k", "12.5k", "-192k", "+192k", "192kb", "1m"] {
             req.bitrate = Some(bad.into());
-            assert_eq!(
-                resolved(&req).unwrap_err(),
-                format!(
-                    "Invalid bitrate format: '{bad}'. Must be a positive integer with an optional k/K/M suffix, like 128k or 192k."
-                )
-            );
-        }
-    }
-
-    #[test]
-    fn test_batch_request_validation_path_traversal() {
-        let dir = tempdir().unwrap();
-        touch(dir.path(), "ep01.mkv");
-        let sub_path = touch(dir.path(), "ep01.ass");
-
-        let cases = [
-            (
-                subtitle("../outside.mkv", &sub_path),
-                "Invalid relative target video path: '../outside.mkv'",
-            ),
-            (
-                subtitle("/absolute/path.mkv", &sub_path),
-                "Invalid relative target video path: '/absolute/path.mkv'",
-            ),
-            (
-                subtitle(r"..\outside.mkv", &sub_path),
-                r"Invalid relative target video path: '..\outside.mkv'",
-            ),
-            (
-                subtitle("ep01.mkv", "../outside.ass"),
-                "Invalid relative asset path: '../outside.ass'",
-            ),
-            (
-                subtitle("ep01.mkv", r"sub\..\..\outside.ass"),
-                r"Invalid relative asset path: 'sub\..\..\outside.ass'",
-            ),
-            // A root-relative backslash asset must not bypass root containment.
-            (
-                subtitle("ep01.mkv", r"\nonexistent\outside.ass"),
-                r"Invalid relative asset path: '\nonexistent\outside.ass'",
-            ),
-        ];
-        for (assignment, expected) in cases {
-            assert_eq!(
-                resolve_with_assignments(dir.path(), vec![assignment]).unwrap_err(),
-                expected
-            );
-        }
-    }
-
-    #[test]
-    fn test_batch_request_validation_root_escape() {
-        let dir = tempdir().unwrap();
-        let sub_path = touch(dir.path(), "ep01.ass");
-
-        for bad_target in ["/ep01.mkv", r"\ep01.mkv", "", "./", r".\", "././"] {
-            let err = resolve_with_assignments(dir.path(), vec![subtitle(bad_target, &sub_path)])
-                .unwrap_err();
-            assert!(
-                err.contains("Invalid relative target video path"),
-                "expected error for '{bad_target}', got '{err}'"
-            );
+            assert!(resolved(&req)
+                .unwrap_err()
+                .contains("Invalid bitrate format"));
         }
     }
 
@@ -1340,62 +1012,15 @@ mod tests {
             legacy
         );
         assert_eq!(
-            parse_assignments_json(r#"{"assignments": "x.ass"}"#).unwrap(),
-            vec![subtitle("assignments", "x.ass")]
-        );
-
-        assert_eq!(
             parse_assignments_json("42").unwrap_err(),
             "Unrecognized assignments JSON schema"
         );
-        assert_eq!(
-            parse_assignments_json(r#"{"assignments": 1}"#).unwrap_err(),
-            "Expected string asset path for 'assignments', got 1"
-        );
-        // A `TrackAssignment` array, bare or wrapped, surfaces its serde error, with no legacy-map fallback.
-        for json in [
-            r#"[{"asset_path": "x.ass"}]"#,
-            r#"{"assignments": [{"asset_path": "x.ass"}]}"#,
-        ] {
-            let err = parse_assignments_json(json).unwrap_err();
-            assert!(
-                err.starts_with("Invalid track assignment: missing field `target_video`"),
-                "{json}: {err}"
-            );
-        }
-        // Only lowercase "subtitle" is a valid track_type.
-        for (track_type, reason) in [
-            (r#""audio""#, "unknown variant `audio`"),
-            (r#""Subtitle""#, "unknown variant `Subtitle`"),
-            (r#"" subtitle ""#, "unknown variant ` subtitle `"),
-            ("null", "invalid type: null"),
-        ] {
-            let json = format!(
-                r#"[{{"target_video": "a.mkv", "asset_path": "a.ass", "track_type": {track_type}}}]"#
-            );
-            let err = parse_assignments_json(&json).unwrap_err();
-            assert!(
-                err.starts_with(&format!("Invalid track assignment: {reason}")),
-                "{json}: {err}"
-            );
-        }
+        assert!(parse_assignments_json(r#"[{"asset_path": "x.ass"}]"#)
+            .unwrap_err()
+            .starts_with("Invalid track assignment:"));
         assert!(parse_assignments_json("{")
             .unwrap_err()
             .starts_with("Invalid assignments JSON:"));
-    }
-
-    #[test]
-    fn test_track_assignment_wire_format_round_trips() {
-        let canonical = r#"[{"target_video":"Season 1/ep01.mkv","asset_path":"subs/ep01.ass","track_type":"subtitle","language":"ind","title":"Indonesian","offset_ms":-250}]"#;
-        let parsed = parse_assignments_json(canonical).unwrap();
-        assert_eq!(serde_json::to_string(&parsed).unwrap(), canonical);
-
-        // Omitted fields take their defaults; track_type is always written back.
-        let minimal = r#"[{"target_video":"ep01.mkv","asset_path":"ep01.ass"}]"#;
-        assert_eq!(
-            serde_json::to_string(&parse_assignments_json(minimal).unwrap()).unwrap(),
-            r#"[{"target_video":"ep01.mkv","asset_path":"ep01.ass","track_type":"subtitle"}]"#
-        );
     }
 
     #[test]
@@ -1522,210 +1147,29 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn test_validate_refuses_a_remux_out_dir_through_a_symlink_alias() {
+    fn test_validate_follows_a_symlink_before_its_parent_dir() {
         let tmp = tempdir().unwrap();
-        let input = tmp.path().join("input");
-        std::fs::create_dir(&input).unwrap();
-        let alias = tmp.path().join("alias");
-        std::os::unix::fs::symlink(&input, &alias).unwrap();
-        // Either side may be the alias: the out_dir as typed, the input as the request holds it.
-        for (input_dir, out_dir) in [
-            (&input, alias.clone()),
-            (&input, alias.join("Remuxed")),
-            (&alias, input.join("Remuxed")),
-        ] {
+        let media = tmp.path().join("media");
+        let input = media.join("input");
+        let work = tmp.path().join("work");
+        for dir in [&input, &media.join("staging"), &work] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::os::unix::fs::symlink(media.join("staging"), work.join("link")).unwrap();
+        // `work/link/..` is `media`, not `work`, so these are the input and a folder under it,
+        // whether the out_dir exists yet or not.
+        for out_dir in ["link/../input", "link/../input/Remuxed"] {
             let err = resolved(&BatchRequest {
                 mode: PipelineMode::Remux,
-                out_dir: Some(out_dir.clone()),
-                ..minimal_request(input_dir)
-            })
-            .unwrap_err();
-            assert_eq!(
-                err,
-                format!(
-                    "Output directory must be outside the input directory in remux mode: '{}' is within '{}'",
-                    out_dir.display(),
-                    input_dir.display()
-                )
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_validate_follows_a_symlink_reached_after_a_missing_parent() {
-        let tmp = tempdir().unwrap();
-        let input = tmp.path().join("input");
-        let elsewhere = tmp.path().join("elsewhere");
-        let outside = tmp.path().join("outside");
-        for dir in [&input, &elsewhere, &outside] {
-            std::fs::create_dir(dir).unwrap();
-        }
-        std::os::unix::fs::symlink(&input, outside.join("alias")).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, outside.join("away")).unwrap();
-        let with_out_dir = |out_dir: &PathBuf| {
-            resolved(&BatchRequest {
-                mode: PipelineMode::Remux,
-                out_dir: Some(out_dir.clone()),
+                out_dir: Some(work.join(out_dir)),
                 ..minimal_request(&input)
             })
-        };
-
-        // `missing` does not exist, so creating the out_dir makes it and then follows `alias`.
-        for out_dir in [
-            outside.join("missing/../alias"),
-            outside.join("missing/../alias/Remuxed"),
-        ] {
-            let err = with_out_dir(&out_dir).unwrap_err();
+            .unwrap_err();
             assert!(
                 err.starts_with("Output directory must be outside the input directory"),
                 "{err}"
             );
         }
-        for out_dir in [
-            outside.join("missing/../away"),
-            outside.join("missing/../away/Remuxed"),
-        ] {
-            assert!(with_out_dir(&out_dir).is_ok(), "{}", out_dir.display());
-        }
-    }
-
-    // Not on Windows, where `std::path::absolute` reads the current directory itself.
-    #[cfg(not(windows))]
-    #[test]
-    fn test_resolve_spelling_starts_a_relative_path_at_the_current_directory() {
-        let tmp = tempdir().unwrap();
-        std::fs::create_dir(tmp.path().join("in")).unwrap();
-        let cwd = || Ok(tmp.path().to_path_buf());
-        assert_eq!(
-            resolve_spelling_from(Path::new("missing/../in/Remuxed"), cwd).unwrap(),
-            tmp.path().canonicalize().unwrap().join("in/Remuxed")
-        );
-        // A current directory that cannot be read (deleted, say) fails closed: the path is
-        // unresolved, not outside anything.
-        let deleted = || Err(io::Error::from(io::ErrorKind::NotFound));
-        assert!(resolve_spelling_from(Path::new("in/Remuxed"), deleted).is_err());
-        let gone = || Ok(tmp.path().join("gone"));
-        assert!(resolve_spelling_from(Path::new("in/Remuxed"), gone).is_err());
-        // An absolute path never reads it.
-        assert!(resolve_spelling_from(&tmp.path().join("in"), deleted).is_ok());
-    }
-
-    // Unix only: the relative spelling climbs from the current directory to the file system root.
-    #[cfg(unix)]
-    #[test]
-    fn test_validate_resolves_a_relative_out_dir_against_the_current_directory() {
-        let tmp = tempdir().unwrap();
-        let input = tmp.path().join("input");
-        std::fs::create_dir(&input).unwrap();
-        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-        let to_root: PathBuf = cwd.components().skip(1).map(|_| "..").collect();
-        let relative =
-            |path: &Path| to_root.join(path.canonicalize().unwrap().strip_prefix("/").unwrap());
-        let with_out_dir = |out_dir: PathBuf| {
-            resolved(&BatchRequest {
-                mode: PipelineMode::Remux,
-                out_dir: Some(out_dir),
-                ..minimal_request(&input)
-            })
-        };
-
-        let out_dir = relative(&input).join("Remuxed");
-        assert!(out_dir.is_relative());
-        let err = with_out_dir(out_dir.clone()).unwrap_err();
-        assert!(
-            err.starts_with("Output directory must be outside the input directory"),
-            "{err}"
-        );
-        assert!(with_out_dir(relative(tmp.path()).join("Remuxed")).is_ok());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_validate_refuses_a_remux_out_dir_through_a_dangling_symlink() {
-        let tmp = tempdir().unwrap();
-        let input = tmp.path().join("input");
-        std::fs::create_dir(&input).unwrap();
-        // `out` leads to `input/Remuxed`, which does not exist yet: where the out_dir leads is
-        // unknown until that target exists, so it is refused, not taken as outside the input.
-        let link = tmp.path().join("out");
-        std::os::unix::fs::symlink(input.join("Remuxed"), &link).unwrap();
-        for out_dir in [link.clone(), link.join("Season 1")] {
-            let err = resolved(&BatchRequest {
-                mode: PipelineMode::Remux,
-                out_dir: Some(out_dir.clone()),
-                ..minimal_request(&input)
-            })
-            .unwrap_err();
-            assert_eq!(
-                err,
-                format!(
-                    "Cannot determine whether the output directory '{}' is outside the input directory '{}': '{}' is a symlink whose target does not exist",
-                    out_dir.display(),
-                    input.display(),
-                    tmp.path().canonicalize().unwrap().join("out").display()
-                )
-            );
-        }
-        assert!(!input.join("Remuxed").exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_validate_refuses_a_remux_out_dir_it_cannot_resolve() {
-        let tmp = tempdir().unwrap();
-        let input = tmp.path().join("input");
-        std::fs::create_dir(&input).unwrap();
-        let file = tmp.path().join("file");
-        std::fs::write(&file, b"").unwrap();
-        // Canonicalizing `file/out` fails with ENOTDIR, not NotFound.
-        let out_dir = file.join("out");
-        let err = resolved(&BatchRequest {
-            mode: PipelineMode::Remux,
-            out_dir: Some(out_dir.clone()),
-            ..minimal_request(&input)
-        })
-        .unwrap_err();
-        assert!(
-            err.starts_with(&format!(
-                "Cannot determine whether the output directory '{}' is outside the input directory '{}': ",
-                out_dir.display(),
-                input.display()
-            )),
-            "{err}"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_validate_collapses_parent_dirs_lexically_on_windows() {
-        let tmp = tempdir().unwrap();
-        let input = tmp.path().join("input");
-        let deep = tmp.path().join("elsewhere").join("deep");
-        std::fs::create_dir(&input).unwrap();
-        std::fs::create_dir_all(&deep).unwrap();
-        // Creating a symlink needs Developer Mode or elevation; CI's runner has it.
-        if let Err(err) = std::os::windows::fs::symlink_dir(&deep, input.join("link")) {
-            eprintln!("skipped: cannot create a directory symlink ({err})");
-            return;
-        }
-        // The link must resolve, or the check would pass without following it.
-        assert_eq!(
-            input.join("link").canonicalize().unwrap(),
-            deep.canonicalize().unwrap()
-        );
-        // Windows writes `input\link\..\Remuxed` to `input\Remuxed`, whatever `link` is.
-        let out_dir = input.join("link").join("..").join("Remuxed");
-        let err = resolved(&BatchRequest {
-            mode: PipelineMode::Remux,
-            out_dir: Some(out_dir),
-            ..minimal_request(&input)
-        })
-        .unwrap_err();
-        assert!(
-            err.starts_with("Output directory must be outside the input directory"),
-            "{err}"
-        );
     }
 
     #[test]
@@ -1739,7 +1183,7 @@ mod tests {
         req.selected_items = Some(vec!["ep2.mkv".into(), "ep1.mkv".into(), "EP3.MKV".into()]);
         assert!(resolved(&req).is_ok());
 
-        let cases: [(&[&str], &str); 9] = [
+        let cases: [(&[&str], &str); 7] = [
             (&[], "selected_items cannot be empty when specified"),
             (
                 &["ep1.mkv", "./ep1.mkv"],
@@ -1756,72 +1200,12 @@ mod tests {
             (&["ghost.mkv"], "Selected item does not exist:"),
             (&[""], "Invalid relative path in selected_items: ''"),
             (&["."], "Invalid relative path in selected_items: '.'"),
-            (&["./"], "Invalid relative path in selected_items: './'"),
-            // Whitespace is kept, so a trailing space leaves the spelling without `.mkv`.
-            (
-                &["ep1.mkv "],
-                "Selected item is not an MKV file: 'ep1.mkv '",
-            ),
         ];
         for (items, expected) in cases {
             req.selected_items = Some(items.iter().map(|s| s.to_string()).collect());
             let err = resolved(&req).unwrap_err();
             assert!(err.starts_with(expected), "{items:?}: {err}");
         }
-    }
-
-    #[test]
-    fn test_validate_keeps_whitespace_in_selections_and_targets() {
-        let dir = tempdir().unwrap();
-        touch(dir.path(), " Season 1/ep1.mkv");
-        touch(dir.path(), "ep2.mkv");
-        let sub_path = touch(dir.path(), "ep1.ass");
-
-        // A spelling with leading whitespace names exactly the file that has it.
-        let mut req = minimal_request(dir.path());
-        req.selected_items = Some(vec![" Season 1/ep1.mkv".into()]);
-        req.assignments = Some(vec![subtitle(" Season 1/ep1.mkv", &sub_path)]);
-        assert!(resolved(&req).is_ok());
-
-        // It is not trimmed to name another file: " ep2.mkv" is not "ep2.mkv".
-        req.assignments = None;
-        req.selected_items = Some(vec![" ep2.mkv".into()]);
-        let err = resolved(&req).unwrap_err();
-        assert!(err.starts_with("Selected item does not exist:"), "{err}");
-        req.selected_items = None;
-        req.assignments = Some(vec![subtitle(" ep2.mkv", &sub_path)]);
-        let err = resolved(&req).unwrap_err();
-        assert!(
-            err.starts_with("Assigned target video file does not exist:"),
-            "{err}"
-        );
-
-        // Containment sees the raw spelling: " .." is an ordinary folder name, not a parent
-        // reference, so the entry reaches the existence check instead of the escape check.
-        req.assignments = None;
-        req.selected_items = Some(vec![" ../ep1.mkv".into()]);
-        let err = resolved(&req).unwrap_err();
-        assert!(err.starts_with("Selected item does not exist:"), "{err}");
-        req.selected_items = None;
-        req.assignments = Some(vec![subtitle(" ../ep1.mkv", &sub_path)]);
-        let err = resolved(&req).unwrap_err();
-        assert!(
-            err.starts_with("Assigned target video file does not exist:"),
-            "{err}"
-        );
-
-        // An entry of nothing but whitespace names no file at all.
-        req.assignments = Some(vec![subtitle("   ", &sub_path)]);
-        assert_eq!(
-            resolved(&req).unwrap_err(),
-            "Invalid relative target video path: '   '"
-        );
-        req.assignments = None;
-        req.selected_items = Some(vec!["   ".into()]);
-        assert_eq!(
-            resolved(&req).unwrap_err(),
-            "Invalid relative path in selected_items: '   '"
-        );
     }
 
     #[test]

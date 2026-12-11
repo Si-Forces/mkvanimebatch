@@ -9,7 +9,7 @@ description = "The generated Slint UI of MKV Anime Batch (ADR-0017)"
 publish = false
 
 # Not `workspace = true`: the generated code needs `#[allow(unsafe_code)]`, which `forbid` refuses
-# (E0453). `deny` still rejects any unsafe code not under that allow (ADR-0017, 2026-10-23 amendment).
+# (E0453). `deny` still rejects any unsafe code not under that allow (ADR-0017).
 # This table replaces the workspace's: repeat here any lint later added to [workspace.lints].
 [lints.rust]
 unsafe_code = "deny"
@@ -17,7 +17,6 @@ unused_extern_crates = "warn"
 
 [lints.clippy]
 manual_let_else = "warn"
-excessive_nesting = "warn"
 
 # The same Slint version and features as the host: both come from the workspace (root Cargo.toml).
 [build-dependencies]

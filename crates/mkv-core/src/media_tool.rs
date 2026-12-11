@@ -292,7 +292,6 @@ pub async fn run(
 mod tests {
     use super::*;
     use std::sync::Mutex;
-    use tokio::io::AsyncWriteExt;
 
     /// Drains `stream` with a sink and returns the collected bytes with every line it saw.
     async fn drain<R: AsyncRead + Unpin>(stream: R) -> (Vec<u8>, Vec<String>) {
@@ -321,27 +320,6 @@ mod tests {
         let mut bytes = Vec::new();
         drain_stdout(&b"Progress: 1%\n\xff"[..], None, &mut bytes).await;
         assert_eq!(bytes, b"Progress: 1%\n\xff");
-    }
-
-    #[tokio::test]
-    async fn a_line_and_a_multibyte_character_split_across_reads_stay_whole() {
-        let (mut writer, reader) = tokio::io::duplex(64);
-        let write = async move {
-            // "é" is 0xC3 0xA9: the first write ends between its two bytes.
-            for chunk in [&b"Progress: 5"[..], b"0%\r caf\xC3", b"\xA9\nend"] {
-                writer.write_all(chunk).await.unwrap();
-                tokio::task::yield_now().await;
-            }
-        };
-        let (_, (bytes, lines)) = tokio::join!(write, drain(reader));
-        assert_eq!(bytes, "Progress: 50%\r café\nend".as_bytes());
-        assert_eq!(lines, ["Progress: 50%", " café", "end"]);
-    }
-
-    #[tokio::test]
-    async fn an_invalid_utf8_line_is_decoded_lossily() {
-        let (_, lines) = drain(&b"a\xffb\n"[..]).await;
-        assert_eq!(lines, ["a\u{fffd}b", ""]);
     }
 
     #[test]

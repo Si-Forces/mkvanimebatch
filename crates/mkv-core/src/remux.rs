@@ -4,14 +4,12 @@ use std::path::{Path, PathBuf};
 
 use tokio::sync::Semaphore;
 
-use crate::domain::{
-    cover_mime, promote_file, select_audio_track, IO_GOVERNOR_CLOSED, SUBPROCESS_TIMEOUT,
-};
+use crate::domain::{cover_mime, promote_file, select_audio_track, SUBPROCESS_TIMEOUT};
 use crate::fonts::FontInfo;
 use crate::log_line::{LogKind, LogLine};
 use crate::media_tool::{self, MediaTool, MediaToolRunner};
 use crate::request::bitrate_bps;
-use crate::scan::InspectedVideo;
+use crate::scan::{path_ext_lower, InspectedVideo};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedJob {
@@ -226,10 +224,7 @@ pub fn build_mkvmerge_args(
     }
 
     if let Some(cover_file) = &job.cover_file {
-        let ext = cover_file
-            .extension()
-            .map(|e| format!(".{}", e.to_string_lossy().to_lowercase()))
-            .unwrap_or_default();
+        let ext = path_ext_lower(cover_file);
         let mime = cover_mime(&ext).unwrap_or("image/jpeg");
         args.push("--attachment-name".to_string());
         args.push(format!("cover{ext}"));
@@ -376,7 +371,7 @@ pub async fn execute_remux_job(
     let _io_permit = io_semaphore
         .acquire()
         .await
-        .map_err(|_| IO_GOVERNOR_CLOSED.to_string())?;
+        .map_err(|_| "I/O semaphore closed".to_string())?;
 
     log.push(LogLine::note("  Running mkvmerge..."));
     let output = media_tool::run(

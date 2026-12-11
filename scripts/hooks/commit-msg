@@ -1,45 +1,19 @@
 #!/usr/bin/env bash
-# Refuses a commit message that credits an AI agent as a co-author.
-#
-# Why a hook rather than a Claude Code setting: `attribution.commit: ""` in settings.json is
-# the documented lever, but upstream reports of it having no effect were auto-closed as stale
-# with no fix recorded, so the trailer can still land (anthropics/claude-code#45137, #65657).
-# This hook is the enforceable half: git records no commit whose trailer block names an AI
-# agent. The repo sets the setting too (.claude/settings.json).
-#
-# Scope is the trailer block only. A line of prose that mentions one, or a context line in a
-# `git commit -v` diff, is not a trailer and must not block the commit -- the next commit
-# documenting this hook would otherwise be uncommittable.
-#
-# A co-author naming a human -- including `Co-authored-by: sifahaz <...@users.noreply.github.com>` --
-# is left alone. Enabled per clone by scripts/install-git-hooks.sh.
+# Checks commit messages for local home paths and AI co-author trailers.
 set -euo pipefail
 
-# git passes the path to the message file. Refuse rather than trust it: a hook that cannot
-# read what it must inspect would approve every message.
-if [ $# -ne 1 ] && { [ $# -ne 2 ] || [ "$2" != --trailers-only ]; }; then
-  echo "❌ [commit-msg] needs a message file (and optional internal --trailers-only)." >&2; exit 1
-fi
+[ $# -ge 1 ] && [ -r "$1" ] || { echo "❌ [commit-msg] cannot read commit message file." >&2; exit 1; }
 msg=$1
-[ -r "$msg" ] || { echo "❌ [commit-msg] cannot read the commit message." >&2; exit 1; }
-# Cleanup overrides are invisible to hooks; scan the whole draft before any trailer echo.
-if [ $# -eq 1 ]; then "$(dirname "$0")/home-path.sh" --text message < "$msg" || exit 1; fi
 
-# A trailer is a line of its own; git accepts whitespace before the colon, so allow it.
+if [ "${2:-}" != "--trailers-only" ]; then
+  "$(dirname "$0")/home-path.sh" --text message < "$msg" || exit 1
+fi
+
 trailer='^[[:space:]]*[Cc]o-[Aa]uthored-[Bb]y[[:space:]]*:'
-
-# Identify each agent by the address it always signs with rather than by the name beside it,
-# so a human called Jean-Claude, or one at dev@copilot-firm.com, is not caught by a substring.
-# `AI Bot` carries no identifying address, so its exact two-word name is matched instead.
 address='noreply@anthropic\.com|\+copilot@users\.noreply\.github\.com'
 by_name='^[Cc]o-[Aa]uthored-[Bb]y[[:space:]]*:[[:space:]]*ai[[:space:]]+bot[[:space:]]*(<|$)'
 
-# --no-divider: without it git reads a `---` line as the end of the message, as it would in a
-# format-patch email, so a Markdown or YAML divider would hide every trailer below it.
-# An indented line stays accepted, and that matches git: it reads as paragraph continuation.
-# A message that is one bare trailer line has no trailer block, so git treats it as the
-# subject; GitHub reads it the same way, so there is no attribution to remove there.
-parsed=$(git interpret-trailers --no-divider --parse <"$msg" 2> /dev/null || true)
+parsed=$(git interpret-trailers --no-divider --parse < "$msg" 2>/dev/null || true)
 trailers=$(
   {
     printf '%s\n' "$parsed" | grep -iE "$trailer.*($address)" || true
@@ -50,15 +24,11 @@ trailers=$(
 if [ -n "$trailers" ]; then
   {
     echo ""
-    echo "❌ [commit-msg] refusing to commit an AI co-author trailer:"
-    echo "     AI co-author attribution detected."
-    echo ""
-    echo "   Drop the Co-authored-by line that credits an AI. To credit a person,"
-    echo "   name them instead. An AI co-author is never kept."
+    echo "❌ [commit-msg] refusing AI co-author trailer:"
+    printf '%s\n' "$trailers" | sed 's/^/     /'
+    echo "   Drop the AI Co-authored-by line (human co-authors are allowed)."
     echo "   Bypass: git commit --no-verify"
     echo ""
   } >&2
   exit 1
 fi
-
-exit 0

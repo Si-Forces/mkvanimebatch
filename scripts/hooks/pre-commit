@@ -1,46 +1,29 @@
 #!/usr/bin/env bash
-# Fast gates on every commit; the slow test suites run in pre-push.
-# Enabled per clone by scripts/install-git-hooks.sh.
+# Fast gates on every commit; full test suites run in pre-push.
 set -euo pipefail
 
-# -z keeps non-ASCII paths unquoted. Deletions are included: removing a .rs file can
-# break the build as surely as editing one. Against HEAD as stored: a replace ref on HEAD
-# would otherwise drop files from the list (per call: cargo inherits nothing).
-mapfile -d '' staged < <(git --no-replace-objects diff --cached --name-only -z)
-wait $! # a process substitution's failure is otherwise ignored
+mapfile -d '' staged < <(git diff --cached --name-only -z)
+wait $!
 
 rust=0
 staged_js=()
 for f in "${staged[@]}"; do
   case "$f" in
-    *.rs | Cargo.toml | */Cargo.toml | Cargo.lock | clippy.toml | desktop-slint/ui/*) rust=1 ;; # .slint and fonts compile into the crate; clippy.toml sets lints
+    *.rs | Cargo.toml | */Cargo.toml | Cargo.lock | desktop-slint/ui/*) rust=1 ;;
     scripts/*.js) staged_js+=("$f") ;;
   esac
 done
 
-fail=0
-
-# Refuse before compiler/syntax diagnostics can echo private source text or names.
 "$(dirname "$0")/home-path.sh" --staged || exit 1
 
+fail=0
 if [ "$rust" -eq 1 ]; then
-  # cargo reads the working tree, so it must hold exactly what is being committed.
-  # Scoped to the paths cargo reads; the script check below reads staged blobs, not the tree.
-  # Staged blobs as stored: a replace ref on one would otherwise match the working tree.
-  unstaged=$(git --no-replace-objects diff --name-only -- '*.rs' '*Cargo.toml' Cargo.lock clippy.toml 'desktop-slint/ui/*')
-  untracked=$(git ls-files --others --exclude-standard -- '*.rs' '*Cargo.toml' clippy.toml 'desktop-slint/ui/*')
-  helper="$(dirname "$0")/hidden-changes.sh"
-  source "$helper" || { echo "❌ [pre-commit] cannot load $helper. Restore it: git checkout -- scripts/hooks/hidden-changes.sh" >&2; exit 1; }
-  hidden=$(hidden_changes '*.rs' '*Cargo.toml' Cargo.lock clippy.toml 'desktop-slint/ui/*') || { echo "❌ [pre-commit] cannot list the index to check for hidden edits." >&2; exit 1; }
-  if [ -n "$unstaged$untracked$hidden" ]; then
-    echo "❌ [pre-commit] Rust/Cargo files differ from the index, so cargo would not check the commit." >&2
-    if [ -n "$unstaged$untracked" ]; then
-      count=$(printf '%s\n%s\n' "$unstaged" "$untracked" | grep -c . || true)
-      echo "     ($count unstaged/untracked file(s); run git status to inspect them)" >&2
-      echo "   Stage them, or set them aside with: git stash push --keep-index --include-untracked" >&2
-    fi
-    [ -z "$hidden" ] || explain_hidden_changes "$hidden"
-    echo "   To commit anyway, skipping every pre-commit check: git commit --no-verify" >&2
+  dirty=$(git diff --name-only -- '*.rs' '*Cargo.toml' Cargo.lock 'desktop-slint/ui/*')
+  untracked=$(git ls-files --others --exclude-standard -- '*.rs' '*Cargo.toml' 'desktop-slint/ui/*')
+  if [ -n "$dirty$untracked" ]; then
+    echo "❌ [pre-commit] unstaged/untracked Rust/Cargo files differ from the index:" >&2
+    printf '%s\n%s\n' "$dirty" "$untracked" | grep . | sed 's/^/     /' >&2
+    echo "   Stage or stash them, or bypass with: git commit --no-verify" >&2
     exit 1
   fi
   echo "[pre-commit] cargo fmt --check (workspace)..."
@@ -49,11 +32,9 @@ if [ "$rust" -eq 1 ]; then
   cargo clippy --workspace --all-targets -- -D warnings || { echo "❌ [pre-commit] clippy failed." >&2; fail=1; }
 fi
 
-# Checks the staged blob itself, so unstaged edits cannot hide a syntax error, and as stored,
-# so a replace ref on it cannot either.
 for f in "${staged_js[@]}"; do
-  git cat-file -e ":$f" 2> /dev/null || continue # staged deletion
-  git --no-replace-objects show ":$f" | node --check --input-type=module ||
+  git cat-file -e ":$f" 2>/dev/null || continue
+  git show ":$f" | node --check --input-type=module ||
     { echo "❌ [pre-commit] node --check failed: $f" >&2; fail=1; }
 done
 

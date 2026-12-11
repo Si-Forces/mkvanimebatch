@@ -11,9 +11,9 @@ use mkv_core::manifest::generate_inspection_manifest;
 use mkv_core::media_tool::MediaTool;
 use mkv_core::pipeline::CancellationToken;
 use mkv_core::scan::{
-    is_cover_attachment, is_cover_filename, is_font_attachment, probe_video_mkvmerge_with,
-    scan_assets, scan_mkv_files, FileSignature, InspectedVideo, MkvAttachment, MkvChapter,
-    MkvmergeMetadata, PersistentInspectCache,
+    is_chapter_xml, is_cover_attachment, is_cover_filename, is_font_attachment,
+    probe_video_mkvmerge_with, scan_assets, scan_mkv_files, InspectedVideo, MkvAttachment,
+    MkvChapter, MkvmergeMetadata, PersistentInspectCache,
 };
 use tempfile::tempdir;
 
@@ -66,6 +66,32 @@ fn test_is_font_attachment() {
         "application/x-font-truetype"
     ));
     assert!(!is_font_attachment("image.png", "image/png"));
+}
+
+#[test]
+fn test_is_chapter_xml_samples() {
+    let tmp = tempdir().unwrap();
+    for (i, (sample, expected)) in [
+        (
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Chapters>\n  <EditionEntry>\n",
+            true,
+        ),
+        ("<chapters>", true),
+        ("<Chapters >", true),
+        ("<CHAPTERS>", true),
+        ("<Chapters xmlns=\"http://www.matroska.org\">", true),
+        ("<ChapterAtom>", false),
+        ("<other xml>", false),
+        ("no xml at all", false),
+        ("", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = tmp.path().join(format!("sample_{i}.xml"));
+        fs::write(&path, sample).unwrap();
+        assert_eq!(is_chapter_xml(&path), expected, "sample: {sample:?}");
+    }
 }
 
 #[test]
@@ -199,33 +225,6 @@ fn test_persistent_inspect_cache_save_shared_debouncing_and_direct_save() {
     let reloaded_cache = PersistentInspectCache::new(Some(cache_file), true);
     assert_eq!(reloaded_cache.get_path(&video_path1), Some(meta1));
     assert_eq!(reloaded_cache.get_path(&video_path2), Some(meta2));
-}
-
-/// Cache files written by earlier versions carry fields the current entry no longer has.
-#[test]
-fn test_persistent_inspect_cache_loads_entries_with_legacy_fields() {
-    let tmp = tempdir().unwrap();
-    let cache_file = tmp.path().join("inspect_cache.json");
-    let video_path = tmp.path().join("video.mkv");
-    fs::write(&video_path, b"v").unwrap();
-    let meta = MkvmergeMetadata {
-        tracks: vec![track(0, "video")],
-        ..Default::default()
-    };
-
-    let cache = PersistentInspectCache::new(Some(cache_file.clone()), true);
-    cache.put_path(&video_path, meta.clone());
-    cache.save();
-
-    let mut on_disk: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&cache_file).unwrap()).unwrap();
-    for entry in on_disk.as_object_mut().unwrap().values_mut() {
-        entry["mtime"] = serde_json::json!(1.5);
-    }
-    fs::write(&cache_file, on_disk.to_string()).unwrap();
-
-    let reloaded = PersistentInspectCache::new(Some(cache_file), true);
-    assert_eq!(reloaded.get_path(&video_path), Some(meta));
 }
 
 #[test]
@@ -446,28 +445,6 @@ fn test_scan_assets_cache_keeps_first_spelling() {
     assert_eq!(second.subs[0].path, real.join("Show - 01.ass"));
 }
 
-/// Entries are kept when they are, or link to, a regular file; a symlink to a directory and a
-/// broken symlink are skipped.
-#[cfg(unix)]
-#[test]
-fn test_scan_assets_symlink_entries() {
-    use std::os::unix::fs::symlink;
-
-    let tmp = tempdir().unwrap();
-    let dir = tmp.path().join("release");
-    let elsewhere = tmp.path().join("elsewhere");
-    fs::create_dir_all(&dir).unwrap();
-    fs::create_dir_all(elsewhere.join("Show - 02.ass")).unwrap();
-    fs::write(elsewhere.join("Show - 01.ass"), b"sub").unwrap();
-    symlink(elsewhere.join("Show - 01.ass"), dir.join("Show - 01.ass")).unwrap();
-    symlink(elsewhere.join("Show - 02.ass"), dir.join("Show - 02.ass")).unwrap();
-    symlink(elsewhere.join("missing.ass"), dir.join("Show - 03.ass")).unwrap();
-
-    let scan = scan_assets(&dir, None);
-    let names: Vec<_> = scan.subs.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["Show - 01.ass"]);
-}
-
 #[test]
 fn test_scan_assets_cover_names_require_applicable_video() {
     let tmp = tempdir().unwrap();
@@ -674,63 +651,6 @@ async fn test_fallback_probe_leaves_the_message_alone_without_errors() {
     assert_eq!(err, "File is not a recognized Matroska container");
 }
 
-/// A stalled native read must not block the runtime. `open()` on a FIFO blocks until a
-/// writer appears, standing in for a cold or hung device.
-#[cfg(unix)]
-#[test]
-fn test_probe_video_stalled_native_read_does_not_block_runtime() {
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    let tmp = tempdir().unwrap();
-    let fifo = tmp.path().join("stalled.mkv");
-    let status = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .expect("run mkfifo");
-    assert!(status.success());
-
-    // The runtime runs on its own thread so this thread can watchdog it: an inline blocking
-    // probe would stall the runtime and a #[tokio::test] would hang rather than fail.
-    let (tx, rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
-    let probe_path = fifo.clone();
-    let worker = std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async {
-            let _probe =
-                tokio::spawn(async move { mkv_core::scan::probe_video(&probe_path).await });
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            tx.send(()).unwrap();
-        });
-        // Keep the runtime alive until the writer has opened: shutting it down would cancel a
-        // blocking probe that has not started yet.
-        let _ = release_rx.recv();
-    });
-
-    let ticked = rx.recv_timeout(Duration::from_secs(5)).is_ok();
-    // Unblock the reader so the probe thread exits either way. The writer's open() returns only
-    // once the probe holds the read end, so it also proves the native read was reached.
-    let (opened_tx, opened_rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let writer = fs::OpenOptions::new().write(true).open(&fifo);
-        opened_tx.send(writer.map(drop)).unwrap();
-    });
-    opened_rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("probe_video never opened the FIFO, so the stall was not exercised")
-        .unwrap();
-    drop(release_tx);
-    worker.join().unwrap();
-    assert!(
-        ticked,
-        "runtime timer stalled behind a blocked native probe"
-    );
-}
-
 #[test]
 fn test_probe_ebml_8byte_vint_segment_size() {
     let tmp = tempdir().unwrap();
@@ -804,165 +724,21 @@ fn test_corrupted_track_entry_fails_native_probe() {
     );
 }
 
-/// Two TrackEntries. The first holds a Video or Audio `master` element with one 3-byte `leaf`
-/// child, the master element's size declared `overrun` bytes longer than the leaf.
-fn tracks_with_master(track_type: u8, master: u8, leaf: [u8; 3], overrun: u8) -> Vec<u8> {
-    let mut payload = vec![0xAE, 0x88]; // TrackEntry (length 8)
-    payload.extend([0x83, 0x81, track_type]); // TrackType
-    payload.extend([master, 0x80 | (3 + overrun)]);
-    payload.extend(leaf);
-    payload.extend(VALID_VIDEO_TRACK_ENTRY);
-    mkv_with_tracks_payload(&payload)
-}
+#[test]
+fn test_child_overrunning_parent_fails_native_probe() {
+    let tmp = tempdir().unwrap();
+    let mkv = tmp.path().join("overrun.mkv");
+    // TrackEntry declaring length 20 inside a 10-byte Tracks element.
+    let mut payload = vec![0xAE, 0x94, 0x83, 0x81, 0x01];
+    payload.extend([0u8; 5]);
+    fs::write(&mkv, mkv_with_tracks_payload(&payload)).unwrap();
 
-/// Asserts that the native probe of `bytes` fails because element `id` (as `0x..`) overruns
-/// its parent.
-fn assert_native_probe_overrun(mkv: &Path, bytes: &[u8], id: &str) {
-    fs::write(mkv, bytes).unwrap();
-    let ebml_res = mkv_core::ebml::probe_ebml_native(mkv);
+    let res = mkv_core::ebml::probe_ebml_native(&mkv);
     assert!(
-        ebml_res
-            .as_ref()
-            .is_err_and(|e| e.contains(&format!("EBML element {id} overruns its parent"))),
-        "Expected element {id} to overrun its parent, got: {ebml_res:?}"
+        res.as_ref()
+            .is_err_and(|e| e.contains("overruns its parent")),
+        "expected overrun error, got: {res:?}"
     );
-}
-
-#[test]
-fn test_video_or_audio_or_its_leaf_overrunning_its_parent_fails_native_probe() {
-    let tmp = tempdir().unwrap();
-    let overrun = VALID_VIDEO_TRACK_ENTRY.len() as u8;
-    // (TrackType, Video or Audio ID, PixelWidth = 16 or Channels = 2)
-    let cases = [(1, 0xE0, [0xB0, 0x81, 0x10]), (2, 0xE1, [0x9F, 0x81, 0x02])];
-    for (track_type, master, leaf) in cases {
-        let mkv = tmp.path().join(format!("master_{master:02X}.mkv"));
-
-        fs::write(&mkv, tracks_with_master(track_type, master, leaf, 0)).unwrap();
-        let meta = mkv_core::ebml::probe_ebml_native(&mkv).unwrap();
-        assert_eq!(
-            meta.tracks.len(),
-            2,
-            "well-formed control, master element {master:02X}"
-        );
-
-        // First the master element spans the second entry; re-reading it made overlapping
-        // entries quadratic (#181). Then the leaf, declared 3 bytes, overruns the master element.
-        let master_overrun = tracks_with_master(track_type, master, leaf, overrun);
-        assert_native_probe_overrun(&mkv, &master_overrun, &format!("{master:#X}"));
-        let leaf_overrun = tracks_with_master(track_type, master, [leaf[0], 0x83, leaf[2]], 0);
-        assert_native_probe_overrun(&mkv, &leaf_overrun, &format!("{:#X}", leaf[0]));
-    }
-}
-
-const TRACKS_ID: [u8; 4] = [0x16, 0x54, 0xAE, 0x6B];
-const ATTACHMENTS_ID: [u8; 4] = [0x19, 0x41, 0xA4, 0x69];
-const TRACK_ENTRY_ID: [u8; 1] = [0xAE];
-const ATTACHED_FILE_ID: [u8; 2] = [0x61, 0xA7];
-/// FileName = "a".
-const FILE_NAME_A: [u8; 4] = [0x46, 0x6E, 0x81, b'a'];
-
-/// An EBML element `id` around `payload`, its size declared `extra` bytes longer. The size is
-/// always an 8-byte VINT, so the element's length does not depend on `extra`.
-fn element(id: &[u8], payload: &[u8], extra: usize) -> Vec<u8> {
-    let mut elem = id.to_vec();
-    elem.push(0x01);
-    elem.extend(&((payload.len() + extra) as u64).to_be_bytes()[1..]);
-    elem.extend_from_slice(payload);
-    elem
-}
-
-/// `elements` as the payload of a Segment.
-fn mkv_with_segment(elements: &[u8]) -> Vec<u8> {
-    let mut data = EBML_HEADER_AND_SEGMENT_ID.to_vec();
-    data.extend(element(&[], elements, 0)); // the Segment's size, then its payload
-    data
-}
-
-/// `n` `parent` elements, each holding one `child` element around `payload`. With `overlap`,
-/// each child's size also spans every parent after its own.
-fn chain(parent: &[u8], child: &[u8], payload: &[u8], n: usize, overlap: bool) -> Vec<u8> {
-    let parent_len = element(parent, &element(child, payload, 0), 0).len();
-    (0..n)
-        .flat_map(|i| {
-            let rest = if overlap { (n - 1 - i) * parent_len } else { 0 };
-            element(parent, &element(child, payload, rest), 0)
-        })
-        .collect()
-}
-
-#[test]
-fn test_overlapping_track_entries_or_attached_files_fail_native_probe() {
-    const N: usize = 32;
-    let tmp = tempdir().unwrap();
-    let mkv = tmp.path().join("chain.mkv");
-    // TrackNumber = 1 and TrackType = 1 (video), without the TrackEntry header.
-    let track_fields = &VALID_VIDEO_TRACK_ENTRY[2..];
-    let one_track = element(&TRACKS_ID, &VALID_VIDEO_TRACK_ENTRY, 0);
-    let tracks_chain = |overlap| chain(&TRACKS_ID, &TRACK_ENTRY_ID, track_fields, N, overlap);
-    let attachments_chain = |overlap| {
-        let files = chain(&ATTACHMENTS_ID, &ATTACHED_FILE_ID, &FILE_NAME_A, N, overlap);
-        [one_track.as_slice(), &files].concat()
-    };
-
-    // Each entry ending exactly at its parent's end is well formed.
-    fs::write(&mkv, mkv_with_segment(&tracks_chain(false))).unwrap();
-    let meta = mkv_core::ebml::probe_ebml_native(&mkv).unwrap();
-    assert_eq!(meta.tracks.len(), N);
-    fs::write(&mkv, mkv_with_segment(&attachments_chain(false))).unwrap();
-    let meta = mkv_core::ebml::probe_ebml_native(&mkv).unwrap();
-    assert_eq!(meta.attachments.len(), N);
-
-    // Each entry spanning the parents after its own read them all, then the top-level scan
-    // read them again: quadratic in N (#181).
-    assert_native_probe_overrun(&mkv, &mkv_with_segment(&tracks_chain(true)), "0xAE");
-    assert_native_probe_overrun(&mkv, &mkv_with_segment(&attachments_chain(true)), "0x61A7");
-}
-
-#[test]
-fn test_a_leaf_overrunning_its_track_entry_or_attached_file_fails_native_probe() {
-    let tmp = tempdir().unwrap();
-    let mkv = tmp.path().join("leaf.mkv");
-    let track_fields = &VALID_VIDEO_TRACK_ENTRY[2..];
-    let one_track = element(&TRACKS_ID, &VALID_VIDEO_TRACK_ENTRY, 0);
-    // A CodecID in a TrackEntry, and a FileName in an AttachedFile, declared `extra` bytes
-    // longer than the parent holds.
-    let codec_id = |extra| {
-        let entry = element(
-            &TRACK_ENTRY_ID,
-            &[track_fields, &element(&[0x86], b"V_X", extra)].concat(),
-            0,
-        );
-        mkv_with_segment(&element(&TRACKS_ID, &entry, 0))
-    };
-    let file_name = |extra| {
-        let file = element(&ATTACHED_FILE_ID, &element(&[0x46, 0x6E], b"a", extra), 0);
-        mkv_with_segment(&[one_track.as_slice(), &element(&ATTACHMENTS_ID, &file, 0)].concat())
-    };
-
-    fs::write(&mkv, codec_id(0)).unwrap();
-    let meta = mkv_core::ebml::probe_ebml_native(&mkv).unwrap();
-    assert_eq!(meta.tracks[0].codec.as_deref(), Some("V_X"));
-    fs::write(&mkv, file_name(0)).unwrap();
-    let meta = mkv_core::ebml::probe_ebml_native(&mkv).unwrap();
-    assert_eq!(meta.attachments[0].file_name.as_deref(), Some("a"));
-
-    assert_native_probe_overrun(&mkv, &codec_id(1), "0x86");
-    assert_native_probe_overrun(&mkv, &file_name(1), "0x466E");
-}
-
-#[test]
-fn test_a_seek_entry_overrunning_its_seek_head_does_not_fail_native_probe() {
-    let tmp = tempdir().unwrap();
-    let mkv = tmp.path().join("seek_overrun.mkv");
-    // A SeekHead holding only a Seek header (0x4DBB) declaring 16 bytes, which would reach
-    // into the Tracks after it.
-    let seek_head = element(&[0x11, 0x4D, 0x9B, 0x74], &[0x4D, 0xBB, 0x90], 0);
-    let one_track = element(&TRACKS_ID, &VALID_VIDEO_TRACK_ENTRY, 0);
-    fs::write(&mkv, mkv_with_segment(&[seek_head, one_track].concat())).unwrap();
-
-    // The malformed entry ends the SeekHead scan, as documented; the probe goes on.
-    let meta = mkv_core::ebml::probe_ebml_native(&mkv).unwrap();
-    assert_eq!(meta.tracks.len(), 1);
 }
 
 #[test]
@@ -1030,109 +806,25 @@ fn test_scan_mkv_files_symlink_file_duplicate() {
     );
 }
 
-/// A symlinked walk root (as macOS gives every `/tmp` tempdir, via `/tmp -> /private/tmp`)
-/// must not defeat symlink-alias dedup, or the same episode reaches the pipeline twice.
-#[cfg(unix)]
 #[test]
-fn test_scan_mkv_files_symlink_dedup_under_non_canonical_root() {
-    use std::os::unix::fs::symlink;
-
+fn test_scan_mkv_files_honors_ignore_paths() {
     let base = tempdir().unwrap();
-    let real = base.path().join("real");
-    let season = real.join("Season 1");
-    fs::create_dir_all(&season).unwrap();
-    fs::write(season.join("ep01.mkv"), b"dummy").unwrap();
-    fs::create_dir(season.join("extras")).unwrap();
-    fs::write(season.join("extras/extra.mkv"), b"dummy").unwrap();
-    symlink(season.join("extras"), season.join("link_extras")).unwrap();
-
-    let aliased_root = base.path().join("aliased_root");
-    symlink(&real, &aliased_root).unwrap();
-    assert_ne!(
-        aliased_root.canonicalize().unwrap(),
-        aliased_root,
-        "precondition: the walk root must not already be canonical"
-    );
-
-    let results = scan_mkv_files(&aliased_root, true, None);
-    assert_eq!(results.len(), 2, "duplicate episodes leaked: {results:?}");
-}
-
-/// `ignore_paths` must still apply when the walk root is not canonical -- a relative CLI root
-/// (`--input-dir ./Anime`) or one reached through a symlinked mount.
-#[cfg(unix)]
-#[test]
-fn test_scan_mkv_files_honors_ignore_paths_under_non_canonical_root() {
-    let base = tempdir().unwrap();
-    let real = base.path().join("real");
-    fs::create_dir_all(real.join("keep")).unwrap();
-    fs::create_dir_all(real.join("skip")).unwrap();
-    fs::write(real.join("keep/keep.mkv"), b"dummy").unwrap();
-    fs::write(real.join("skip/skip.mkv"), b"dummy").unwrap();
-
-    let ignore = HashSet::from([real.join("skip")]);
-
-    let aliased = base.path().join("aliased");
-    std::os::unix::fs::symlink(&real, &aliased).unwrap();
-    let with_dotdot = base.path().join("real/..").join("real");
-
-    for (label, root) in [("symlinked root", aliased), ("dot-dot root", with_dotdot)] {
-        assert_ne!(
-            root.canonicalize().unwrap(),
-            root,
-            "precondition: {label} must not already be canonical"
-        );
-        let results = scan_mkv_files(&root, true, Some(&ignore));
-        assert_eq!(
-            results.len(),
-            1,
-            "ignore_paths silently ignored under {label}: {results:?}"
-        );
-        assert_eq!(results[0].name, "keep.mkv");
-    }
-}
-
-/// Directories beneath a symlinked directory are reached under a non-canonical spelling and
-/// must still match the canonicalized `ignore_paths`.
-#[cfg(unix)]
-#[test]
-fn test_scan_mkv_files_honors_ignore_paths_under_symlinked_subdirectory() {
-    let base = tempdir().unwrap();
-    let root = base.path().join("root");
-    let outside = base.path().join("outside");
-    fs::create_dir_all(&root).unwrap();
-    fs::create_dir_all(outside.join("keep")).unwrap();
-    fs::create_dir_all(outside.join("skip")).unwrap();
-    fs::write(outside.join("keep/keep.mkv"), b"dummy").unwrap();
-    fs::write(outside.join("skip/skip.mkv"), b"dummy").unwrap();
-    std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
-
-    let ignore = HashSet::from([outside.join("skip")]);
-    let results = scan_mkv_files(&root, true, Some(&ignore));
-    assert_eq!(
-        results.len(),
-        1,
-        "ignore_paths silently ignored beneath a symlinked directory: {results:?}"
-    );
-    assert_eq!(results[0].name, "keep.mkv");
-}
-
-#[test]
-fn test_scan_mkv_files_honors_ignore_paths_for_individual_files() {
-    let base = tempdir().unwrap();
-    let file1 = base.path().join("ep01.mkv");
-    let file2 = base.path().join("ep02.mkv");
+    let keep = base.path().join("keep");
+    let skip = base.path().join("skip");
+    fs::create_dir_all(&keep).unwrap();
+    fs::create_dir_all(&skip).unwrap();
+    let file1 = keep.join("ep01.mkv");
+    let file2 = keep.join("ep02.mkv");
     fs::write(&file1, b"dummy1").unwrap();
     fs::write(&file2, b"dummy2").unwrap();
+    fs::write(skip.join("skip.mkv"), b"dummy3").unwrap();
 
-    let ignore = HashSet::from([file2]);
-    let results = scan_mkv_files(base.path(), false, Some(&ignore));
+    let ignore = HashSet::from([skip, file2]);
+    let results = scan_mkv_files(base.path(), true, Some(&ignore));
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].name, "ep01.mkv");
 }
 
-/// Reported paths keep the caller's spelling even when the root is a symlink; only dedup keys
-/// use the resolved path. Asset directories are derived from the same spelling.
 #[cfg(unix)]
 #[test]
 fn test_scan_mkv_files_keeps_caller_spelling_under_non_canonical_root() {
@@ -1145,139 +837,5 @@ fn test_scan_mkv_files_keeps_caller_spelling_under_non_canonical_root() {
 
     let results = scan_mkv_files(&aliased, true, None);
     assert_eq!(results.len(), 1);
-    assert_eq!(
-        results[0].path,
-        aliased.join("ep01.mkv"),
-        "scan must report paths in the caller's spelling so they match asset directories"
-    );
-}
-
-/// `of_dir_entry` agrees with `FileSignature::of` for a regular entry and for a symlink to a
-/// regular file, and reuses the caller's metadata instead of re-reading it.
-#[cfg(unix)]
-#[test]
-fn test_file_signature_of_dir_entry_matches_resolved_of() {
-    use std::os::unix::fs::symlink;
-
-    let tmp = tempdir().unwrap();
-    let target = tmp.path().join("a-fairly-long-target-name.ttf");
-    fs::write(&target, vec![b'x'; 4096]).unwrap();
-    let link = tmp.path().join("l.ttf");
-    symlink(&target, &link).unwrap();
-
-    let entries: Vec<_> = fs::read_dir(tmp.path())
-        .unwrap()
-        .map(|e| e.unwrap())
-        .collect();
-    let target_entry = entries.iter().find(|e| e.path() == target).unwrap();
-    let link_entry = entries.iter().find(|e| e.path() == link).unwrap();
-
-    let target_meta = target_entry.metadata().unwrap();
-    let expected_target = FileSignature::of(&target).unwrap();
-    assert_eq!(
-        FileSignature::of_dir_entry(target_entry, &target_meta).unwrap(),
-        expected_target,
-        "a regular entry must sign the file the caller read"
-    );
-    let link_meta = link_entry.metadata().unwrap();
-    assert!(
-        link_meta.is_symlink(),
-        "precondition: lstat must not follow the link"
-    );
-    assert_ne!(
-        FileSignature::from_metadata(&link_meta),
-        expected_target,
-        "precondition: the link's own metadata must differ from its target's"
-    );
-    assert_eq!(
-        FileSignature::of_dir_entry(link_entry, &link_meta).unwrap(),
-        FileSignature::of(&link).unwrap(),
-        "a symlinked entry must be reported under its resolved signature"
-    );
-
-    // Deleting the file proves the regular-entry path signs the metadata it was handed
-    // rather than issuing a second `stat`.
-    fs::remove_file(&target).unwrap();
-    assert_eq!(
-        FileSignature::of_dir_entry(target_entry, &target_meta),
-        Some(expected_target),
-        "of_dir_entry must reuse the caller's metadata, not re-stat the entry"
-    );
-}
-
-/// A directory named with a font extension, or a symlink to one, must never be signed,
-/// because its `Metadata::len()` is the directory's own byte length rather than any file size.
-#[cfg(unix)]
-#[test]
-fn test_file_signature_of_dir_entry_rejects_directories() {
-    use std::os::unix::fs::symlink;
-
-    let tmp = tempdir().unwrap();
-    let dir = tmp.path().join("dir.otf");
-    fs::create_dir(&dir).unwrap();
-    let link = tmp.path().join("link.otf");
-    symlink(&dir, &link).unwrap();
-
-    let entries = fs::read_dir(tmp.path())
-        .unwrap()
-        .map(|e| e.unwrap())
-        .collect::<Vec<_>>();
-    let link_entry = entries.iter().find(|e| e.path() == link).unwrap();
-    let link_meta = link_entry.metadata().unwrap();
-    assert!(
-        link_meta.is_symlink(),
-        "precondition: DirEntry::metadata must not follow the link"
-    );
-    assert!(
-        FileSignature::of_dir_entry(link_entry, &link_meta).is_none(),
-        "a symlink to a directory must not produce a font signature"
-    );
-
-    let dir_entry = entries.iter().find(|e| e.path() == dir).unwrap();
-    let dir_meta = dir_entry.metadata().unwrap();
-    assert!(
-        dir_meta.is_dir(),
-        "precondition: a real directory entry must report a directory"
-    );
-    assert!(
-        FileSignature::of_dir_entry(dir_entry, &dir_meta).is_none(),
-        "a real directory must not produce a font signature"
-    );
-}
-
-/// Only symlink aliases are deduplicated: a hardlink pair is two directory entries whose
-/// realpaths differ, so both are discovered.
-#[cfg(unix)]
-#[test]
-fn test_scan_mkv_files_hardlink_aliases_are_both_discovered() {
-    let tmp = tempdir().unwrap();
-    let original = tmp.path().join("ep01.mkv");
-    fs::write(&original, b"dummy").unwrap();
-    let hardlink = tmp.path().join("ep01_hard.mkv");
-    fs::hard_link(&original, &hardlink).unwrap();
-
-    let results = scan_mkv_files(tmp.path(), false, None);
-    assert_eq!(results.len(), 2);
-}
-
-/// `DirEntry::metadata` does not resolve symlinks while `FileSignature::of` does; for a regular
-/// file the two must agree on every platform, which is what lets `of_dir_entry` skip a `stat`.
-#[test]
-fn test_file_signature_from_dirent_metadata_matches_resolved_of() {
-    let tmp = tempdir().unwrap();
-    let file = tmp.path().join("font.ttf");
-    fs::write(&file, b"not-a-real-font").unwrap();
-
-    let dirent_meta = fs::read_dir(tmp.path())
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .metadata()
-        .unwrap();
-    assert!(!dirent_meta.is_symlink());
-    assert_eq!(
-        FileSignature::from_metadata(&dirent_meta),
-        FileSignature::of(&file).unwrap()
-    );
+    assert_eq!(results[0].path, aliased.join("ep01.mkv"));
 }

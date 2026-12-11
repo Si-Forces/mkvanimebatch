@@ -43,19 +43,6 @@ fn parse_resolution(pixel_dimensions: &str) -> Option<&'static str> {
         }
     }
 
-    if pixel_dimensions.contains("3840") || pixel_dimensions.contains("2160") {
-        return Some("4K");
-    }
-    if pixel_dimensions.contains("2560") || pixel_dimensions.contains("1440") {
-        return Some("1440p");
-    }
-    if pixel_dimensions.contains("1920") || pixel_dimensions.contains("1080") {
-        return Some("1080p");
-    }
-    if pixel_dimensions.contains("1280") || pixel_dimensions.contains("720") {
-        return Some("720p");
-    }
-
     None
 }
 
@@ -122,8 +109,6 @@ pub struct InspectionMetadata {
     pub has_flac: Option<bool>,
     pub sub_summary: Option<String>,
     pub fonts_count: Option<usize>,
-    #[serde(default, flatten)]
-    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -134,8 +119,6 @@ pub struct ManifestItem {
     pub metadata: InspectionMetadata,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inspection_error: Option<String>,
-    #[serde(default, flatten)]
-    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -143,14 +126,10 @@ pub struct InspectionManifest {
     pub version: u64,
     /// External subtitles a human can assign to the items of each release, keyed by release and
     /// listed as root-relative POSIX paths: those in the Release Directory or an ancestor up to
-    /// the input root. `generate_inspection_manifest` takes no assets directory, so an
-    /// `--assets-dir` subtitle is resolved by the Asset Resolver's fallback but never listed; it
-    /// can still be assigned by a browsed path or a CLI `--assignments` path.
+    /// the input root.
     #[serde(default)]
     pub subtitle_candidates: BTreeMap<String, Vec<String>>,
     pub items: Vec<ManifestItem>,
-    #[serde(default, flatten)]
-    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl InspectionManifest {
@@ -186,7 +165,6 @@ impl InspectionManifest {
             version: self.version,
             subtitle_candidates: filtered_subtitles,
             items: filtered_items,
-            extra: self.extra.clone(),
         })
     }
 }
@@ -283,7 +261,6 @@ fn extract_mkv_metadata(inspected: &InspectedVideo) -> InspectionMetadata {
         has_flac: has_audio.then_some(has_flac),
         sub_summary,
         fonts_count: Some(inspected.font_attachments().len()),
-        extra: Default::default(),
     }
 }
 
@@ -371,7 +348,6 @@ pub async fn generate_inspection_manifest_for(
             version: MANIFEST_VERSION,
             subtitle_candidates: BTreeMap::new(),
             items: Vec::new(),
-            extra: Default::default(),
         });
     }
 
@@ -429,9 +405,9 @@ pub async fn generate_inspection_manifest_for(
 
     let mut items = Vec::with_capacity(discovered.len());
     for (mkv, inspection) in discovered.iter().zip(inspections) {
-        let (metadata, inspection_error) = match inspection.video {
-            Some(video) => (extract_mkv_metadata(&video), None),
-            None => (InspectionMetadata::default(), inspection.error),
+        let (metadata, inspection_error) = match inspection {
+            Ok(video) => (extract_mkv_metadata(&video), None),
+            Err(err) => (InspectionMetadata::default(), Some(err)),
         };
 
         let parent = mkv.path.parent().unwrap_or(input_dir);
@@ -446,7 +422,6 @@ pub async fn generate_inspection_manifest_for(
             release,
             metadata,
             inspection_error,
-            extra: Default::default(),
         });
     }
 
@@ -456,7 +431,6 @@ pub async fn generate_inspection_manifest_for(
         version: MANIFEST_VERSION,
         subtitle_candidates,
         items,
-        extra: Default::default(),
     })
 }
 
@@ -474,7 +448,6 @@ mod tests {
         assert_eq!(parse_resolution("1280x720"), Some("720p"));
         assert_eq!(parse_resolution("720x480"), Some("480p"));
         assert_eq!(parse_resolution(""), None);
-        assert_eq!(parse_resolution("1080"), Some("1080p"));
         assert_eq!(parse_resolution("invalid"), None);
     }
 
@@ -584,46 +557,6 @@ mod tests {
         assert_eq!(meta.fonts_count, Some(0));
     }
 
-    #[test]
-    fn test_additive_field_preservation() {
-        let json = r#"{
-            "version": 2,
-            "subtitle_candidates": {},
-            "items": [
-                {
-                    "id": "show_01.mkv",
-                    "name": "Show - 01",
-                    "release": ".",
-                    "metadata": {
-                        "custom_metric": 42
-                    },
-                    "custom_flag": true
-                }
-            ],
-            "custom_root_field": "preserved"
-        }"#;
-
-        let manifest: InspectionManifest = serde_json::from_str(json).unwrap();
-        assert_eq!(
-            manifest.extra.get("custom_root_field").unwrap(),
-            "preserved"
-        );
-        assert_eq!(manifest.items[0].extra.get("custom_flag").unwrap(), true);
-        assert_eq!(
-            manifest.items[0]
-                .metadata
-                .extra
-                .get("custom_metric")
-                .unwrap(),
-            42
-        );
-
-        let reserialized = serde_json::to_string(&manifest).unwrap();
-        assert!(reserialized.contains("custom_root_field"));
-        assert!(reserialized.contains("custom_flag"));
-        assert!(reserialized.contains("custom_metric"));
-    }
-
     #[tokio::test]
     async fn test_generate_inspection_manifest_empty() {
         let temp_dir = tempfile::tempdir().unwrap();
@@ -643,24 +576,6 @@ mod tests {
         assert_eq!(res.unwrap_err(), CANCELLED_ERROR);
     }
 
-    #[test]
-    fn test_subtitle_listing_stops_before_a_directory_once_cancelled() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let input_dir = temp_dir.path();
-        std::fs::write(input_dir.join("ep01.ass"), b"sub").unwrap();
-        let directories = HashSet::from([input_dir.to_path_buf()]);
-        let token = CancellationToken::new();
-
-        let subs = list_subtitles_by_dir(&directories, input_dir, Some(&token));
-        assert_eq!(
-            subs.and_then(|mut by_dir| by_dir.remove(input_dir)),
-            Some(vec!["ep01.ass".to_string()])
-        );
-
-        token.cancel();
-        assert!(list_subtitles_by_dir(&directories, input_dir, Some(&token)).is_none());
-    }
-
     fn make_test_item(id: &str, name: &str, release: &str) -> ManifestItem {
         ManifestItem {
             id: ItemId::parse(id),
@@ -668,7 +583,6 @@ mod tests {
             release: release.to_string(),
             metadata: InspectionMetadata::default(),
             inspection_error: None,
-            extra: Default::default(),
         }
     }
 
@@ -683,13 +597,12 @@ mod tests {
                 .map(|(release, sub)| (release.to_string(), vec![sub.to_string()]))
                 .collect(),
             items,
-            extra: Default::default(),
         }
     }
 
     #[test]
     fn test_select_items_reorders_and_filters_items() {
-        let mut manifest = make_test_manifest(
+        let manifest = make_test_manifest(
             vec![
                 make_test_item("ep01.mkv", "Episode 1", "Show"),
                 make_test_item("ep02.mkv", "Episode 2", "Show"),
@@ -697,11 +610,7 @@ mod tests {
             ],
             &[("Show", "sub.ass")],
         );
-        manifest
-            .extra
-            .insert("custom_key".to_string(), serde_json::Value::Bool(true));
 
-        // Select ep03 and ep01 in reverse order, using cleaned path for ep03
         let selected = vec!["./ep03.mkv".to_string(), "ep01.mkv".to_string()];
         let filtered = manifest.select_items(&selected).unwrap();
 
@@ -712,10 +621,6 @@ mod tests {
         assert_eq!(
             filtered.subtitle_candidates.get("Show").unwrap(),
             &vec!["sub.ass".to_string()]
-        );
-        assert_eq!(
-            filtered.extra.get("custom_key"),
-            Some(&serde_json::Value::Bool(true))
         );
     }
 

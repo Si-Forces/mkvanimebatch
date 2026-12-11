@@ -74,10 +74,11 @@ exec "$here/usr/bin/mkv-anime-batch" "$@"
 EOF
 chmod 0755 "$appdir/AppRun"
 
-desktop="$script_dir/${APP_ID}.desktop"
 install -m 0755 "$binary" "$appdir/usr/bin/$APP_ID"
-install -m 0644 "$desktop" "$appdir/${APP_ID}.desktop"
-install -m 0644 "$desktop" "$appdir/usr/share/applications/${APP_ID}.desktop"
+# The software launcher action runs mkv-anime-batch from PATH, which an AppImage doesn't provide.
+sed -e '/^Actions=/d' -e '/^\[Desktop Action /,$d' "$script_dir/${APP_ID}.desktop" >"$appdir/${APP_ID}.desktop"
+chmod 0644 "$appdir/${APP_ID}.desktop"
+install -m 0644 "$appdir/${APP_ID}.desktop" "$appdir/usr/share/applications/${APP_ID}.desktop"
 install -m 0644 "$slint_dir/icons/128x128@2x.png" "$appdir/${APP_ID}.png"
 install -m 0644 "$slint_dir/icons/32x32.png" "$appdir/usr/share/icons/hicolor/32x32/apps/${APP_ID}.png"
 install -m 0644 "$slint_dir/icons/128x128.png" "$appdir/usr/share/icons/hicolor/128x128/apps/${APP_ID}.png"

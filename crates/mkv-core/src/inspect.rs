@@ -10,7 +10,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use crate::cpu::probe_concurrency;
-use crate::scan::{get_or_probe_video, InspectionResult, ParsedFile, PersistentInspectCache};
+use crate::scan::{
+    get_or_probe_video, InspectedVideo, InspectionResult, ParsedFile, PersistentInspectCache,
+};
 
 /// Probes every file in `files` through `cache`, at most `probe_concurrency(workers)` at a time.
 ///
@@ -55,15 +57,15 @@ pub(crate) async fn inspect_videos(
                 break None;
             }
             joined = probe_set.join_next_with_id() => match joined {
-                Some(Ok((id, Ok(meta)))) => (id, InspectionResult::success(meta)),
-                Some(Ok((id, Err(err)))) => (id, InspectionResult::failure(err)),
+                Some(Ok((id, Ok(meta)))) => (id, Ok(InspectedVideo::new(meta))),
+                Some(Ok((id, Err(err)))) => (id, Err(err)),
                 Some(Err(join_err)) => {
                     let id = join_err.id();
                     warn!(
                         "Probe task failed for {}: {join_err}",
                         files[index_of(&id)].path.display()
                     );
-                    (id, InspectionResult::failure(format!("Probe task failed: {join_err}")))
+                    (id, Err(format!("Probe task failed: {join_err}")))
                 }
                 None => {
                     // Every spawned task reported once, so `results` holds one entry per file.
@@ -147,7 +149,7 @@ mod tests {
 
         // The files are not Matroska, so only the cache can have produced these.
         let expected: Vec<InspectionResult> = (1..=4)
-            .map(|id| InspectionResult::success(metadata_with_track_id(id)))
+            .map(|id| Ok(InspectedVideo::new(metadata_with_track_id(id))))
             .collect();
         assert_eq!(results, expected);
         assert!(cache_file.exists(), "a completed call saves the cache");
@@ -177,17 +179,14 @@ mod tests {
         assert_eq!(results.len(), 4);
         assert_eq!(
             results[0],
-            InspectionResult::success(metadata_with_track_id(1))
+            Ok(InspectedVideo::new(metadata_with_track_id(1)))
         );
         assert_eq!(
             results[3],
-            InspectionResult::success(metadata_with_track_id(4))
+            Ok(InspectedVideo::new(metadata_with_track_id(4)))
         );
         for failed in &results[1..3] {
-            assert!(
-                failed.video.is_none() && failed.error.is_some(),
-                "{failed:?}"
-            );
+            assert!(failed.is_err(), "{failed:?}");
         }
     }
 }

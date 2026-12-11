@@ -40,10 +40,6 @@ pub(crate) enum RemuxPlan {
     Skip { reason: String },
     /// The item's probe failed; the item fails and the rest of the batch goes on.
     ProbeFailed { message: String },
-    /// The item lies outside every prepared Release Directory, which `run_remux` never lets
-    /// happen because it prepares the directory of every batch video; the item fails and the
-    /// rest of the batch goes on.
-    Internal { message: String },
     /// The whole batch fails closed before any media work.
     Abort { message: String },
     /// The item is ready to execute.
@@ -91,14 +87,10 @@ impl<'a> RemuxPlanner<'a> {
     /// video that would otherwise be skipped or fail its probe.
     pub(crate) fn plan(&self, file: &ParsedFile) -> RemuxPlan {
         let mkv_dir = file.path.parent().unwrap_or(Path::new("."));
-        let Some(dir_prep) = self.prepared_dirs.get(mkv_dir) else {
-            return RemuxPlan::Internal {
-                message: format!(
-                    "Internal error: no prepared Release Directory for '{}'",
-                    mkv_dir.display()
-                ),
-            };
-        };
+        let dir_prep = self
+            .prepared_dirs
+            .get(mkv_dir)
+            .expect("every batch video's Release Directory is prepared");
 
         let assignment = self
             .assignments
@@ -119,13 +111,18 @@ impl<'a> RemuxPlanner<'a> {
             };
         }
 
-        let inspection = self.inspections.get(&file.path);
-        let Some(inspected) = inspection.and_then(|r| r.video.as_ref()) else {
-            return RemuxPlan::ProbeFailed {
-                message: inspection
-                    .and_then(|r| r.error.clone())
-                    .unwrap_or_else(|| "Failed to probe video".to_string()),
-            };
+        let inspected = match self.inspections.get(&file.path) {
+            Some(Ok(video)) => video,
+            Some(Err(err)) => {
+                return RemuxPlan::ProbeFailed {
+                    message: err.clone(),
+                };
+            }
+            None => {
+                return RemuxPlan::ProbeFailed {
+                    message: "Failed to probe video".to_string(),
+                };
+            }
         };
 
         let claimed_chapter = dir_prep
@@ -145,12 +142,6 @@ impl<'a> RemuxPlanner<'a> {
             };
         }
 
-        // Assignment attributes only describe the assigned subtitle; they never restyle a
-        // subtitle the resolver chose instead. The resolver always picks the assigned subtitle
-        // first (ADR-0004), so the filter is a guard, and the debug assertion pins that.
-        let chose_assigned = res_assets.subtitle_file.as_deref() == assigned_sub;
-        debug_assert!(assignment.is_none() || chose_assigned);
-        let assignment = assignment.filter(|_| chose_assigned);
         RemuxPlan::Planned(Box::new(RemuxWork {
             job: PlannedJob {
                 video: file.path.clone(),
@@ -181,14 +172,14 @@ pub(crate) fn remux_output_file(
     input_dir: &Path,
     out_dir: Option<&Path>,
 ) -> PathBuf {
-    let base = file
-        .path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "video".to_string());
+    let base = if file.stem.is_empty() {
+        "video"
+    } else {
+        &file.stem
+    };
     let out_stem = match &file.parsed {
-        Some(parsed) => output_stem(&base, &parsed.ep_type, &parsed.ep),
-        None => base,
+        Some(parsed) => output_stem(base, &parsed.ep_type, &parsed.ep),
+        None => base.to_string(),
     };
     let dir = resolve_output_dir(&file.path, input_dir, out_dir);
     if out_dir.is_none() {
@@ -211,7 +202,7 @@ mod tests {
         claim_release_chapters, prepare_release_dirs, CancellationToken, PipelineConfig,
     };
     use crate::request::AssignmentKind;
-    use crate::scan::{create_parsed_file, MkvmergeMetadata};
+    use crate::scan::{create_parsed_file, InspectedVideo, MkvmergeMetadata};
 
     /// One HEVC video track and one Japanese stereo audio track; no subtitle track.
     fn video_metadata() -> MkvmergeMetadata {
@@ -257,7 +248,7 @@ mod tests {
     fn inspections_of(video: &ParsedFile) -> HashMap<PathBuf, InspectionResult> {
         HashMap::from([(
             video.path.clone(),
-            InspectionResult::success(video_metadata()),
+            Ok(InspectedVideo::new(video_metadata())),
         )])
     }
 
@@ -382,7 +373,7 @@ mod tests {
             .map(|video| {
                 (
                     video.path.clone(),
-                    InspectionResult::success(video_metadata()),
+                    Ok(InspectedVideo::new(video_metadata())),
                 )
             })
             .collect();
@@ -513,7 +504,7 @@ mod tests {
                 std::slice::from_ref(&video),
                 |planner, dirs| {
                     // Resolve with the inspection `plan` passes, so the reasons are comparable.
-                    let inspected = inspections[&video.path].video.as_ref();
+                    let inspected = inspections[&video.path].as_ref().ok();
                     let resolved = dirs[dir.path()]
                         .resolver
                         .resolve_for(&video, inspected, None, None);
@@ -558,7 +549,7 @@ mod tests {
             ..Default::default()
         };
 
-        let failed = HashMap::from([(video.path.clone(), InspectionResult::failure("bad header"))]);
+        let failed = HashMap::from([(video.path.clone(), Err("bad header".to_string()))]);
         assert_eq!(
             plan_video(&config, &failed, &video),
             RemuxPlan::ProbeFailed {
@@ -595,23 +586,5 @@ mod tests {
                 "{name}"
             );
         }
-    }
-
-    #[test]
-    fn a_video_outside_every_prepared_directory_is_an_internal_error() {
-        let dir = tempdir().unwrap();
-        let video = create_parsed_file(dir.path().join("Show - 01.mkv"));
-        let prepared_dirs = HashMap::new();
-        let inspections = inspections_of(&video);
-        let planner = RemuxPlanner::new(dir.path(), None, None, &[], &prepared_dirs, &inspections);
-
-        let RemuxPlan::Internal { message } = planner.plan(&video) else {
-            panic!("expected an internal item error");
-        };
-        assert!(message.starts_with("Internal error: "), "{message}");
-        assert!(
-            message.contains(&dir.path().display().to_string()),
-            "{message}"
-        );
     }
 }

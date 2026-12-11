@@ -1,23 +1,11 @@
-// Redesign C's job controls, status pill, and confirm/notice dialog (ported from the retired Tauri
-// app (v1.1.0)). Layout and bindings only: the host (desktop-slint/src/jobs.rs) maps every text,
-// count, width and tone from the published controls.
-import { GlassPane, Surface, Theme } from "theme.slint";
-import { Pressable, Tip, TipArea } from "focus.slint";
+// Bottom job controls, progress bar, telemetry sparklines, and confirmation dialog.
+import { ClickArea, GlassPane, Surface, Theme } from "theme.slint";
 
-// The status pill's style (presentation.rs `StatusPill::class`).
 export enum StatusTone { idle, running, success, error, cancelled }
 
-// One mode's Run / Stop button and status pill, as the bottom bar and its tab show them. They
-// change with the selection, a scan, or a batch's start and end, not on each publication or clock
-// tick, so the tab's and the button's cached layers read them, and any change to one of them
-// draws both again. A field that changes on each publication goes in JobProgress, or every
-// publication draws those layers again.
 export struct JobControls {
     run-label: string,
-    // Why Run is disabled: its tooltip.
-    run-title: string,
     run-disabled: bool,
-    // The mode owns the batch: the bar shows its Stop instead of its Run.
     owns: bool,
     stop-label: string,
     stop-disabled: bool,
@@ -25,29 +13,22 @@ export struct JobControls {
     status: string,
 }
 
-// One mode's queue count, clock and progress stack in the bottom bar: new on each publication and
-// clock tick.
 export struct JobProgress {
     count-text: string,
     clock: string,
-    // The stacked progress bar's widths, in percent.
     done: float,
     skipped: float,
     failed: float,
     live: float,
 }
 
-// The confirm dialog's texts.
 export struct DialogTexts {
     title: string,
     text: string,
     confirm: string,
-    // A notice: its confirm button (OK) alone, with no Cancel.
     notice: bool,
 }
 
-// System Telemetry in the bottom bar (.tel): the core's texts and each sparkline's `Path` commands
-// in a 64x20 box (the host's), empty before two samples.
 export struct Telemetry {
     cpu: string,
     ram: string,
@@ -59,13 +40,12 @@ export struct Telemetry {
 
 export enum CapKind { accent, run, stop }
 
-// A pill button with a strong fill (.cap): Run (a play glyph), Stop (a square glyph) or an accent
-// one.
-export component CapButton inherits Pressable {
+export component CapButton inherits ClickArea {
     in property <string> text;
     in property <CapKind> kind: accent;
     property <color> ink: kind == CapKind.run ? Theme.run-fg : kind == CapKind.stop ? Theme.err-fg : Theme.accent-fg;
     property <color> fill: kind == CapKind.run ? Theme.run : kind == CapKind.stop ? Theme.err : Theme.accent;
+
     width: row.preferred-width + 36px;
     height: 36px;
     border-radius: self.height / 2;
@@ -74,25 +54,8 @@ export component CapButton inherits Pressable {
     drop-shadow-offset-y: 2px;
     drop-shadow-blur: 8px;
     drop-shadow-color: Theme.cap-shadow;
-    // One cached layer on Skia: drawn again when its label or state changes, not on every frame
-    // the list scrolls (#250).
-    cache-rendering-hint: true;
     accessible-label: text;
-    // .cap's inset 0 1px 0 rgba(255,255,255,.4) top crescent (drawn with a clipped shifted border
-    // rather than inner-shadow-*, which Slint 1.19's software renderer skips).
-    Rectangle {
-        border-radius: parent.border-radius;
-        clip: true;
-        Rectangle {
-            x: -1px;
-            y: 0px;
-            width: parent.width + 2px;
-            height: parent.height + 2px;
-            border-radius: parent.border-radius + 1px;
-            border-width: 1px;
-            border-color: Theme.cap-hi;
-        }
-    }
+
     row := HorizontalLayout {
         alignment: center;
         spacing: 8px;
@@ -115,18 +78,18 @@ export component CapButton inherits Pressable {
         }
         Text {
             text: root.text;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: root.ink;
             font-weight: 700;
             vertical-alignment: center;
-            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             accessible-role: none;
         }
     }
 }
 
-// A quiet pill button (.pill-btn): Cancel, "Clear inspection cache…".
-export component PillButton inherits Pressable {
+export component PillButton inherits ClickArea {
     in property <string> text;
+
     width: label.preferred-width + 30px;
     height: 36px;
     border-radius: self.height / 2;
@@ -135,32 +98,37 @@ export component PillButton inherits Pressable {
     border-width: 1px;
     border-color: Theme.edge;
     accessible-label: text;
+
     label := Text {
         text: root.text;
+        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
         color: Theme.fg;
         font-size: 12px;
         font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
         accessible-role: none;
     }
 }
 
-// The status pill in a mode tab (.task-row .status-pill): a dot in the tone's colour; the tab
-// makes none while idle and reads its text out.
 export component StatusDot inherits Rectangle {
     in property <StatusTone> tone;
     width: 7px;
     height: 7px;
     border-radius: 3.5px;
-    background: tone == StatusTone.running ? Theme.info : tone == StatusTone.success ? Theme.ok : tone == StatusTone.error ? Theme.err : Theme.mute;
+    background: tone == StatusTone.running ? Theme.info
+        : tone == StatusTone.success ? Theme.ok
+        : tone == StatusTone.error ? Theme.err
+        : Theme.mute;
 }
 
-// The stacked progress bar (.stack): done, skipped, failed, then the live sliver.
 component ProgressStack inherits Rectangle {
     in property <JobProgress> progress;
     height: 6px;
     border-radius: 3px;
     clip: true;
     background: Theme.line;
+
     done := Rectangle {
         x: 0;
         width: parent.width * root.progress.done / 100;
@@ -184,134 +152,89 @@ component ProgressStack inherits Rectangle {
     }
 }
 
-// One telemetry item (.tel-item): its sparkline (from 1100px), then its label over its value.
-component TelItem inherits Rectangle {
+component TelItem inherits HorizontalLayout {
     in property <string> label;
-    // The hover tooltip (the item's `title`); none when empty.
-    in property <string> tip;
     in property <string> value;
     in property <string> line;
     in property <color> tone;
     in property <bool> spark;
+
     horizontal-stretch: 0;
-    // Always made, off while `tip` is empty: a tip that empties under the pointer hides its card.
-    TipArea {
-        tip: root.tip;
-    }
-    HorizontalLayout {
-        spacing: 8px;
-        if root.spark: Rectangle {
-            y: (parent.height - self.height) / 2;
-            width: 64px;
-            height: 20px;
-            if root.line != "": Path {
-                viewbox-width: 64;
-                viewbox-height: 20;
-                commands: root.line;
-                stroke: root.tone;
-                stroke-width: 1.4px;
-                stroke-line-join: round;
-                accessible-role: none;
-            }
+    spacing: 8px;
+
+    if root.spark: Rectangle {
+        y: (parent.height - self.height) / 2;
+        width: 64px;
+        height: 20px;
+        if root.line != "": Path {
+            viewbox-width: 64;
+            viewbox-height: 20;
+            commands: root.line;
+            stroke: root.tone;
+            stroke-width: 1.4px;
+            stroke-line-join: round;
+            accessible-role: none;
         }
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            Text {
-                text: root.label;
-                color: Theme.mute;
-                font-size: 11px;
-                line-height-factor: Theme.lh-body;
-            }
-            Text {
-                text: root.value;
-                color: Theme.fg;
-                font-size: 12px;
-                font-weight: 600;
-                line-height-factor: Theme.lh-body;
-            }
+    }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 0;
+        Text {
+            text: root.label;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+            color: Theme.mute;
+            font-size: 11px;
+        }
+        Text {
+            text: root.value;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+            color: Theme.fg;
+            font-size: 12px;
+            font-weight: 600;
         }
     }
 }
 
-// The bottom bar (.bar) for the mode shown: its Run (or Stop, while it owns the batch), its
-// queue count, clock and progress, then the worker and I/O job chips from 900px.
 export component BottomBar inherits Rectangle {
     in property <JobControls> controls;
     in property <JobProgress> progress;
-    // The worker and I/O job chips.
     in property <string> workers;
     in property <string> io-jobs;
-    // A Run sent and not answered yet: Run stays locked.
-    in property <bool> run-pending;
     in property <Telemetry> telemetry;
     callback run();
     callback stop();
-    // Run turned into Stop, or back, under the focus: the window's keys take it, as the
-    // webview's hidden button drops its focus, so a held or second Return reaches neither.
-    callback focus-left();
-    // Copied, as `set` skips an equal value: a publication that moves only the progress stack
-    // leaves the count, the clock and the bar's layout alone. A new text from JobProgress drawn
-    // in the bar needs copying too, or each publication lays the bar out again.
-    property <string> count-text;
-    property <string> clock-text;
-    function update-texts() {
-        self.count-text = self.progress.count-text;
-        self.clock-text = self.progress.clock;
-    }
-    init => { self.update-texts(); }
-    changed progress => { self.update-texts(); }
-    property <bool> owns: root.controls.owns;
-    changed owns => {
-        if button.focused {
-            root.focus-left();
-        }
-    }
+
     property <bool> wide: root.width >= 900px;
-    property <string> chips-tip: "Workers and disk I/O jobs: the engine's defaults, or the running batch's own";
-    // The chips go under a resting pointer too (a window snapped narrower): their card with them.
-    changed wide => {
-        if !self.wide {
-            Tip.leave(self.chips-tip);
-        }
-    }
-    // The 40px Run / Stop button sets the bar's height. The other controls must fit within it
-    // (ui_tests::the_bottom_bars_contents_fit_its_fixed_height).
-    // Keep clock ticks and telemetry samples from invalidating the queue's viewport layout.
-    property <length> control-height: 40px;
-    height: bar.padding-top + self.control-height + bar.padding-bottom;
-    // Theme.side fill is baked into app.slint's cached wallpaper layer.
+    height: 57px;
+
     Rectangle {
         y: 0;
         height: 1px;
         background: Theme.line;
     }
-    bar := HorizontalLayout {
-        // .bar's 1px top border, then its 8px of padding.
+
+    HorizontalLayout {
         padding-top: 9px;
         padding-bottom: 8px;
         padding-left: 14px;
         padding-right: 14px;
         spacing: root.wide ? 18px : 12px;
-        button := CapButton {
+
+        CapButton {
             y: (parent.height - self.height) / 2;
-            height: root.control-height;
-            // Run or Stop, whichever shows: the one the sheet a refused Run opened gives it back to.
-            focus-key: "run";
-            repeats: false;
-            kind: root.owns ? CapKind.stop : CapKind.run;
-            text: root.owns ? root.controls.stop-label : root.controls.run-label;
-            enabled: root.owns ? !root.controls.stop-disabled : !root.controls.run-disabled && !root.run-pending;
-            tip: root.owns ? "" : root.controls.run-title;
+            height: 40px;
+            kind: root.controls.owns ? CapKind.stop : CapKind.run;
+            text: root.controls.owns ? root.controls.stop-label : root.controls.run-label;
+            enabled: root.controls.owns ? !root.controls.stop-disabled : !root.controls.run-disabled;
             clicked => {
-                if root.owns {
+                if root.controls.owns {
                     root.stop();
                 } else {
                     root.run();
                 }
             }
         }
-        // .bar-progress
+
         VerticalLayout {
             horizontal-stretch: 1;
             min-width: 0px;
@@ -320,53 +243,42 @@ export component BottomBar inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 Text {
-                    text: root.count-text;
+                    text: root.progress.count-text;
+                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                     color: Theme.fg;
                     font-size: 12px;
                     font-weight: 700;
-                    line-height-factor: Theme.lh-body;
                     overflow: elide;
                     horizontal-stretch: 1;
                 }
                 Text {
-                    text: root.clock-text;
+                    text: root.progress.clock;
+                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                     color: Theme.mute;
                     font-size: 12px;
-                    line-height-factor: Theme.lh-body;
                 }
             }
             ProgressStack {
                 progress: root.progress;
             }
         }
-        // .bar-chips: hidden under 900px.
-        if root.wide: chip-block := Rectangle {
-            property <string> tip: root.chips-tip;
-            width: chips.preferred-width;
-            accessible-role: groupbox;
-            accessible-description: self.tip;
-            chips := VerticalLayout {
-                alignment: center;
-                Text {
-                    text: root.workers;
-                    color: Theme.mute;
-                    font-size: 11px;
-                    line-height-factor: Theme.lh-body;
-                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                }
-                Text {
-                    text: root.io-jobs;
-                    color: Theme.mute;
-                    font-size: 11px;
-                    line-height-factor: Theme.lh-body;
-                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                }
+
+        if root.wide: VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.workers;
+                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                color: Theme.mute;
+                font-size: 11px;
             }
-            TipArea {
-                tip: chip-block.tip;
+            Text {
+                text: root.io-jobs;
+                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                color: Theme.mute;
+                font-size: 11px;
             }
         }
-        // .tel: the sparklines show from 1100px.
+
         HorizontalLayout {
             property <bool> spark: root.width >= 1100px;
             horizontal-stretch: 0;
@@ -387,110 +299,91 @@ export component BottomBar inherits Rectangle {
             }
             TelItem {
                 label: "Disk write";
-                tip: "Write rate of the app and its media tools";
                 value: root.telemetry.disk;
                 line: root.telemetry.disk-line;
                 tone: Theme.info;
                 spark: parent.spark;
             }
         }
-        // The Log toggle, at the end of the bar.
+
         @children
     }
 }
 
-// The confirm dialog (#confirm-modal) over a backdrop that covers the window. Cancel (a notice's
-// OK) takes the focus as it shows; Tab and Shift+Tab stay on its buttons, Esc cancels.
+// Cancel (a notice's OK) takes the focus as it shows; Tab and Shift+Tab stay on its buttons. The
+// window's shortcuts (Esc, Ctrl+T) still apply.
 export component ConfirmDialog inherits Rectangle {
     in property <DialogTexts> texts;
-    // Bumped by the host for each dialog shown, which puts the focus back on its first button.
-    in property <int> serial;
     callback answered(confirmed: bool);
-    function focus-first() {
+    // Bumped to move the focus to Cancel, which as an `if` element has no name here.
+    property <int> cancel-asks;
+    // A notice replacing an open confirm drops Cancel, and the focus with it.
+    changed texts => {
         if root.texts.notice {
             confirm.focus();
-        } else {
-            cancel.focus();
         }
     }
-    changed serial => { root.focus-first(); }
-    init => { root.focus-first(); }
+
     background: Theme.dim;
-    // Takes the clicks meant for the window behind.
     TouchArea { }
+
     FocusScope {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
-            // Two buttons: a step back is a step forward. Directional if a third ever comes.
             if event.text == Key.Tab || event.text == Key.Backtab {
-                if cancel.focused || root.texts.notice {
-                    confirm.focus();
+                // Two buttons: a step back is a step forward.
+                if confirm.focused && !root.texts.notice {
+                    root.cancel-asks += 1;
                 } else {
-                    cancel.focus();
+                    confirm.focus();
                 }
                 return accept;
             }
             reject
         }
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.answered(false);
-                return accept;
-            }
-            reject
-        }
-        // .modal-card, 12% of the window below the overlay's 36px padding.
-        card := GlassPane {
-            dimmed: true;
+
+        GlassPane {
             y: 36px + parent.height * 0.12;
             width: min(400px, parent.width - 32px);
-            // At most down to the overlay's bottom padding: a long text elides, so OK stays in
-            // the window (the full text is the card's accessible description).
             height: min(body.preferred-height, parent.height - self.y - 36px);
-            // .modal-card.glass.
-            border-radius: 22px;
-            accessible-role: groupbox;
-            accessible-label: root.texts.title;
-            accessible-description: root.texts.text;
-            TouchArea { }
+            clip-content: true;
+
             body := VerticalLayout {
-                padding: 22px;
-                spacing: 10px;
+                padding: 20px;
+                spacing: 12px;
                 Text {
                     text: root.texts.title;
                     color: Theme.fg;
-                    font-size: 16px;
+                    font-size: 15px;
                     font-weight: 700;
-                    line-height-factor: Theme.lh-body;
                     wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
-                    accessible-role: none;
                 }
                 Text {
                     text: root.texts.text;
                     color: Theme.mute;
-                    line-height-factor: Theme.lh-body;
+                    font-size: 13px;
                     wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
-                    overflow: elide;
-                    min-height: 0px;
                     vertical-stretch: 1;
-                    accessible-role: none;
                 }
                 HorizontalLayout {
-                    padding-top: 8px;
-                    spacing: 8px;
                     alignment: end;
-                    // Hidden, it keeps its place left of the confirm button, which stays at the end.
-                    cancel := PillButton {
-                        layer: 2;
-                        visible: !root.texts.notice;
-                        enabled: !root.texts.notice;
+                    spacing: 8px;
+                    if !root.texts.notice: PillButton {
+                        property <int> asks: root.cancel-asks;
+                        changed asks => { self.focus(); }
+                        init => { self.focus(); }
                         text: "Cancel";
                         clicked => { root.answered(false); }
                     }
                     confirm := CapButton {
-                        layer: 2;
+                        init => {
+                            if root.texts.notice {
+                                self.focus();
+                            }
+                        }
                         text: root.texts.confirm;
+                        kind: CapKind.accent;
                         clicked => { root.answered(true); }
                     }
                 }

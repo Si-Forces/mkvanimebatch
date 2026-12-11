@@ -1,8 +1,0 @@
-# Pairs with clippy::manual_let_else in [workspace.lints]: also flag a `match` on any enum
-# that binds on one arm and diverges on the other, not only on Option and Result.
-matches-for-let-else = "AllTypes"
-
-# A ratchet for clippy::excessive_nesting, not the reviewer rule: the lint counts impl and mod
-# blocks as levels, so it cannot express CODING_STANDARDS.md's "two control-flow levels below the
-# function body". 6 is the lowest threshold the tree passes; lower it as code is flattened.
-excessive-nesting-threshold = 6

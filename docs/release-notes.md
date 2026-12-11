@@ -19,8 +19,9 @@ You also need `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.downl
 
 ### Native desktop app
 
-- **Slint replaces Tauri and WebKitGTK** ([ADR-0017](https://github.com/Si-Forces/mkvanimebatch/blob/main/docs/adr/0017-slint-native-desktop-host-and-packaging.md)): the window now draws directly with Skia OpenGL (offering to restart in software mode if OpenGL fails to start; on Linux the offer needs `zenity` or `kdialog`), with no embedded browser engine.
-- **Real backdrop blur glass and Appearance menu**: floating panes (the Log drawer, Settings sheet, Appearance menu, and dialogs) render with real backdrop blur on Skia OpenGL. A new **Appearance** menu in the title bar lets you choose **System**, **Light**, or **Dark** theme and toggle **Reduce transparency** (solid panes) and **Reduce motion**.
+- **Slint replaces Tauri and WebKitGTK** ([ADR-0017](https://github.com/Si-Forces/mkvanimebatch/blob/main/docs/adr/0017-slint-native-desktop-host-and-packaging.md)): the window now draws directly with Skia OpenGL (with `MKV_RENDERER=software` to force the software renderer), with no embedded browser engine.
+- **A failed start says why**: when the GPU renderer cannot start, a dialog shows the error and the `MKV_RENDERER=software` hint (on Linux through `zenity`, when installed). The `.deb` and `.rpm` launchers have a **Start in software mode** action. A software choice saved by 2.0.0-rc.1 is still used: to go back to the GPU renderer, delete `~/.config/com.mkvanimebatch.desktop/renderer` (Windows: `%LOCALAPPDATA%\com.mkvanimebatch.desktop\renderer`); `MKV_RENDERER=opengl` tries the GPU for one start.
+- **Real backdrop blur glass**: floating panes (the Log drawer, Settings sheet, and dialogs) render with real backdrop blur on Skia OpenGL. The theme follows your OS light/dark setting until you toggle it from the title bar.
 - **Linux AppImage on host libraries**: the AppImage no longer bundles GTK or WebKitGTK libraries (and no longer ships `APPIMAGE-RUNTIME.txt`). It runs against the host's libraries and requires `glibc` and `libstdc++` at least as new as Ubuntu 24.04's (`glibc` 2.39+), with OpenGL/EGL, Wayland or X11, `xkbcommon`, `fontconfig`, `freetype`, and `harfbuzz` installed.
 - **No WebView2 on Windows**: the Windows desktop app no longer needs the Microsoft Edge WebView2 Runtime.
 - **Failed scans in the Run Log**: when a folder scan fails or is cancelled, the reason is written to that mode's Run Log.
@@ -40,7 +41,7 @@ You also need `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.downl
 
 - **Linux download names**: Linux bundles are now named after the binary (`mkv-anime-batch-<version>-x86_64.AppImage`, `mkv-anime-batch_<version>_amd64.deb`, `mkv-anime-batch-<version>-1.x86_64.rpm`) instead of `MKV_Anime_Batch_…`.
 - **`.deb` and `.rpm` packages**: both keep the `mkv-anime-batch` package name so they upgrade 1.1.0 in place, and declare `Replaces`/`Conflicts` (`.deb`) and `Obsoletes` (`.rpm`) to replace the `mkv-anime-batch-slint` preview package.
-- **Saved theme choice**: the saved theme from 1.x (`mkv-theme` in webview storage) is not carried over. The app starts following your OS theme until you pick a theme in the Appearance menu or press `Ctrl+T`.
+- **Saved theme choice**: the saved theme from 1.x (`mkv-theme` in webview storage) is not carried over. The app starts following your OS theme until you toggle light/dark in the title bar.
 - **Inspection cache and logs**: the inspection cache file and log directory stay in the same location, so existing cache entries load without rescanning.
 
 ### Known issues
@@ -121,7 +122,7 @@ You also need `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.downl
 
 ### Known issues
 
-- **AppImage rendering**: if the AppImage crashes at startup or shows a blank window, run it with `WEBKIT_DISABLE_DMABUF_RENDERER=1` and [open an issue](https://github.com/Si-Forces/mkvanimebatch/issues) with your GPU and driver. With the NVIDIA driver loaded the AppImage already sets this, so a crash there has another cause; report it the same way. Do not set it for the `.deb` or `.rpm` packages, where it breaks the window's rendering ([ADR-0015](https://github.com/Si-Forces/mkvanimebatch/blob/main/docs/adr/0015-per-package-webkitgtk-dmabuf-renderer-scoping.md)).
+- **AppImage rendering**: if the AppImage crashes at startup or shows a blank window, run it with `WEBKIT_DISABLE_DMABUF_RENDERER=1` and [open an issue](https://github.com/Si-Forces/mkvanimebatch/issues) with your GPU and driver. With the NVIDIA driver loaded the AppImage already sets this, so a crash there has another cause; report it the same way. Do not set it for the `.deb` or `.rpm` packages, where it breaks the window's rendering ([ADR-0015](https://github.com/Si-Forces/mkvanimebatch/blob/v1.1.0/docs/adr/0015-per-package-webkitgtk-dmabuf-renderer-scoping.md)).
 - **Windows testing**: the tests that run the real `mkvmerge`, `mkvextract`, and `ffmpeg` run only on Linux in CI. Windows builds pass the rest of the test suite.
 - Stopping during a scan does not interrupt a file read already in progress. The batch stops, and that read finishes in the background.
 - The desktop app and the CLI share the inspection cache file, but neither sees entries the other writes while it is running, and its next save drops them. The only cost is that those files are scanned again.

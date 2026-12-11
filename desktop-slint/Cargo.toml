@@ -13,61 +13,26 @@ workspace = true
 
 [dependencies]
 mkv-desktop-core = { path = "../crates/mkv-desktop-core" }
-# `PipelineMode` and, in the Intent-order test, the fake Inspector's manifest.
 mkv-core = { path = "../crates/mkv-core" }
-# The host's own runtime for the Desktop Core actor and its jobs; the core enables only `rt`.
 tokio = { version = "1", features = ["rt-multi-thread"] }
 dirs = "6"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi", "std"] }
-# The generated UI (`App`), in its own crate because of its `unsafe_code` lint (ADR-0017 amendment).
 mkv-anime-batch-ui = { path = "ui" }
-
-# Slint's version and features are the workspace's (root Cargo.toml), shared with ui/Cargo.toml.
-# Cargo.lock: gpu-allocator (via Skia's wgpu-30) accepts windows 0.61 or 0.62, while wgpu-hal
-# needs 0.62; CI checks they share one windows crate so a future dep pulling 0.61 cannot break
-# the Windows build (E0277, two `windows_core`).
 slint = { workspace = true }
-
-# The folder picker (XDG portal on Linux), and the GPU fallback dialog's MessageBoxW on Windows;
-# Linux runs zenity or kdialog for that dialog itself (renderer.rs).
 rfd = "0.15"
-# Copy in the Run Log drawer: Slint has no app-level clipboard call (only its backends' own,
-# which drop the write's error). Already in the tree through Slint's winit backend.
 arboard = { version = "3.6", default-features = false }
 
-# Copy on Wayland without XWayland: declared here, not left to what Slint's backend selects.
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
-# XDG Settings portal read for Reduce motion; already in the tree through Slint's winit backend.
-zbus = { version = "5.19", default-features = false, features = ["async-io"] }
 
-[target.'cfg(windows)'.dependencies]
-# Windows registry read for Reduce transparency (`EnableTransparency`).
-winreg = "0.55"
-# Reads the OS motion preference Slint's winit backend already mirrors into `SlintContext`.
-i-slint-core = { workspace = true }
-
-# The Windows exe's icon and version resources (build.rs).
 [build-dependencies]
 tauri-winres = "0.3"
 
 [dev-dependencies]
-# `renderer-software`: headless snapshots for the font test.
-i-slint-backend-testing = { workspace = true, features = ["renderer-software"] }
+i-slint-backend-testing = { workspace = true }
 tempfile = "3"
-# Sets the system's colour scheme, inspects mouse cursors and walks item trees in ui_tests
-# (no public API does).
-i-slint-core = { workspace = true }
 
-# The FrameStats bench (P2, reused by P7 and the P9 gate): run by hand, never by `cargo test`.
-[[bench]]
-name = "queue_scroll"
-harness = false
-
-# Linux packaging metadata (ADR-0017 decision 7 & 2026-11-27 amendment).
-# The binary dlopens EGL/GL, Wayland, X11/xcb/Xcursor/Xi and xkbcommon at runtime, so automatic
-# shlib/ELF discovery misses them; both packages declare them explicitly (Vulkan is omitted).
 [package.metadata.deb]
 name = "mkv-anime-batch"
 section = "video"

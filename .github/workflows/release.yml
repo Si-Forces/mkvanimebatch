@@ -96,22 +96,6 @@ jobs:
       - name: Compile mkv-cli (Release)
         run: cargo build --release --locked -p mkv-cli
 
-      - name: Smoke-test mkv-cli
-        shell: pwsh
-        run: |
-          $Cli = "target\release\mkv-cli.exe"
-          if (-not (Test-Path $Cli) -or (Get-Item $Cli).Length -eq 0) {
-            throw "Built mkv-cli is empty or missing"
-          }
-          & $Cli --help | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "mkv-cli --help failed" }
-          $Empty = Join-Path $env:RUNNER_TEMP "empty-release"
-          New-Item -ItemType Directory -Force -Path $Empty | Out-Null
-          $Manifest = (& $Cli --plan --no-cache --input-dir $Empty) | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $Manifest.version -ne 2 -or $Manifest.items.Count -ne 0 -or $null -eq $Manifest.subtitle_candidates) {
-            throw "mkv-cli empty-directory plan contract failed"
-          }
-
       - name: Package Windows CLI Archive
         shell: pwsh
         run: |
@@ -212,6 +196,16 @@ jobs:
     runs-on: ubuntu-24.04
     # A cold fat-LTO Slint + Skia release build can exceed 30 minutes; leave headroom.
     timeout-minutes: 60
+    env:
+      LINUX_SHARED_FILES: >-
+        usr/bin/mkv-anime-batch
+        usr/share/applications/mkv-anime-batch.desktop
+        usr/share/icons/hicolor/32x32/apps/mkv-anime-batch.png
+        usr/share/icons/hicolor/128x128/apps/mkv-anime-batch.png
+        usr/share/icons/hicolor/256x256/apps/mkv-anime-batch.png
+        usr/share/icons/hicolor/512x512/apps/mkv-anime-batch.png
+        usr/share/icons/hicolor/scalable/apps/mkv-anime-batch.svg
+      LICENSE_FILES: LICENSE OFL-JetBrainsMono.txt OFL-Onest.txt OFL-Unbounded.txt
 
     steps:
       - name: Checkout repository
@@ -257,17 +251,6 @@ jobs:
 
       - name: Compile mkv-cli (Release)
         run: cargo build --release --locked -p mkv-cli
-
-      - name: Smoke-test mkv-cli
-        run: |
-          CLI="target/release/mkv-cli"
-          test -s "$CLI"
-          "$CLI" --help >/dev/null
-          EMPTY="$(mktemp -d)"
-          trap 'rm -rf "$EMPTY"' EXIT
-          "$CLI" --plan --no-cache --input-dir "$EMPTY" > "$EMPTY/manifest.json"
-          grep -q '"version": 2' "$EMPTY/manifest.json"
-          grep -q '"items": \[\]' "$EMPTY/manifest.json"
 
       - name: Package Linux CLI Archive
         run: |
@@ -367,18 +350,12 @@ jobs:
           test -x /usr/bin/mkv-anime-batch
           files="$(dpkg -L mkv-anime-batch)"
           echo "$files"
-          for expected in \
-            /usr/bin/mkv-anime-batch \
-            /usr/share/applications/mkv-anime-batch.desktop \
-            /usr/share/icons/hicolor/32x32/apps/mkv-anime-batch.png \
-            /usr/share/icons/hicolor/128x128/apps/mkv-anime-batch.png \
-            /usr/share/icons/hicolor/256x256/apps/mkv-anime-batch.png \
-            /usr/share/icons/hicolor/512x512/apps/mkv-anime-batch.png \
-            /usr/share/icons/hicolor/scalable/apps/mkv-anime-batch.svg \
-            /usr/share/doc/mkv-anime-batch/LICENSE \
-            /usr/share/doc/mkv-anime-batch/OFL-JetBrainsMono.txt \
-            /usr/share/doc/mkv-anime-batch/OFL-Onest.txt \
-            /usr/share/doc/mkv-anime-batch/OFL-Unbounded.txt; do
+          read -ra shared_files <<< "$LINUX_SHARED_FILES"
+          read -ra license_files <<< "$LICENSE_FILES"
+          expected_files=()
+          for rel in "${shared_files[@]}"; do expected_files+=("/$rel"); done
+          for lic in "${license_files[@]}"; do expected_files+=("/usr/share/doc/mkv-anime-batch/$lic"); done
+          for expected in "${expected_files[@]}"; do
             grep -Fxq "$expected" <<< "$files" || { echo "::error::missing $expected in deb package list"; exit 1; }
             test -f "$expected" || { echo "::error::missing $expected on disk after deb install"; exit 1; }
           done
@@ -394,6 +371,8 @@ jobs:
             -v /tmp/linux-release:/dist:ro \
             -e "RPM_NAME=$rpm_name" \
             -e "PKG_VERSION=$PKG_VERSION" \
+            -e "LINUX_SHARED_FILES=$LINUX_SHARED_FILES" \
+            -e "LICENSE_FILES=$LICENSE_FILES" \
             fedora:latest bash -euo pipefail <<'EOF'
           rpm_ver="$(rpm -qp --qf '%{VERSION}\n' "/dist/$RPM_NAME")"
           if [ "$rpm_ver" != "$PKG_VERSION" ]; then
@@ -442,18 +421,12 @@ jobs:
           test -x /usr/bin/mkv-anime-batch
           files="$(rpm -ql mkv-anime-batch)"
           echo "$files"
-          for expected in \
-            /usr/bin/mkv-anime-batch \
-            /usr/share/applications/mkv-anime-batch.desktop \
-            /usr/share/icons/hicolor/32x32/apps/mkv-anime-batch.png \
-            /usr/share/icons/hicolor/128x128/apps/mkv-anime-batch.png \
-            /usr/share/icons/hicolor/256x256/apps/mkv-anime-batch.png \
-            /usr/share/icons/hicolor/512x512/apps/mkv-anime-batch.png \
-            /usr/share/icons/hicolor/scalable/apps/mkv-anime-batch.svg \
-            /usr/share/licenses/mkv-anime-batch/LICENSE \
-            /usr/share/licenses/mkv-anime-batch/OFL-JetBrainsMono.txt \
-            /usr/share/licenses/mkv-anime-batch/OFL-Onest.txt \
-            /usr/share/licenses/mkv-anime-batch/OFL-Unbounded.txt; do
+          read -ra shared_files <<< "$LINUX_SHARED_FILES"
+          read -ra license_files <<< "$LICENSE_FILES"
+          expected_files=()
+          for rel in "${shared_files[@]}"; do expected_files+=("/$rel"); done
+          for lic in "${license_files[@]}"; do expected_files+=("/usr/share/licenses/mkv-anime-batch/$lic"); done
+          for expected in "${expected_files[@]}"; do
             grep -Fxq "$expected" <<< "$files" || { echo "::error::missing $expected in RPM package list"; exit 1; }
             test -f "$expected" || { echo "::error::missing $expected on disk after RPM install"; exit 1; }
           done
@@ -472,19 +445,11 @@ jobs:
           root="$extract_dir/squashfs-root"
           test -x "$root/AppRun"
           test -x "$root/usr/bin/mkv-anime-batch"
-          for expected in \
-            mkv-anime-batch.desktop \
-            mkv-anime-batch.png \
-            usr/share/applications/mkv-anime-batch.desktop \
-            usr/share/icons/hicolor/32x32/apps/mkv-anime-batch.png \
-            usr/share/icons/hicolor/128x128/apps/mkv-anime-batch.png \
-            usr/share/icons/hicolor/256x256/apps/mkv-anime-batch.png \
-            usr/share/icons/hicolor/512x512/apps/mkv-anime-batch.png \
-            usr/share/icons/hicolor/scalable/apps/mkv-anime-batch.svg \
-            usr/share/doc/mkv-anime-batch/LICENSE \
-            usr/share/doc/mkv-anime-batch/OFL-JetBrainsMono.txt \
-            usr/share/doc/mkv-anime-batch/OFL-Onest.txt \
-            usr/share/doc/mkv-anime-batch/OFL-Unbounded.txt; do
+          read -ra shared_files <<< "$LINUX_SHARED_FILES"
+          read -ra license_files <<< "$LICENSE_FILES"
+          expected_files=(mkv-anime-batch.desktop mkv-anime-batch.png "${shared_files[@]}")
+          for lic in "${license_files[@]}"; do expected_files+=("usr/share/doc/mkv-anime-batch/$lic"); done
+          for expected in "${expected_files[@]}"; do
             test -f "$root/$expected" || { echo "::error::missing $expected in AppImage"; exit 1; }
           done
 

@@ -14,11 +14,9 @@ authors = ["sifahaz"]
 license = "MIT"
 repository = "https://github.com/Si-Forces/mkvanimebatch"
 
-# Slint for the Slint host and its generated UI crate (ADR-0017 decisions 2 and 3), here so the two
-# cannot drift. Exact pins: the host uses `unstable-winit-030`, and the testing and core crates'
-# APIs are internal, so Slint's semver covers none of them. Bump all four together, in their own
-# commit, then re-check decision 4's minimize workaround and the winit feature against the release.
-# Decision 3: no FemtoVG, no system tray; Skia on OpenGL with the software renderer.
+# Slint for the Slint host and its generated UI crate (ADR-0017), here so the two cannot drift.
+# Exact pins: the host uses `unstable-winit-030` and the testing backend API is internal, so
+# Slint's semver covers neither. Bump all three together and re-check the winit helpers.
 [workspace.dependencies]
 slint = { version = "=1.19.0", default-features = false, features = [
     "std",
@@ -31,7 +29,6 @@ slint = { version = "=1.19.0", default-features = false, features = [
 ] }
 slint-build = "=1.19.0"
 i-slint-backend-testing = "=1.19.0"
-i-slint-core = { version = "=1.19.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -39,7 +36,6 @@ unused_extern_crates = "warn"
 
 [workspace.lints.clippy]
 manual_let_else = "warn"
-excessive_nesting = "warn"
 
 [profile.dev]
 incremental = true
