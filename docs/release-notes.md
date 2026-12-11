@@ -41,6 +41,7 @@ You also need `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.downl
 
 - **Linux download names**: Linux bundles are now named after the binary (`mkv-anime-batch-<version>-x86_64.AppImage`, `mkv-anime-batch_<version>_amd64.deb`, `mkv-anime-batch-<version>-1.x86_64.rpm`) instead of `MKV_Anime_Batch_…`.
 - **`.deb` and `.rpm` packages**: both keep the `mkv-anime-batch` package name so they upgrade 1.1.0 in place, and declare `Replaces`/`Conflicts` (`.deb`) and `Obsoletes` (`.rpm`) to replace the `mkv-anime-batch-slint` preview package.
+- **Launcher file renamed**: the `.deb` and `.rpm` launcher file is now `mkv-anime-batch.desktop` instead of `MKV Anime Batch.desktop`. Favourites, panel pins and recently used entries from 1.x point at the old file and stop working: remove any that remain, then pin **MKV Anime Batch** again from the app menu or search.
 - **Saved theme choice**: the saved theme from 1.x (`mkv-theme` in webview storage) is not carried over. The app starts following your OS theme until you toggle light/dark in the title bar.
 - **Inspection cache and logs**: the inspection cache file and log directory stay in the same location, so existing cache entries load without rescanning.
 
