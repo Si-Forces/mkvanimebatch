@@ -2,9 +2,9 @@
 
 ## Contexts
 
-- [Media Engine](./crates/mkv-core/CONTEXT.md) — parses, indexes, scores, probes, and executes anime fansub batch processing
-- [Desktop Application](./desktop-slint/CONTEXT.md) — manages GUI state, queue progression, user configuration, and desktop presentation; its Desktop Core is the toolkit-agnostic `crates/mkv-desktop-core` (it owns each mode's queue, Settings Draft and Run Log, the Intents, the Job Coordinator, the Inspection Coordinator, the telemetry cadence, the presentation values, the Presentation Heartbeat and the Engine Bridge; [ADR-0016](./docs/adr/0016-toolkit-agnostic-desktop-core.md)), and `desktop-slint` is the native Slint host over it ([ADR-0017](./docs/adr/0017-slint-native-desktop-host-and-packaging.md))
+- [Media Engine](./crates/mkv-core/CONTEXT.md) — parses, indexes, scores, probes, and executes anime fansub batch remuxing and extraction (`crates/mkv-core`, CLI adapter in `crates/mkv-cli`).
+- [Desktop Application](./desktop-slint/CONTEXT.md) — manages desktop GUI state and presentation: toolkit-agnostic `crates/mkv-desktop-core` ([ADR-0016](./docs/adr/0016-toolkit-agnostic-desktop-core.md)) plus the native Slint host `desktop-slint` ([ADR-0017](./docs/adr/0017-slint-native-desktop-host-and-packaging.md)).
 
-## Relationships
+## Relationship
 
-- **Desktop Application → Media Engine**: Desktop Application imports `mkv-core` as an in-process library; sends `BatchRequest` (with optional `TrackAssignment` entities) and preset queries (`PresetProfile`), and consumes domain types (`InspectionManifest`, `BatchItemInfo`, `ItemOutcome`, `JobEvent`) and dual streaming channels (Job Event & Log Channel). Desktop Application owns and projects `JobSnapshot` from the event stream, and its Engine Bridge also authors an `ItemComplete` for each item the Batch Pipeline left open when a job ends (Item Settlement).
+- **Desktop Application → Media Engine**: imports `mkv-core` in-process, submits `BatchRequest` (with optional `TrackAssignment` overrides) and preset queries (`PresetProfile`), and consumes `InspectionManifest`, `BatchItemInfo`, `ItemOutcome`, `JobEvent`, and `LogLine` channels. Desktop Core owns `JobSnapshot` reduction and settles any open batch item on termination (Item Settlement).

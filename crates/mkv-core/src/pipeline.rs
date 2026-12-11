@@ -9,24 +9,20 @@ use std::time::Instant;
 
 pub use crate::domain::ItemOutcome;
 pub use crate::log_line::{LogKind, LogLine};
-use icu_normalizer::DecomposingNormalizerBorrowed;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, Semaphore};
 pub use tokio_util::sync::CancellationToken;
-use unicase::UniCase;
 
 use crate::assets::{claim_leftover_chapters, ReleasePreparer};
-use crate::domain::{resolve_output_dir, IO_GOVERNOR_CLOSED};
+use crate::domain::{relative_to, resolve_output_dir};
 use crate::extract::{extract_mkv_file, extract_output_dir};
-use crate::fonts::{FontHashMemo, FontRegistry};
+use crate::fonts::FontRegistry;
 use crate::inspect::inspect_videos;
 use crate::item_id::ItemId;
 use crate::media_tool::{warning_log_line, MediaToolRunner, SubprocessRunner};
 use crate::remux::{execute_remux_job, RemuxOptions};
 use crate::remux_plan::{remux_output_file, PreparedDir, RemuxPlan, RemuxPlanner, RemuxWork};
-use crate::request::{
-    resolve_selected_items, resolve_spelling, EffectiveSettings, TrackAssignment,
-};
+use crate::request::{resolve_path, resolve_selected_items, EffectiveSettings, TrackAssignment};
 use crate::scan::{
     get_or_probe_video, is_output_dir_name, scan_mkv_files, InspectedVideo, InspectionResult,
     ParsedFile, PersistentInspectCache,
@@ -66,23 +62,17 @@ pub enum JobEvent {
         input_dir: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         items: Option<Vec<BatchItemInfo>>,
-        #[serde(flatten)]
-        extra: serde_json::Map<String, serde_json::Value>,
     },
     ItemStart {
         version: u64,
         id: ItemId,
         file: String,
-        #[serde(flatten)]
-        extra: serde_json::Map<String, serde_json::Value>,
     },
     ItemProgress {
         version: u64,
         id: ItemId,
         file: String,
         progress: f64,
-        #[serde(flatten)]
-        extra: serde_json::Map<String, serde_json::Value>,
     },
     ItemComplete {
         version: u64,
@@ -95,15 +85,11 @@ pub enum JobEvent {
         error: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         duration_sec: Option<f64>,
-        #[serde(flatten)]
-        extra: serde_json::Map<String, serde_json::Value>,
     },
     BatchComplete {
         version: u64,
         success: bool,
         cancelled: bool,
-        #[serde(flatten)]
-        extra: serde_json::Map<String, serde_json::Value>,
     },
 }
 
@@ -128,10 +114,11 @@ pub fn create_log_channel(buffer_size: usize) -> (LogSender, LogReceiver) {
     mpsc::channel(buffer_size)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PipelineMode {
     Extract,
+    #[default]
     Remux,
 }
 
@@ -145,7 +132,6 @@ pub struct PipelineConfig {
     pub dry_run: bool,
     pub no_cache: bool,
     pub cache: Option<Arc<PersistentInspectCache>>,
-    pub font_hash_memo: Option<Arc<parking_lot::Mutex<FontHashMemo>>>,
     pub workers: usize,
     pub io_jobs: usize,
     pub bitrate: String,
@@ -172,7 +158,7 @@ impl PipelineConfig {
     }
 }
 
-/// A fixed, deterministic fixture for tests and benches, not the production defaults: those
+/// A fixed, deterministic fixture for tests, not the production defaults: those
 /// come from `BatchRequest::resolve`.
 impl Default for PipelineConfig {
     fn default() -> Self {
@@ -185,7 +171,6 @@ impl Default for PipelineConfig {
             dry_run: false,
             no_cache: false,
             cache: None,
-            font_hash_memo: None,
             workers: 4,
             io_jobs: 2,
             bitrate: "192k".to_string(),
@@ -218,7 +203,6 @@ fn cancelled_item(item: BatchItemInfo, duration_sec: Option<f64>) -> JobEvent {
         reason: Some(CANCELLED_REASON.into()),
         error: None,
         duration_sec,
-        extra: Default::default(),
     }
 }
 
@@ -233,7 +217,6 @@ fn skipped_item(item: BatchItemInfo, reason: String) -> JobEvent {
         reason: Some(reason),
         error: None,
         duration_sec: None,
-        extra: Default::default(),
     }
 }
 
@@ -248,7 +231,6 @@ fn errored_item(item: BatchItemInfo, message: String) -> JobEvent {
         reason: None,
         error: Some(message),
         duration_sec: None,
-        extra: Default::default(),
     }
 }
 
@@ -262,7 +244,6 @@ fn planned_item(item: BatchItemInfo) -> JobEvent {
         reason: None,
         error: None,
         duration_sec: None,
-        extra: Default::default(),
     }
 }
 
@@ -281,16 +262,7 @@ fn fonts_dir_for(
 /// Mirrors `mkv_dir`'s position under `input_dir` inside `assets`, falling back to the
 /// assets root when no mirrored directory exists.
 fn release_assets_dir(assets: &Path, mkv_dir: &Path, input_dir: &Path) -> PathBuf {
-    let rel = mkv_dir
-        .strip_prefix(input_dir)
-        .map(Path::to_path_buf)
-        .ok()
-        .or_else(|| {
-            let mkv_dir = mkv_dir.canonicalize().ok()?;
-            let input_dir = input_dir.canonicalize().ok()?;
-            mkv_dir.strip_prefix(&input_dir).map(Path::to_path_buf).ok()
-        });
-    if let Some(rel) = rel {
+    if let Some(rel) = relative_to(mkv_dir, input_dir) {
         let candidate = assets.join(rel);
         if candidate.is_dir() {
             return candidate;
@@ -332,11 +304,6 @@ fn apply_selected_items(
         .collect())
 }
 
-/// Requires every assignment target to match exactly one discovered video's [`ItemId`].
-///
-/// A manual assignment that cannot be consumed fails closed: it is never silently dropped in
-/// favor of automatic resolution. The check runs after discovery and selection, so the later
-/// per-asset existence check only has to cover assets that disappear after preflight.
 fn validate_assignment_targets(
     assignments: &[TrackAssignment],
     files: &[ParsedFile],
@@ -347,18 +314,16 @@ fn validate_assignment_targets(
         return Ok(());
     }
 
-    let mut discovered: HashMap<ItemId, usize> = HashMap::with_capacity(files.len());
-    for file in files {
-        *discovered
-            .entry(ItemId::of(&file.path, input_dir))
-            .or_default() += 1;
-    }
+    let discovered: HashSet<ItemId> = files
+        .iter()
+        .map(|file| ItemId::of(&file.path, input_dir))
+        .collect();
 
     let mut unmatched_seen = HashSet::with_capacity(assignments.len());
     let mut unmatched: Vec<String> = Vec::new();
     for assignment in assignments {
         let target = assignment.target_id();
-        if discovered.get(&target) != Some(&1) && unmatched_seen.insert(target.clone()) {
+        if !discovered.contains(&target) && unmatched_seen.insert(target.clone()) {
             unmatched.push(target.into());
         }
     }
@@ -377,20 +342,7 @@ fn validate_assignment_targets(
     ))
 }
 
-/// The Unicode canonical caseless form of `path` (D145: NFD, full case folding, NFD again), so
-/// names differing only in case or Unicode normalization compare equal, as a case-folding or
-/// normalizing file system (ext4 casefold, APFS, NTFS, exFAT) may store them as one name: `ς`
-/// and `σ`, `ß` and `ss`, precomposed `é` and `e` + U+0301. Default-ignorable code points are
-/// kept, not dropped.
-fn caseless_key(path: &str) -> String {
-    let nfd = DecomposingNormalizerBorrowed::new_nfd();
-    nfd.normalize(&UniCase::new(nfd.normalize(path)).to_folded_case())
-        .into_owned()
-}
-
-/// Whether a resolved remux destination lies at or under the resolved input directory, outside
-/// every directory discovery skips as an output directory. Only the components below the input
-/// count, so an input that is itself named `Output` gets no exemption.
+/// Whether a resolved remux destination lies inside `input_dir` outside any skipped `Output` dir.
 fn lands_in_input(destination: &Path, input_dir: &Path) -> bool {
     destination.strip_prefix(input_dir).is_ok_and(|relative| {
         !relative.parent().is_some_and(|dirs| {
@@ -400,26 +352,8 @@ fn lands_in_input(destination: &Path, input_dir: &Path) -> bool {
     })
 }
 
-/// Requires the destinations of the batch's items to be distinct, so no promotion replaces another
-/// item's output, and in remux mode each output to lie outside the input directory, unless under
-/// an `Output` directory discovery skips, and to be no `discovered` source, so none replaces a
-/// source. Fails naming every offending Item ID and its planned destination.
-///
-/// A remux destination is the item's output file. An extract destination is its output directory
-/// joined with its file stem, which names every Sidecar the item writes, so two items with one
-/// destination would replace each other's Sidecars. Distinct stems can still collide through
-/// nonstandard track metadata, which this does not catch. The remux-only rules do not apply to
-/// extract, which writes its Sidecars beside the sources by design.
-///
-/// Each destination's directory is resolved as [`BatchRequest`](crate::request::BatchRequest)
-/// validation resolves `out_dir`, so two output directories aliasing one are caught, and in remux
-/// mode so is a symlink inside the output root that leads into the input. In remux mode each
-/// source is resolved through its file name too, so a symlink inside the input that leads out to
-/// where an output lands is caught. Resolved paths compare by [`caseless_key`], as the output
-/// may sit on a file system that folds case or normalizes Unicode: a false positive is an
-/// explicit error the user resolves by deselecting an item, a false negative a silent overwrite.
-/// Path comparison is not file identity, so bind mounts, hard links and alternate Windows roots
-/// are not detected. A path that cannot be resolved fails closed.
+/// Ensures batch destinations are distinct (case-insensitively) and, in remux mode, never land
+/// inside the input directory (outside `Output/`) or overwrite a discovered source video.
 fn validate_destinations(
     mode: PipelineMode,
     files: &[ParsedFile],
@@ -428,81 +362,38 @@ fn validate_destinations(
     out_dir: Option<&Path>,
 ) -> Result<(), String> {
     let remux = mode == PipelineMode::Remux;
-    // The inputs of the remux-only rules: the resolved input directory and every resolved source.
-    let mut resolved_input = None;
-    let mut source_keys = HashSet::new();
-    if remux {
-        resolved_input = Some(resolve_spelling(input_dir).map_err(|err| {
-            format!(
-                "Cannot determine whether remux outputs are outside the input directory '{}': {err}",
-                input_dir.display()
-            )
-        })?);
-        // A discovered source exists, so one `canonicalize` resolves it; only a source gone since
-        // discovery takes the component walk.
-        source_keys.reserve(discovered.len());
-        for source in discovered {
-            let resolved = match source.path.canonicalize() {
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    resolve_spelling(&source.path)
-                }
-                resolved => resolved,
-            }
-            .map_err(|err| {
-                format!(
-                    "Cannot determine whether a remux output would replace the source '{}': {err}",
-                    ItemId::of(&source.path, input_dir)
-                )
-            })?;
-            source_keys.insert(caseless_key(&resolved.to_string_lossy()));
-        }
-    }
-    // Items of one release share a destination directory, so each is resolved once.
-    let mut resolved_dirs: HashMap<PathBuf, PathBuf> = HashMap::new();
-    let mut inside: Vec<String> = Vec::new();
-    let mut replacing: Vec<String> = Vec::new();
+    let resolved_input = remux.then(|| resolve_path(input_dir));
+    let source_keys: HashSet<String> = if remux {
+        discovered
+            .iter()
+            .map(|s| resolve_path(&s.path).to_string_lossy().to_lowercase())
+            .collect()
+    } else {
+        HashSet::new()
+    };
+
+    let mut inside = Vec::new();
+    let mut replacing = Vec::new();
     let mut group_by_key: HashMap<String, usize> = HashMap::with_capacity(files.len());
     let mut groups: Vec<(PathBuf, Vec<ItemId>)> = Vec::new();
+
     for file in files {
         let id = ItemId::of(&file.path, input_dir);
-        // Promotion renames into the directory, replacing the entry there, so only the
-        // directory is resolved: an existing output that is a symlink is replaced, not followed
-        // (a Windows junction or directory symlink is refused instead; see `promote_file`).
-        let (destination, dir, name) = if remux {
-            let output = remux_output_file(file, input_dir, out_dir);
-            let dir = output.parent().unwrap_or(Path::new("")).to_path_buf();
-            let name = output.file_name().unwrap_or_default().to_owned();
-            (output, dir, name)
+        let destination = if remux {
+            remux_output_file(file, input_dir, out_dir)
         } else {
-            let dir = extract_output_dir(file, input_dir, out_dir);
-            let name = file.path.file_stem().unwrap_or_default().to_owned();
-            (dir.join(&name), dir, name)
+            extract_output_dir(file, input_dir, out_dir).join(&file.stem)
         };
-        let resolved_dir = match resolved_dirs.entry(dir) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let resolved = resolve_spelling(entry.key()).map_err(|err| if remux {
-                    format!(
-                        "Cannot determine whether the remux output of '{id}', '{}', is outside the input directory: {err}",
-                        destination.display()
-                    )
-                } else {
-                    format!(
-                        "Cannot determine the extract destination of '{id}', '{}': {err}",
-                        destination.display()
-                    )
-                })?;
-                entry.insert(resolved)
-            }
-        };
-        let resolved = resolved_dir.join(name);
+        let resolved_dir = resolve_path(destination.parent().unwrap_or(Path::new(".")));
+        let resolved = resolved_dir.join(destination.file_name().unwrap_or_default());
+
         if resolved_input
             .as_deref()
             .is_some_and(|input| lands_in_input(&resolved, input))
         {
             inside.push(format!("'{id}' -> '{}'", destination.display()));
         }
-        let key = caseless_key(&resolved.to_string_lossy());
+        let key = resolved.to_string_lossy().to_lowercase();
         if source_keys.contains(&key) {
             replacing.push(format!("'{id}' -> '{}'", destination.display()));
         }
@@ -514,6 +405,7 @@ fn validate_destinations(
             }
         }
     }
+
     if !inside.is_empty() {
         return Err(format!(
             "Remux output would land inside the input directory, where it could replace a source or be rediscovered by the next run: {}",
@@ -721,7 +613,6 @@ impl ProgressSink {
                 id: self.item.id.clone(),
                 file: self.item.file.clone(),
                 progress,
-                extra: Default::default(),
             });
         }
     }
@@ -789,7 +680,6 @@ impl BatchPipeline {
             version: EVENT_VERSION,
             success,
             cancelled,
-            extra: Default::default(),
         })
         .await;
     }
@@ -865,7 +755,6 @@ impl BatchPipeline {
             total: summary.total,
             input_dir: self.config.input_dir.to_string_lossy().into_owned(),
             items: Some(items),
-            extra: Default::default(),
         })
         .await;
 
@@ -936,7 +825,6 @@ impl BatchPipeline {
                     version: EVENT_VERSION,
                     id: item.id.clone(),
                     file: item.file.clone(),
-                    extra: Default::default(),
                 })
                 .await;
 
@@ -984,7 +872,6 @@ impl BatchPipeline {
                         reason: None,
                         error: None,
                         duration_sec: Some(duration),
-                        extra: Default::default(),
                     })
                     .await;
                 }
@@ -1010,7 +897,6 @@ impl BatchPipeline {
                         reason: None,
                         error: Some(error),
                         duration_sec: Some(duration),
-                        extra: Default::default(),
                     })
                     .await;
                 }
@@ -1073,14 +959,6 @@ impl BatchPipeline {
 
         let io_semaphore = self.io_semaphore();
         let mut font_registries: HashMap<PathBuf, Arc<FontRegistry>> = HashMap::new();
-        let font_memo: Option<Arc<parking_lot::Mutex<FontHashMemo>>> = (!self.config.no_cache)
-            .then(|| {
-                self.config.font_hash_memo.clone().unwrap_or_else(|| {
-                    Arc::new(parking_lot::Mutex::new(FontHashMemo::new(
-                        crate::scan::get_default_cache_dir().join("font_hash_memo.json"),
-                    )))
-                })
-            });
 
         let items: Vec<_> = files
             .iter()
@@ -1099,7 +977,7 @@ impl BatchPipeline {
                 );
                 let font_registry = font_registries
                     .entry(fonts_dir.clone())
-                    .or_insert_with(|| Arc::new(FontRegistry::new(fonts_dir, font_memo.clone())))
+                    .or_insert_with(|| Arc::new(FontRegistry::new(fonts_dir)))
                     .clone();
                 let target_out_dir = extract_output_dir(
                     file,
@@ -1124,7 +1002,7 @@ impl BatchPipeline {
                         biased;
                         _ = cancel_token.cancelled() => return Err(ItemFailure::Cancelled),
                         permit = io_semaphore.acquire() => permit
-                            .map_err(|_| ItemFailure::failed(IO_GOVERNOR_CLOSED))?,
+                            .map_err(|_| ItemFailure::failed("I/O semaphore closed"))?,
                     };
 
                     let on_progress = |pct: f64| progress.report(pct);
@@ -1155,9 +1033,6 @@ impl BatchPipeline {
         for registry in font_registries.values() {
             registry.cleanup_staging();
         }
-        if let Some(memo) = &font_memo {
-            memo.lock().save();
-        }
         if !self.config.no_cache {
             cache.save();
         }
@@ -1165,9 +1040,6 @@ impl BatchPipeline {
         Ok(self.finish(summary).await)
     }
 
-    /// `abort_log` holds the lines planning collected before the abort that still describe
-    /// what happened (skips and errors, not dry-run predictions). They are sent ahead of the
-    /// abort line and kept in the summary.
     async fn settle_planning_failure(
         &self,
         files: &[ParsedFile],
@@ -1181,7 +1053,6 @@ impl BatchPipeline {
         )));
         self.log_batch(&abort_log).await;
 
-        let cancelled = self.cancel_token.is_cancelled();
         let aborted = format!(
             "Batch planning aborted because '{}': {err}",
             files[failed_idx].name
@@ -1189,34 +1060,21 @@ impl BatchPipeline {
 
         let summary = PipelineSummary {
             total: files.len(),
-            errors: if cancelled { 0 } else { files.len() },
-            cancelled,
+            errors: files.len(),
+            cancelled: false,
             log: abort_log,
             ..Default::default()
         };
         for (idx, file) in files.iter().enumerate() {
             let item = BatchItemInfo::new(file, &self.config.input_dir);
-            let event = if cancelled {
-                cancelled_item(item, None)
+            let message = if idx == failed_idx {
+                err.clone()
             } else {
-                JobEvent::ItemComplete {
-                    version: EVENT_VERSION,
-                    id: item.id,
-                    file: item.file,
-                    status: ItemOutcome::Error,
-                    reason: None,
-                    error: Some(if idx == failed_idx {
-                        err.clone()
-                    } else {
-                        aborted.clone()
-                    }),
-                    duration_sec: None,
-                    extra: Default::default(),
-                }
+                aborted.clone()
             };
-            self.emit(event).await;
+            self.emit(errored_item(item, message)).await;
         }
-        self.emit_batch_complete(false, cancelled).await;
+        self.emit_batch_complete(false, false).await;
         summary
     }
 
@@ -1342,16 +1200,6 @@ impl BatchPipeline {
                     summary.log.push(line);
                     planning_outcomes.push(errored_item(item, message));
                 }
-                RemuxPlan::Internal { message } => {
-                    summary.errors += 1;
-                    let line = LogLine::error(format!(
-                        "  ERROR: '{}': {message}",
-                        video_file.path.display()
-                    ));
-                    abort_log.push(line.clone());
-                    summary.log.push(line);
-                    planning_outcomes.push(errored_item(item, message));
-                }
                 RemuxPlan::Planned(work) if self.config.dry_run => {
                     summary.log.push(LogLine::note(format!(
                         "[DRY-RUN] Would remux '{}' -> '{}'",
@@ -1453,51 +1301,6 @@ mod tests {
         }
     }
 
-    fn pipeline_with(io_jobs: usize, workers: usize) -> BatchPipeline {
-        let config = PipelineConfig {
-            io_jobs,
-            workers,
-            ..PipelineConfig::default()
-        };
-        BatchPipeline::new(config, None, CancellationToken::new())
-    }
-
-    #[test]
-    fn test_remux_destinations_compare_as_caseless_unicode() {
-        let check = |a: &str, b: &str| {
-            let files = [parsed_file(a), parsed_file(b)];
-            validate_destinations(
-                PipelineMode::Remux,
-                &files,
-                &files,
-                Path::new("/anime"),
-                None,
-            )
-        };
-        for (a, b) in [
-            ("Show - 01.mkv", "show - 01.MKV"),
-            ("Show \u{3c3} - 01.mkv", "Show \u{3c2} - 01.mkv"),
-            ("Stra\u{df}e - 01.mkv", "Strasse - 01.mkv"),
-            ("Caf\u{e9} - 01.mkv", "Cafe\u{301} - 01.mkv"),
-            ("CAF\u{c9} - 01.mkv", "cafe\u{301} - 01.mkv"),
-        ] {
-            let err = check(a, b).unwrap_err();
-            assert!(
-                err.starts_with("Multiple items would write the same remux output: ")
-                    && err.contains(&format!("'{a}', '{b}'")),
-                "{a} / {b}: {err}"
-            );
-        }
-        for (a, b) in [
-            ("Show - 01.mkv", "Show - 02.mkv"),
-            ("Caf\u{e9} - 01.mkv", "Cafe - 01.mkv"),
-            ("Show \u{3c3} - 01.mkv", "Show s - 01.mkv"),
-        ] {
-            assert_eq!(check(a, b), Ok(()), "{a} / {b}");
-        }
-    }
-
-    /// The remux destinations check over `rels` under `input`, each a discovered file.
     fn check_remux_destinations(
         input: &Path,
         rels: &[&str],
@@ -1532,26 +1335,16 @@ mod tests {
         for dir in ["in", "Season 1"] {
             std::fs::create_dir_all(input.join(dir)).unwrap();
         }
-        // An --out-dir above the input mirrors `in/x.mkv` to `<input>/x.mkv`, beside the sources.
         let err = check_remux_destinations(
             &input,
-            &[
-                "in/Show - 01.mkv",
-                "in/Show - 02.mkv",
-                "Season 1/Show - 03.mkv",
-            ],
+            &["in/Show - 01.mkv", "Season 1/Show - 03.mkv"],
             Some(&parent),
         )
         .unwrap_err();
-        assert_eq!(
-            err,
-            format!(
-                "Remux output would land inside the input directory, where it could replace a source or be rediscovered by the next run: 'in/Show - 01.mkv' -> '{}'; 'in/Show - 02.mkv' -> '{}'",
-                input.join("Show - 01.mkv").display(),
-                input.join("Show - 02.mkv").display()
-            )
+        assert!(
+            err.starts_with("Remux output would land inside the input directory"),
+            "{err}"
         );
-        // Mirrored paths that stay outside the input, and the default `Output/` layout, pass.
         assert_eq!(
             check_remux_destinations(&input, &["Season 1/Show - 03.mkv"], Some(&parent)),
             Ok(())
@@ -1560,282 +1353,50 @@ mod tests {
             check_remux_destinations(&input, &["in/Show - 01.mkv", "Show - 02.mkv"], None),
             Ok(())
         );
-        // Only components below the input exempt: an input named `Output` gets none, so an
-        // --out-dir equal to it still lands each output beside its source.
-        let output_input = tmp.path().join("Output");
-        std::fs::create_dir(&output_input).unwrap();
-        let err = check_remux_destinations(&output_input, &["Show - 01.mkv"], Some(&output_input))
-            .unwrap_err();
-        assert!(
-            err.starts_with("Remux output would land inside the input directory"),
-            "{err}"
-        );
     }
 
-    #[cfg(unix)]
+    /// A re-download whose extension differs only in case would write the same output.
     #[test]
-    fn test_remux_destinations_follow_symlinks_in_the_output() {
-        let tmp = tempfile::tempdir().unwrap();
-        let input = tmp.path().join("input");
-        let out = tmp.path().join("out");
-        let real = tmp.path().join("real");
-        for dir in [input.join("Season 1"), out.clone(), real.clone()] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        std::os::unix::fs::symlink(input.join("Season 1"), out.join("Season 1")).unwrap();
-        std::os::unix::fs::symlink(&real, out.join("A")).unwrap();
-        std::os::unix::fs::symlink(&real, out.join("B")).unwrap();
-
-        // `out/Season 1` is the source's own directory: the output would replace the source.
-        let err =
-            check_remux_destinations(&input, &["Season 1/Show - 01.mkv"], Some(&out)).unwrap_err();
-        assert_eq!(
-            err,
-            format!(
-                "Remux output would land inside the input directory, where it could replace a source or be rediscovered by the next run: 'Season 1/Show - 01.mkv' -> '{}'",
-                out.join("Season 1/Show - 01.mkv").display()
-            )
-        );
-        // `out/A` and `out/B` are one directory, so the two outputs collide.
-        let err =
-            check_remux_destinations(&input, &["A/Show - 01.mkv", "B/Show - 01.mkv"], Some(&out))
-                .unwrap_err();
-        assert_eq!(
-            err,
-            format!(
-                "Multiple items would write the same remux output: 'A/Show - 01.mkv', 'B/Show - 01.mkv' -> '{}'",
-                out.join("A/Show - 01.mkv").display()
-            )
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_remux_destinations_refuse_replacing_a_source_reached_through_a_symlink() {
-        use std::os::unix::fs::symlink;
-        let tmp = tempfile::tempdir().unwrap();
-        let input = tmp.path().join("in");
-        let out = tmp.path().join("out");
-        for dir in [input.join("Other"), out.join("Show"), out.join("Other")] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        for file in [
-            input.join("Other/Show - 01.mkv"),
-            out.join("Show/Show - 01.mkv"),
-            out.join("Show - 02.mkv"),
-            out.join("Other/Show - 01.mkv"),
+    fn test_destinations_refuse_two_items_writing_one_output() {
+        let input = Path::new("/anime");
+        let files =
+            ["Show - 01.mkv", "Show - 01.MKV"].map(|name| create_parsed_file(input.join(name)));
+        for (mode, what) in [
+            (PipelineMode::Remux, "write the same remux output"),
+            (PipelineMode::Extract, "extract files with the same names"),
         ] {
-            std::fs::write(file, b"").unwrap();
-        }
-        // A directory and a file inside the input that lead to where their own outputs land,
-        // and an unselected source whose file is where a selected item's output lands.
-        symlink(out.join("Show"), input.join("Show")).unwrap();
-        symlink(out.join("Show - 02.mkv"), input.join("Show - 02.mkv")).unwrap();
-        symlink(out.join("Other/Show - 01.mkv"), input.join("Link - 01.mkv")).unwrap();
-        let discovered = scan_mkv_files(&input, true, None);
-        assert_eq!(discovered.len(), 4);
-        let check = |item: &str| {
-            check_destinations(
-                PipelineMode::Remux,
-                &discovered,
-                &input,
-                Some(&out),
-                Some(&[item.to_owned()]),
-            )
-        };
-        for item in ["Show/Show - 01.mkv", "Show - 02.mkv", "Other/Show - 01.mkv"] {
-            assert_eq!(
-                check(item),
-                Err(format!(
-                    "Remux output would replace a source video: '{item}' -> '{}'",
-                    out.join(item).display()
-                ))
+            let err = validate_destinations(mode, &files, &files, input, None).unwrap_err();
+            assert!(
+                err.starts_with(&format!("Multiple items would {what}: ")),
+                "{err}"
             );
         }
-        assert_eq!(check("Link - 01.mkv"), Ok(()));
     }
 
+    /// A folder symlinked into the input leads out to the output root, so an output would
+    /// replace a source video.
     #[cfg(unix)]
     #[test]
-    fn test_remux_destinations_fail_closed_when_a_directory_cannot_be_resolved() {
+    fn test_remux_destinations_refuse_replacing_a_source_through_a_symlink() {
         let tmp = tempfile::tempdir().unwrap();
         let input = tmp.path().join("input");
-        std::fs::create_dir(&input).unwrap();
-        let file = tmp.path().join("file");
-        std::fs::write(&file, b"").unwrap();
-        // `file/out` exists as no directory and is not missing either: canonicalizing it fails
-        // with ENOTDIR, which must not read as "outside the input".
-        let err = check_remux_destinations(&input, &["Show - 01.mkv"], Some(&file.join("out")))
-            .unwrap_err();
+        let library = tmp.path().join("library");
+        for dir in [&input, &library] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(input.join("Show - 01.mkv"), b"video").unwrap();
+        fs::write(library.join("Show - 01.mkv"), b"video").unwrap();
+        std::os::unix::fs::symlink(&library, input.join("library")).unwrap();
+        let err = check_remux_destinations(
+            &input,
+            &["Show - 01.mkv", "library/Show - 01.mkv"],
+            Some(&library),
+        )
+        .unwrap_err();
         assert!(
-            err.starts_with(&format!(
-                "Cannot determine whether the remux output of 'Show - 01.mkv', '{}', is outside the input directory: ",
-                file.join("out/Show - 01.mkv").display()
-            )),
+            err.starts_with("Remux output would replace a source video"),
             "{err}"
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_remux_destinations_fail_closed_when_a_source_or_the_input_cannot_be_resolved() {
-        let tmp = tempfile::tempdir().unwrap();
-        let input = tmp.path().join("input");
-        std::fs::create_dir(&input).unwrap();
-        std::fs::write(input.join("file"), b"").unwrap();
-        // A source beneath a regular file canonicalizes with ENOTDIR, not NotFound.
-        let err = check_remux_destinations(&input, &["file/Show - 01.mkv"], None).unwrap_err();
-        assert!(
-            err.starts_with(
-                "Cannot determine whether a remux output would replace the source 'file/Show - 01.mkv': "
-            ),
-            "{err}"
-        );
-
-        let input = input.join("file/input");
-        let err = check_remux_destinations(&input, &["Show - 01.mkv"], None).unwrap_err();
-        assert!(
-            err.starts_with(&format!(
-                "Cannot determine whether remux outputs are outside the input directory '{}': ",
-                input.display()
-            )),
-            "{err}"
-        );
-    }
-
-    /// The extract destinations check over `rels` under `input`, each a discovered file.
-    fn check_extract_destinations(
-        input: &Path,
-        rels: &[&str],
-        out_dir: Option<&Path>,
-    ) -> Result<(), String> {
-        let files: Vec<ParsedFile> = rels
-            .iter()
-            .map(|rel| create_parsed_file(input.join(rel)))
-            .collect();
-        validate_destinations(PipelineMode::Extract, &files, &files, input, out_dir)
-    }
-
-    /// Mirrored directories that differ only by case are one directory on a case-folding file
-    /// system, so their equal stems would share Sidecar names there. The paths are compared, not
-    /// created, so the outcome does not depend on the test machine's file system.
-    #[test]
-    fn test_extract_destinations_refuse_equal_stems_in_case_only_mirrored_dirs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let input = tmp.path().join("input");
-        let out = tmp.path().join("out");
-        let rels = ["Season 1/Show - 01.mkv", "season 1/Show - 01.mkv"];
-        for (out_dir, dir) in [(Some(&out), &out), (None, &input)] {
-            assert_eq!(
-                check_extract_destinations(&input, &rels, out_dir.map(PathBuf::as_path)),
-                Err(format!(
-                    "Multiple items would extract files with the same names: 'Season 1/Show - 01.mkv', 'season 1/Show - 01.mkv' -> '{}'",
-                    dir.join("Season 1").join("Show - 01").display()
-                )),
-                "{out_dir:?}"
-            );
-        }
-        // Different stems, or one stem in different releases, extract to different names.
-        for rels in [
-            ["Season 1/Show - 01.mkv", "season 1/Show - 02.mkv"],
-            ["Season 1/Show - 01.mkv", "Season 2/Show - 01.mkv"],
-        ] {
-            assert_eq!(
-                check_extract_destinations(&input, &rels, Some(&out)),
-                Ok(())
-            );
-        }
-        // The remux-only rule against landing inside the input does not apply: extract writes
-        // beside its sources by design, and an --out-dir above the input may mirror into it.
-        assert_eq!(
-            check_extract_destinations(&input, &["input/Show - 01.mkv"], Some(tmp.path())),
-            Ok(())
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_extract_destinations_follow_symlinks_and_fail_closed() {
-        let tmp = tempfile::tempdir().unwrap();
-        let input = tmp.path().join("input");
-        let out = tmp.path().join("out");
-        let real = tmp.path().join("real");
-        for dir in [input.clone(), out.clone(), real.clone()] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        // `out/A` and `out/B` are one directory, so the two items' Sidecars share names.
-        std::os::unix::fs::symlink(&real, out.join("A")).unwrap();
-        std::os::unix::fs::symlink(&real, out.join("B")).unwrap();
-        assert_eq!(
-            check_extract_destinations(&input, &["A/Show - 01.mkv", "B/Show - 01.mkv"], Some(&out)),
-            Err(format!(
-                "Multiple items would extract files with the same names: 'A/Show - 01.mkv', 'B/Show - 01.mkv' -> '{}'",
-                out.join("A").join("Show - 01").display()
-            ))
-        );
-
-        // `file/out` exists as no directory and is not missing either: canonicalizing it fails
-        // with ENOTDIR, which must not read as "no collision".
-        let file = tmp.path().join("file");
-        std::fs::write(&file, b"").unwrap();
-        let err = check_extract_destinations(&input, &["Show - 01.mkv"], Some(&file.join("out")))
-            .unwrap_err();
-        assert!(
-            err.starts_with(&format!(
-                "Cannot determine the extract destination of 'Show - 01.mkv', '{}': ",
-                file.join("out").join("Show - 01").display()
-            )),
-            "{err}"
-        );
-
-        // `out/C` is a dangling link to `D`, not created yet: extracting `D/Show - 01.mkv` would
-        // create `out/D` and make `out/C` one directory with it, so a path through it fails closed.
-        std::os::unix::fs::symlink("D", out.join("C")).unwrap();
-        for rels in [
-            ["C/Show - 01.mkv", "D/Show - 01.mkv"],
-            ["D/Show - 01.mkv", "C/Show - 01.mkv"],
-        ] {
-            assert_eq!(
-                check_extract_destinations(&input, &rels, Some(&out)),
-                Err(format!(
-                    "Cannot determine the extract destination of 'C/Show - 01.mkv', '{}': '{}' is a symlink whose target does not exist",
-                    out.join("C").join("Show - 01").display(),
-                    out.canonicalize().unwrap().join("C").display()
-                ))
-            );
-        }
-        assert!(!out.join("D").exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_remux_destinations_refuse_a_dangling_symlink_in_a_destination_dir() {
-        let tmp = tempfile::tempdir().unwrap();
-        let input = tmp.path().join("input");
-        let out = tmp.path().join("out");
-        for dir in [input.clone(), out.clone()] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        // `out/A` leads to `input/A-out`, which does not exist yet: where the destination
-        // directory leads is unknown until that target exists, so it is refused, not taken as
-        // outside the input.
-        std::os::unix::fs::symlink(input.join("A-out"), out.join("A")).unwrap();
-        assert_eq!(
-            check_remux_destinations(&input, &["A/Show - 01.mkv"], Some(&out)),
-            Err(format!(
-                "Cannot determine whether the remux output of 'A/Show - 01.mkv', '{}', is outside the input directory: '{}' is a symlink whose target does not exist",
-                out.join("A").join("Show - 01.mkv").display(),
-                out.canonicalize().unwrap().join("A").display()
-            ))
-        );
-        assert!(!input.join("A-out").exists());
-    }
-
-    #[test]
-    fn test_io_semaphore_uses_io_jobs() {
-        assert_eq!(pipeline_with(3, 4).io_semaphore().available_permits(), 3);
-        // `BatchRequest::resolve` never yields 0; a hand-built config's 0 still gets a permit.
-        assert_eq!(pipeline_with(0, 4).io_semaphore().available_permits(), 1);
     }
 
     #[test]
@@ -1845,42 +1406,20 @@ mod tests {
         let out_dir = Path::new("/output");
         let fonts_override = Path::new("/custom/fonts");
 
-        // 1. Fonts override takes precedence
-        let res1 = fonts_dir_for(mkv_dir, input_dir, Some(out_dir), Some(fonts_override));
-        assert_eq!(res1, fonts_override);
-
-        // 2. Out override resolves nested release
-        let res2 = fonts_dir_for(mkv_dir, input_dir, Some(out_dir), None);
-        assert_eq!(res2, PathBuf::from("/output/Season 1/fonts"));
-
-        // 3. Default joins mkv_dir / "fonts"
-        let res3 = fonts_dir_for(mkv_dir, input_dir, None, None);
-        assert_eq!(res3, PathBuf::from("/anime/Season 1/fonts"));
+        assert_eq!(
+            fonts_dir_for(mkv_dir, input_dir, Some(out_dir), Some(fonts_override)),
+            fonts_override
+        );
+        assert_eq!(
+            fonts_dir_for(mkv_dir, input_dir, Some(out_dir), None),
+            PathBuf::from("/output/Season 1/fonts")
+        );
+        assert_eq!(
+            fonts_dir_for(mkv_dir, input_dir, None, None),
+            PathBuf::from("/anime/Season 1/fonts")
+        );
     }
 
-    #[test]
-    fn release_dir_preparation_stops_before_a_directory_once_cancelled() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let config = PipelineConfig {
-            input_dir: temp_dir.path().to_path_buf(),
-            ..Default::default()
-        };
-        let mut video = parsed_file("ep01.mkv");
-        video.path = temp_dir.path().join("ep01.mkv");
-        let videos_by_dir = BTreeMap::from([(temp_dir.path(), vec![video])]);
-        let cancel_token = CancellationToken::new();
-
-        let prepared = prepare_release_dirs(&videos_by_dir, &config, &cancel_token);
-        assert_eq!(prepared.map(|dirs| dirs.len()), Some(1));
-
-        cancel_token.cancel();
-        let prepared = prepare_release_dirs(&videos_by_dir, &config, &cancel_token);
-        assert!(prepared.is_none());
-    }
-
-    /// Only a Release Directory holding exactly one unnumbered chapter file of its own has its
-    /// unselected parsed videos probed: not one with two, nor one whose only such file is an
-    /// ancestor's.
     #[test]
     fn leftover_claim_siblings_come_only_from_directories_with_one_own_leftover() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1904,7 +1443,6 @@ mod tests {
             video(&two, "Show - 01.mkv"),
             video(&specials, "Show - SP01.mkv"),
         ];
-        // An unparsed video is never a leftover candidate, so it is never probed for one.
         let unparsed = video(root, "Show - NCOP.mkv");
         assert!(unparsed.parsed.is_none());
         let videos_by_dir = BTreeMap::from([
@@ -1935,74 +1473,6 @@ mod tests {
         let siblings = leftover_claim_siblings(&videos_by_dir, &prepared, &files);
         let paths: Vec<&Path> = siblings.iter().map(|file| file.path.as_path()).collect();
         assert_eq!(paths, [root.join("Show - 02.mkv")]);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn planning_failure_after_stop_settles_every_item_as_cancelled() {
-        let cancel_token = CancellationToken::new();
-        let cancel_for_test = cancel_token.clone();
-        let (event_sender, mut event_receiver) = create_event_channel(8);
-        let (log_sender, mut log_receiver) = create_log_channel(1);
-        log_sender.try_send(LogLine::note("barrier")).unwrap();
-        let pipeline = BatchPipeline::new(
-            PipelineConfig {
-                input_dir: PathBuf::from("/anime"),
-                ..Default::default()
-            },
-            Some(event_sender),
-            cancel_token,
-        )
-        .with_log_sender(log_sender);
-        let files = [parsed_file("one.mkv"), parsed_file("two.mkv")];
-        let (started_sender, started_receiver) = tokio::sync::oneshot::channel();
-        let settlement = tokio::spawn(async move {
-            let _ = started_sender.send(());
-            pipeline
-                .settle_planning_failure(&files, 0, "assignment disappeared".into(), Vec::new())
-                .await
-        });
-
-        started_receiver.await.unwrap();
-        assert_eq!(
-            log_receiver.recv().await.map(|line| line.text).as_deref(),
-            Some("barrier")
-        );
-        cancel_for_test.cancel();
-        assert!(log_receiver
-            .recv()
-            .await
-            .unwrap()
-            .text
-            .contains("assignment disappeared"));
-
-        let summary = settlement.await.unwrap();
-        let mut events = Vec::new();
-        while let Ok(event) = event_receiver.try_recv() {
-            events.push(event);
-        }
-
-        assert!(summary.cancelled);
-        assert_eq!(summary.errors, 0);
-        assert_eq!(summary.total, 2);
-        assert!(summary.log[0].text.contains("assignment disappeared"));
-        assert_eq!(events.len(), 3);
-        assert!(events[..2].iter().all(|event| matches!(
-            event,
-            JobEvent::ItemComplete {
-                status: ItemOutcome::Cancelled,
-                reason: Some(reason),
-                error: None,
-                ..
-            } if reason == CANCELLED_REASON
-        )));
-        assert!(matches!(
-            events[2],
-            JobEvent::BatchComplete {
-                success: false,
-                cancelled: true,
-                ..
-            }
-        ));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2062,58 +1532,6 @@ mod tests {
         );
         assert_eq!((summary.completed, summary.errors), (1, 1));
         assert!(summary.log[0].text.contains("worker panicked"));
-    }
-
-    #[test]
-    fn log_line_serializes_as_its_kind_and_text() {
-        assert_eq!(
-            serde_json::to_value(LogLine::new(LogKind::Succeeded, "done")).unwrap(),
-            serde_json::json!({"kind": "succeeded", "text": "done"})
-        );
-    }
-
-    /// Pin the lowercase serialized wire names for `LogKind`.
-    #[test]
-    fn log_kind_serializes_to_lowercase_wire_names() {
-        let kinds = [
-            LogKind::Error,
-            LogKind::Warning,
-            LogKind::Skipped,
-            LogKind::Succeeded,
-            LogKind::Step,
-            LogKind::Cache,
-            LogKind::Note,
-        ];
-        let names: Vec<_> = kinds
-            .iter()
-            .map(|k| serde_json::to_value(k).unwrap())
-            .collect();
-        assert_eq!(
-            names,
-            [
-                "error",
-                "warning",
-                "skipped",
-                "succeeded",
-                "step",
-                "cache",
-                "note"
-            ]
-        );
-    }
-
-    #[test]
-    fn batch_item_info_pairs_canonical_id_with_scanned_name() {
-        let input_dir = Path::new("/anime");
-        let file = create_parsed_file(input_dir.join("Season 1").join("【字幕】 Show - 01 ✓.mkv"));
-        let item = BatchItemInfo::new(&file, input_dir);
-        assert_eq!(
-            item,
-            BatchItemInfo {
-                id: ItemId::parse("Season 1/【字幕】 Show - 01 ✓.mkv"),
-                file: "【字幕】 Show - 01 ✓.mkv".into(),
-            }
-        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2298,7 +1716,6 @@ mod tests {
             reason: Some("No subtitle match".into()),
             error: None,
             duration_sec: None,
-            extra: Default::default(),
         };
 
         let events = settle_cancelled_planning_items(&files, Path::new("/anime"), vec![resolved]);

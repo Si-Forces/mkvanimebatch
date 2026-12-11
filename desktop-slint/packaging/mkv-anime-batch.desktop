@@ -10,3 +10,8 @@ Categories=AudioVideo;Video;
 Keywords=mkv;anime;subtitles;fonts;remux;
 StartupNotify=true
 StartupWMClass=mkv-anime-batch
+Actions=software;
+
+[Desktop Action software]
+Name=Start in software mode
+Exec=env MKV_RENDERER=software mkv-anime-batch

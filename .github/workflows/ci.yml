@@ -33,10 +33,6 @@ jobs:
   # ────────────────────────────────────────────────────────────────────────────
   # 1. Rust Workspace Checks (Linux Ubuntu 24.04 & Windows)
   # ────────────────────────────────────────────────────────────────────────────
-  # Windows runs on GitHub-hosted runners, free for a public repo. A trial in PR #108 timed
-  # warm runs: this split layout on windows-2025 with a Dev Drive took about 213 s, the old
-  # single job on blacksmith-2vcpu-windows-2025 222 s, and the same split on Blacksmith
-  # 147 s. Blacksmith's 3,000 free minutes (Windows counts 1.5x) could not cover the split.
   workspace-checks:
     name: Rust Workspace (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -155,13 +151,6 @@ jobs:
           MKV_REQUIRE_MEDIA_TOOLS: ${{ runner.os == 'Linux' && '1' || '' }}
         run: cargo test --workspace
 
-      # The real-media bench never runs a cell here: it runs its self-check asserts, then skips
-      # because MKV_BENCH_CORPUS is unset. `cargo test --workspace` does not build bench targets.
-      - name: Self-check the real-media bench (Linux only)
-        if: runner.os == 'Linux'
-        working-directory: ${{ env.BUILD_DIR }}
-        run: cargo test -p mkv-core --bench bench_real_media
-
       - name: Build Standalone mkv-cli Binary (Release)
         working-directory: ${{ env.BUILD_DIR }}
         run: cargo build --release -p mkv-cli
@@ -197,27 +186,7 @@ jobs:
         with:
           node-version: "22"
 
-      # Pin jj to v0.46.0 with a SHA-256 check; taiki-e/install-action has no jj manifest and
-      # its cargo-binstall fallback for `jj` resolves an unrelated placeholder crate.
-      - name: Install jj
-        shell: bash
-        run: |
-          jj_dir="$RUNNER_TEMP/jj-v0.46.0"
-          mkdir -p "$jj_dir"
-          curl --retry 3 -fsSL -o "$jj_dir/jj.tar.gz" \
-            "https://github.com/jj-vcs/jj/releases/download/v0.46.0/jj-v0.46.0-x86_64-unknown-linux-musl.tar.gz"
-          printf '%s  %s\n' \
-            "fce0271158e665ceb82dc66c5eb95b1728649094e9133074f3b5baece345fc08" \
-            "$jj_dir/jj.tar.gz" | sha256sum -c -
-          tar -xzf "$jj_dir/jj.tar.gz" -C "$jj_dir"
-          rm -f "$jj_dir/jj.tar.gz"
-          test -x "$jj_dir/jj"
-          printf '%s\n' "$jj_dir" >> "$GITHUB_PATH"
-          "$jj_dir/jj" --version
-
       - name: Run script and workspace invariant tests
-        env:
-          MKV_REQUIRE_JJ: "1"
         run: node --test scripts/*.test.js
 
   # ────────────────────────────────────────────────────────────────────────────

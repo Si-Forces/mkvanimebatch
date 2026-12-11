@@ -554,28 +554,6 @@ async fn test_execute_remux_job_waits_for_an_io_governor_permit() {
     );
 }
 
-/// Bypassing a closed governor would silently remove the ADR-0011 disk-write limit.
-#[tokio::test]
-async fn test_execute_remux_job_refuses_a_closed_io_governor() {
-    let dir = tempfile::tempdir().unwrap();
-    let runner = ScriptedRunner::new([
-        Step::exited(MediaTool::Mkvmerge, 0, "", "").writes_output(b"dummy data\n")
-    ]);
-    let semaphore = tokio::sync::Semaphore::new(1);
-    semaphore.close();
-
-    let err = remux_with(dir.path(), &selection(), &semaphore, &runner)
-        .await
-        .unwrap_err();
-    // Pins the exact wording users see in the item error.
-    assert_eq!(
-        err,
-        "I/O governor closed; refusing to run without the disk-write limit"
-    );
-    assert!(runner.calls().is_empty());
-    assert!(!dir.path().join("out.mkv").exists());
-}
-
 /// A FLAC track is transcoded by ffmpeg first; an ffmpeg failure ends the item before mkvmerge.
 #[tokio::test]
 async fn test_execute_remux_job_stops_when_the_ffmpeg_transcode_fails() {

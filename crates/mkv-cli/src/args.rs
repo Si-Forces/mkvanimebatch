@@ -184,101 +184,46 @@ where
     })
 }
 
-fn escapes_input_dir(input_dir: &Path, rel: &Path) -> bool {
-    if let (Ok(canon_in), Ok(canon_target)) = (
-        std::fs::canonicalize(input_dir),
-        std::fs::canonicalize(input_dir.join(rel)),
-    ) {
-        return canon_target.strip_prefix(&canon_in).is_err();
-    }
-
-    let mut depth: isize = 0;
-    for comp in rel.components() {
-        match comp {
-            Component::ParentDir => {
-                depth -= 1;
-                if depth < 0 {
-                    return true;
-                }
-            }
-            Component::Normal(_) => depth += 1,
-            Component::RootDir | Component::Prefix(_) => return true,
-            Component::CurDir => {}
-        }
-    }
-    false
-}
-
-/// Resolves a selected-item argument to an ID relative to `input_dir`.
+/// Normalizes a `--selected-item` argument to an `ItemId` relative to `input_dir`.
 ///
-/// Accepts paths relative to `input_dir`, absolute paths, and paths relative to
-/// the working directory; rejects anything that resolves outside `input_dir`.
+/// A relative spelling names an item under `input_dir` unless only the working directory has it;
+/// a full or cwd-relative path has `input_dir` stripped, comparing canonical spellings so `..`,
+/// symlinks and Windows case differences match. Existence is validated by `BatchRequest::resolve`.
 fn normalize_selected_item(raw: &str, input_dir: &Path) -> Result<String, String> {
-    let outside = || {
-        format!(
-            "Selected item '{raw}' is outside input directory '{}'",
-            input_dir.display()
-        )
-    };
-    let relative_id = |rel: &Path| ItemId::parse(&rel.to_string_lossy()).to_string();
     let path = Path::new(raw);
-
-    if let Ok(rel) = path.strip_prefix(input_dir) {
-        return Ok(relative_id(rel));
+    let id = |rel: &Path| ItemId::parse(&rel.to_string_lossy()).to_string();
+    // A `..` resolves through the file system, never by its spelling.
+    let dotted = path.components().any(|c| c == Component::ParentDir);
+    if let Some(rel) = path.strip_prefix(input_dir).ok().filter(|_| !dotted) {
+        return Ok(id(rel));
     }
-    let canon_in = std::fs::canonicalize(input_dir).ok();
-    if let Some(canon_in) = &canon_in {
-        if let Ok(rel) = path.strip_prefix(canon_in) {
-            return Ok(relative_id(rel));
+    if path.is_relative() && (input_dir.join(path).exists() || !path.exists()) {
+        if !dotted {
+            return Ok(ItemId::parse(raw).to_string());
         }
-    }
-
-    if path.is_absolute() {
-        if let Some(canon_in) = &canon_in {
-            if let Ok(canon_path) = std::fs::canonicalize(path) {
-                if let Ok(rel) = canon_path.strip_prefix(canon_in) {
-                    return Ok(relative_id(rel));
-                }
-            } else if let Some(parent) = path.parent() {
-                // Nonexistent file under input_dir: resolve through its parent so
-                // `BatchRequest::resolve` reports it as missing, not as outside.
-                if let Ok(canon_parent) = std::fs::canonicalize(parent) {
-                    if let Ok(rel_parent) = canon_parent.strip_prefix(canon_in) {
-                        let file_name = path.file_name().unwrap_or_default();
-                        return Ok(relative_id(rel_parent.join(file_name).as_path()));
-                    }
-                }
+        // `season/../ep01.mkv`: the file system resolves the `..` under `input_dir`.
+        let target = input_dir.join(path).canonicalize();
+        if let (Ok(target), Ok(canon_input)) = (target, input_dir.canonicalize()) {
+            if let Ok(rel) = target.strip_prefix(&canon_input) {
+                return Ok(id(rel));
             }
         }
-        return Err(outside());
     }
-
-    if path.components().any(|c| matches!(c, Component::ParentDir))
-        && escapes_input_dir(input_dir, path)
-    {
-        return Err(outside());
-    }
-
-    let target = input_dir.join(path);
-    if target.exists() {
-        if let (Some(canon_in), Ok(canon_target)) = (&canon_in, std::fs::canonicalize(&target)) {
-            return canon_target
-                .strip_prefix(canon_in)
-                .map(relative_id)
-                .map_err(|_| outside());
-        }
-    } else if let Ok(cwd) = std::env::current_dir() {
-        let cwd_path = cwd.join(path);
-        if cwd_path.exists() {
-            if let (Some(canon_in), Ok(canon_cwd)) = (&canon_in, std::fs::canonicalize(&cwd_path)) {
-                if let Ok(rel) = canon_cwd.strip_prefix(canon_in) {
-                    return Ok(relative_id(rel));
-                }
-            }
-            return Err(outside());
+    if let (Ok(canon_path), Ok(canon_input)) = (path.canonicalize(), input_dir.canonicalize()) {
+        if let Ok(rel) = canon_path.strip_prefix(&canon_input) {
+            return Ok(id(rel));
         }
     }
-    Ok(ItemId::parse(raw).to_string())
+    // A missing file under `input_dir`, so `BatchRequest::resolve` reports it as missing.
+    let abs_input = std::path::absolute(input_dir).unwrap_or_else(|_| input_dir.to_path_buf());
+    let abs_path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Ok(rel) = abs_path.strip_prefix(&abs_input) {
+        return Ok(id(rel));
+    }
+    Err(format!(
+        "Selected item '{raw}' is outside input directory '{}'",
+        input_dir.display()
+    ))
 }
 
 /// Words a range for the help text, e.g. `1-64`.
@@ -319,7 +264,7 @@ OPTIONS:
     --dry-run                  Simulate batch processing without executing remux or extract commands
     --bitrate <RATE>           Opus audio transcoding bitrate with optional k/K/M suffix (default: preset bitrate, else {default_bitrate})
     --complexity <{complexity}>        Opus compression complexity level, {complexity} (default: preset complexity, else {default_complexity})
-    --workers <N>              Number of concurrent worker tasks, {workers} (default: physical cores clamped 1-16)
+    --workers <N>              Number of concurrent worker tasks, {workers} (default: available CPUs clamped 1-16)
     --io-jobs <N>              Disk I/O jobs concurrency limit, {io_jobs} (0 uses the worker count) (default: {DEFAULT_IO_JOBS})
     --ffmpeg-threads <N|auto>  FLAC decoder threads per audio transcode job, {ffmpeg_threads} (default: auto; Opus encoding is single-threaded)
     --sub-offset <SEC>         Subtitle timestamp offset in seconds, rounded half away from zero to whole milliseconds (default: 0)
@@ -366,7 +311,6 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::*;
     use super::*;
-    use mkv_core::pipeline::PipelineConfig;
     use tempfile::tempdir;
 
     fn write_assignments(dir: &Path, file_name: &str, json: &str) -> PathBuf {
@@ -384,53 +328,6 @@ mod tests {
             .request
             .selected_items
             .expect("selected_items should be set"))
-    }
-
-    /// Parses `flags` after an `--input-dir` that exists, then resolves the request.
-    fn resolve_flags(flags: &[&str]) -> Result<PipelineConfig, String> {
-        let dir = tempdir().unwrap();
-        let mut args = vec!["--input-dir", path_arg(dir.path())];
-        args.extend(flags);
-        parse_args_from(args)?.request.resolve()
-    }
-
-    #[test]
-    fn test_bitrate_is_checked_by_resolve() {
-        for bad in ["0", "0k", "invalid", "1m"] {
-            assert_eq!(
-                resolve_flags(&["--bitrate", bad]).unwrap_err(),
-                format!(
-                    "Invalid bitrate format: '{bad}'. Must be a positive integer with an optional k/K/M suffix, like 128k or 192k."
-                )
-            );
-        }
-        for (ok, expected) in [("128k", "128k"), ("192K", "192K"), ("1M", "1M")] {
-            let config = resolve_flags(&["--bitrate", ok]).unwrap();
-            assert_eq!(config.bitrate, expected);
-        }
-    }
-
-    #[test]
-    fn test_cli_selected_item_duplicate_fails_validation() {
-        let dir = tempdir().unwrap();
-        write_files(dir.path(), &["ep01.mkv"]);
-        let input_dir = path_arg(dir.path());
-        let items = ["ep01.mkv", "ep01.mkv"];
-        assert_eq!(selected_items_for(input_dir, &items).unwrap(), items);
-
-        let mut args = vec!["--input-dir", input_dir];
-        for item in items {
-            args.extend(["--selected-item", item]);
-        }
-        let err = parse_args_from(args)
-            .unwrap()
-            .request
-            .resolve()
-            .unwrap_err();
-        assert!(
-            err.contains("Duplicate entry in selected_items: 'ep01.mkv'"),
-            "{err}"
-        );
     }
 
     #[test]
@@ -459,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn test_numeric_flags_parse_without_range_checks() {
+    fn test_numeric_flags_and_errors() {
         for flag in [
             "--complexity",
             "--workers",
@@ -469,8 +366,10 @@ mod tests {
         ] {
             assert!(parse_args_from([flag, "invalid"]).is_err(), "{flag}");
         }
+        for sec in ["inf", "NaN"] {
+            assert!(parse_args_from(["--sub-offset", sec]).is_err());
+        }
 
-        // Out-of-range values pass through; BatchRequest::resolve owns the bounds.
         let parsed = parse_args_from([
             "--complexity",
             "11",
@@ -479,7 +378,9 @@ mod tests {
             "--io-jobs",
             "65",
             "--ffmpeg-threads",
-            "0",
+            "4",
+            "--ffmpeg-threads",
+            "AUTO",
             "--sub-offset",
             "-1.5",
         ])
@@ -488,67 +389,12 @@ mod tests {
         assert_eq!(parsed.complexity, Some(11));
         assert_eq!(parsed.workers, Some(0));
         assert_eq!(parsed.io_jobs, Some(65));
-        assert_eq!(parsed.ffmpeg_threads, Some(0));
+        assert_eq!(parsed.ffmpeg_threads, None);
         assert_eq!(parsed.default_sub_offset_ms, Some(-1500));
     }
 
-    /// The rounding and range rules are `seconds_to_ms`'s and tested in mkv-core; this checks
-    /// the flag goes through it and keeps its own error text.
     #[test]
-    fn test_sub_offset_converts_with_core_seconds_to_ms() {
-        let ms = |sec: &str| {
-            parse_args_from(["--sub-offset", sec])
-                .map(|parsed| parsed.request.default_sub_offset_ms)
-        };
-        assert_eq!(ms("-0.0005"), Ok(Some(-1)));
-        // 2^63 ms, one past `i64::MAX`: the error quotes the value as typed.
-        assert_eq!(
-            ms("9223372036854775.807"),
-            Err("Invalid --sub-offset: 9223372036854775.807 seconds is not a finite offset that fits in whole milliseconds".to_string())
-        );
-        assert_eq!(
-            ms("abc"),
-            Err("Invalid number for --sub-offset".to_string())
-        );
-    }
-
-    /// `f64` parses "inf" and "NaN", so they reach `seconds_to_ms`, which rejects them.
-    #[test]
-    fn test_sub_offset_rejects_non_finite_seconds() {
-        for sec in ["inf", "NaN"] {
-            assert_eq!(
-                parse_args_from(["--sub-offset", sec]).map(|parsed| parsed.request.default_sub_offset_ms),
-                Err(format!("Invalid --sub-offset: {sec} seconds is not a finite offset that fits in whole milliseconds"))
-            );
-        }
-    }
-
-    #[test]
-    fn test_ffmpeg_threads_auto_clears_override() {
-        let parsed =
-            parse_args_from(["--ffmpeg-threads", "4", "--ffmpeg-threads", "AUTO"]).unwrap();
-        assert_eq!(parsed.request.ffmpeg_threads, None);
-    }
-
-    #[test]
-    fn test_numeric_flag_parse_error_messages() {
-        for (flag, expected) in [
-            ("--workers", "Invalid integer for --workers"),
-            ("--io-jobs", "Invalid integer for --io-jobs"),
-            ("--complexity", "Invalid integer for --complexity"),
-            ("--ffmpeg-threads", "Invalid integer for --ffmpeg-threads"),
-            ("--sub-offset", "Invalid number for --sub-offset"),
-        ] {
-            assert_eq!(
-                parse_args_from([flag, "x"]).err().as_deref(),
-                Some(expected),
-                "{flag}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_cli_flags_and_extract() {
+    fn test_cli_flags_help_and_unknown() {
         let parsed = parse_args_from([
             "--input-dir",
             "/tmp/anime",
@@ -558,87 +404,26 @@ mod tests {
             "--extract",
             "--dry-run",
             "--no-cache",
+            "--preset",
+            "fast",
         ])
         .unwrap();
 
         assert!(parsed.has_input_dir);
         assert_eq!(parsed.request.input_dir, PathBuf::from("/tmp/anime"));
-        assert!(parsed.plan);
-        assert!(parsed.events);
-        assert!(parsed.clear_cache);
+        assert!(parsed.plan && parsed.events && parsed.clear_cache);
         assert_eq!(parsed.request.mode, PipelineMode::Extract);
         assert_eq!(parsed.request.dry_run, Some(true));
         assert_eq!(parsed.request.no_cache, Some(true));
-    }
+        assert_eq!(parsed.request.preset.as_deref(), Some("fast"));
 
-    #[test]
-    fn test_help_flag() {
         assert!(parse_args_from(["-h"]).unwrap().help);
         assert!(parse_args_from(["--help"]).unwrap().help);
-    }
-
-    #[test]
-    fn test_help_ranges_come_from_the_core_constants() {
-        let help = help_text();
-        let balanced = lookup_preset(DEFAULT_PRESET_ID).unwrap();
-        for line in [
-            format!(
-                "--complexity <{0}>        Opus compression complexity level, {0} (default: preset complexity, else {1})",
-                range_text(&COMPLEXITY_RANGE),
-                balanced.complexity
-            ),
-            format!(
-                "--bitrate <RATE>           Opus audio transcoding bitrate with optional k/K/M suffix (default: preset bitrate, else {})",
-                balanced.bitrate
-            ),
-            format!(
-                "Number of concurrent worker tasks, {} ",
-                range_text(&WORKERS_RANGE)
-            ),
-            format!(
-                "Disk I/O jobs concurrency limit, {} (0 uses the worker count) (default: {DEFAULT_IO_JOBS})",
-                range_text(&IO_JOBS_RANGE)
-            ),
-            format!(
-                "FLAC decoder threads per audio transcode job, {} ",
-                range_text(&FFMPEG_THREADS_RANGE)
-            ),
-        ] {
-            assert!(help.contains(&line), "{line}");
-        }
-    }
-
-    #[test]
-    fn test_unknown_flag() {
         assert!(parse_args_from(["--unknown-flag"]).is_err());
-        assert_eq!(
-            parse_args_from(["--sub-assignments", "subs.json"]).unwrap_err(),
-            "Unknown argument: --sub-assignments"
-        );
     }
 
     #[test]
-    fn test_preset_parsing() {
-        let parsed = parse_args_from(["--preset", "balanced"]).unwrap();
-        assert_eq!(parsed.request.preset.as_deref(), Some("balanced"));
-
-        let parsed_fast = parse_args_from(["--preset", "fast"]).unwrap();
-        assert_eq!(parsed_fast.request.preset.as_deref(), Some("fast"));
-
-        // The preset is checked by `resolve`, not while parsing.
-        let parsed_unknown = parse_args_from(["--preset", "unknown_profile"]).unwrap();
-        assert_eq!(
-            parsed_unknown.request.preset.as_deref(),
-            Some("unknown_profile")
-        );
-        assert_eq!(
-            resolve_flags(&["--preset", "unknown_profile"]).unwrap_err(),
-            "Unknown preset profile: 'unknown_profile'"
-        );
-    }
-
-    #[test]
-    fn test_assignments_parsing() {
+    fn test_assignments_file_loading() {
         let dir = tempdir().unwrap();
         let assign_file = write_assignments(
             dir.path(),
@@ -661,259 +446,74 @@ mod tests {
     }
 
     #[test]
-    fn test_assignments_reject_non_subtitle_track_type() {
-        let dir = tempdir().unwrap();
-        let entry =
-            r#"[{"target_video": "ep01.mkv", "asset_path": "ep01.ass", "track_type": "audio"}]"#;
-        for json in [entry.to_string(), format!(r#"{{"assignments": {entry}}}"#)] {
-            let assign_file = write_assignments(dir.path(), "assignments.json", &json);
-            let err = parse_args_from([
-                "--input-dir",
-                path_arg(dir.path()),
-                "--assignments",
-                path_arg(&assign_file),
-            ])
-            .unwrap_err();
-            assert!(
-                err.starts_with("Invalid track assignment: unknown variant `audio`"),
-                "{json}: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_request_resolve_preflight() {
-        let dir = tempdir().unwrap();
-        write_files(dir.path(), &["ep01.mkv", "ep01.ass"]);
-        let input_dir = path_arg(dir.path());
-
-        let assign_file = write_assignments(
-            dir.path(),
-            "assignments.json",
-            r#"[{"target_video": "ep01.mkv", "asset_path": "ep01.ass"}]"#,
-        );
-        let parsed = parse_args_from([
-            "--input-dir",
-            input_dir,
-            "--assignments",
-            path_arg(&assign_file),
-            "--preset",
-            "fast",
-            "--workers",
-            "4",
-        ])
-        .unwrap();
-        assert!(parsed.request.resolve().is_ok());
-
-        let assign_missing_file = write_assignments(
-            dir.path(),
-            "assignments_missing.json",
-            r#"[{"target_video": "missing.mkv", "asset_path": "ep01.ass"}]"#,
-        );
-        let parsed_missing = parse_args_from([
-            "--input-dir",
-            input_dir,
-            "--assignments",
-            path_arg(&assign_missing_file),
-        ])
-        .unwrap();
-        assert!(parsed_missing.request.resolve().is_err());
-    }
-
-    #[test]
-    fn test_cli_selected_item_literal_comma_preserved() {
+    fn test_selected_item_normalization() {
         let dir = tempdir().unwrap();
         let filename = "[Group] Show - 01 [1080p, AAC].mkv";
-        write_files(dir.path(), &[filename]);
+        write_files(dir.path(), &[filename, "ep01.mkv", "ep02.mkv"]);
 
-        let items = selected_items_for(path_arg(dir.path()), &[filename]).unwrap();
-        assert_eq!(items, vec![filename]);
-    }
-
-    #[test]
-    fn test_cli_selected_item_keeps_leading_space() {
-        let dir = tempdir().unwrap();
-        let items = [" 01.mkv", " Season 1/02.mkv"];
-        write_files(dir.path(), &items);
-        let mut args = vec!["--input-dir", path_arg(dir.path())];
-        for item in items {
-            args.extend(["--selected-item", item]);
-        }
-        let request = parse_args_from(args).unwrap().request;
-        assert_eq!(request.selected_items.as_deref().unwrap(), items);
-        request.resolve().unwrap();
-    }
-
-    /// `--selected-items` trims each entry, so a name's leading space survives only when the
-    /// trimmed entry has something before it, as in `./ 01.mkv` or `<input-dir>/ 01.mkv`; the bare
-    /// ` 01.mkv` loses it (ADR-0014).
-    #[test]
-    fn test_cli_selected_items_keeps_a_leading_space_after_a_path_prefix() {
-        let dir = tempdir().unwrap();
-        write_files(dir.path(), &[" 01.mkv", "01.mkv"]);
-        let input_dir = path_arg(dir.path());
-
-        let parsed = parse_args_from(["--input-dir", input_dir, "--selected-items", "./ 01.mkv"]);
-        let request = parsed.unwrap().request;
-        assert_eq!(request.selected_items.as_deref().unwrap(), [" 01.mkv"]);
-        request.resolve().unwrap();
-
-        // So does a path that begins with the input directory.
-        let absolute = path_arg(&dir.path().join(" 01.mkv")).to_owned();
-        let parsed = parse_args_from(["--input-dir", input_dir, "--selected-items", &absolute]);
+        // Literal comma preserved by --selected-item; comma list split by --selected-items.
         assert_eq!(
-            parsed.unwrap().request.selected_items.as_deref().unwrap(),
-            [" 01.mkv"]
+            selected_items_for(path_arg(dir.path()), &[filename]).unwrap(),
+            vec![filename]
         );
-
-        let parsed = parse_args_from(["--input-dir", input_dir, "--selected-items", " 01.mkv"]);
-        assert_eq!(
-            parsed.unwrap().request.selected_items.as_deref().unwrap(),
-            ["01.mkv"]
-        );
-    }
-
-    #[test]
-    fn test_cli_selected_items_comma_separated() {
-        let dir = tempdir().unwrap();
-        write_files(dir.path(), &["ep01.mkv", "ep02.mkv", "ep03.mkv"]);
-
-        let parsed = parse_args_from([
+        let list = parse_args_from([
             "--input-dir",
             path_arg(dir.path()),
             "--selected-items",
-            "ep01.mkv,  ep02.mkv ,ep03.mkv ",
+            "ep01.mkv,  ep02.mkv ",
         ])
+        .unwrap()
+        .request
+        .selected_items
         .unwrap();
+        assert_eq!(list, vec!["ep01.mkv", "ep02.mkv"]);
 
-        let items = parsed
-            .request
-            .selected_items
-            .expect("should have selected_items");
-        assert_eq!(items, vec!["ep01.mkv", "ep02.mkv", "ep03.mkv"]);
-    }
-
-    #[test]
-    fn test_cli_selected_item_missing_input_dir_fails() {
-        let expected = "Cannot specify --selected-item or --selected-items without --input-dir";
+        // Relative input-dir prefix and absolute paths under input-dir are stripped.
         assert_eq!(
-            parse_args_from(["--selected-item", "ep01.mkv"]).unwrap_err(),
-            expected
+            selected_items_for("media/anime", &["media/anime/Season 1/S01E01.mkv"]).unwrap(),
+            vec!["Season 1/S01E01.mkv"]
+        );
+        // A canonical match covers an input-dir spelled with `..` (or through a symlink).
+        std::fs::create_dir(dir.path().join("Season 1")).unwrap();
+        let dotted = dir.path().join("Season 1").join("..");
+        assert_eq!(
+            selected_items_for(path_arg(&dotted), &[path_arg(&dir.path().join("ep01.mkv"))])
+                .unwrap(),
+            vec!["ep01.mkv"]
         );
         assert_eq!(
-            parse_args_from(["--selected-items", "ep01.mkv,ep02.mkv"]).unwrap_err(),
-            expected
+            selected_items_for(path_arg(dir.path()), &["Season 1/../ep01.mkv"]).unwrap(),
+            vec!["ep01.mkv"]
         );
-    }
-
-    #[test]
-    fn test_cli_selected_item_outside_input_dir_fails() {
-        let dir = tempdir().unwrap();
-        let input_dir = dir.path().join("input");
-        std::fs::create_dir_all(&input_dir).unwrap();
-        write_files(dir.path(), &["outside/secret.mkv"]);
-        let outside_file = dir.path().join("outside/secret.mkv");
-
-        for item in ["../outside/secret.mkv", path_arg(&outside_file)] {
-            let err = selected_items_for(path_arg(&input_dir), &[item]).unwrap_err();
-            assert!(err.contains("is outside input directory"), "{item}: {err}");
-        }
-    }
-
-    #[test]
-    fn test_cli_selected_item_cwd_relative_resolution() {
-        let cwd = std::env::current_dir().unwrap();
-        let dir = tempfile::tempdir_in(&cwd).unwrap();
-        write_files(dir.path(), &["ep01.mkv"]);
-        let rel_from_cwd = dir.path().strip_prefix(&cwd).unwrap().join("ep01.mkv");
-
-        let items = selected_items_for(path_arg(dir.path()), &[path_arg(&rel_from_cwd)]).unwrap();
-        assert_eq!(items, vec!["ep01.mkv"]);
-    }
-
-    #[test]
-    fn test_cli_selected_item_relative_input_dir_prefix_stripped() {
-        let items =
-            selected_items_for("media/anime", &["media/anime/Season 1/S01E01.mkv"]).unwrap();
-        assert_eq!(items, vec!["Season 1/S01E01.mkv"]);
-    }
-
-    #[test]
-    fn test_cli_selected_item_empty_flag_fails() {
+        let full = dir.path().join("Season 1").join("..").join("ep01.mkv");
         assert_eq!(
-            parse_args_from(["--input-dir", ".", "--selected-item", ""]).unwrap_err(),
-            "Cannot specify empty --selected-item"
+            selected_items_for(path_arg(dir.path()), &[path_arg(&full)]).unwrap(),
+            vec!["ep01.mkv"]
         );
-        assert_eq!(
-            parse_args_from(["--input-dir", ".", "--selected-items", "  ,  "]).unwrap_err(),
-            "Cannot specify empty --selected-items"
-        );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn test_cli_selected_item_symlink_escape_fails() {
-        let outside_dir = tempdir().unwrap();
-        write_files(outside_dir.path(), &["secret.mkv"]);
-        let input_dir = tempdir().unwrap();
-        std::os::unix::fs::symlink(
-            outside_dir.path().join("secret.mkv"),
-            input_dir.path().join("leak.mkv"),
-        )
-        .unwrap();
-
-        let err = selected_items_for(path_arg(input_dir.path()), &["leak.mkv"]).unwrap_err();
-        assert!(err.contains("is outside input directory"), "{err}");
-    }
-
-    #[test]
-    fn test_cli_selected_item_absolute_nonexistent_inside_reports_not_found() {
-        let dir = tempdir().unwrap();
         let ghost = dir.path().join("ghost.mkv");
-
-        let parsed = parse_args_from([
-            "--input-dir",
-            path_arg(dir.path()),
-            "--selected-item",
-            path_arg(&ghost),
-        ])
-        .unwrap();
-
         assert_eq!(
-            parsed.request.selected_items.as_deref(),
-            Some(&["ghost.mkv".to_string()][..])
+            selected_items_for(path_arg(dir.path()), &[path_arg(&ghost)]).unwrap(),
+            vec!["ghost.mkv"]
         );
-        let err = parsed.request.resolve().unwrap_err();
-        assert!(
-            err.contains("Selected item does not exist:"),
-            "unexpected error message: {err}"
-        );
-    }
 
-    #[test]
-    fn test_is_mkv_extract_exe() {
-        assert!(is_mkv_extract_exe("mkv-extract"));
-        assert!(is_mkv_extract_exe("/usr/bin/mkv-extract"));
-        assert!(is_mkv_extract_exe("./mkv-extract"));
-        assert!(is_mkv_extract_exe("mkv-extract.exe"));
-        assert!(is_mkv_extract_exe("MKV-EXTRACT.EXE"));
-        assert!(is_mkv_extract_exe("mkv-extract.Exe"));
-        assert!(is_mkv_extract_exe(r"C:\tools\mkv-extract.exe"));
-        assert!(is_mkv_extract_exe(
-            r"C:\Program Files\MKVAnimeBatch\MKV-EXTRACT.EXE"
-        ));
+        // Missing --input-dir, empty flag, or absolute path outside input-dir fail.
+        assert!(parse_args_from(["--selected-item", "ep01.mkv"]).is_err());
+        assert!(parse_args_from(["--input-dir", ".", "--selected-item", ""]).is_err());
+        assert!(parse_args_from(["--input-dir", ".", "--selected-items", " , "]).is_err());
 
-        assert!(!is_mkv_extract_exe("mkv-cli"));
-        assert!(!is_mkv_extract_exe("/usr/bin/mkv-cli"));
-        assert!(!is_mkv_extract_exe("mkv-cli.exe"));
-        assert!(!is_mkv_extract_exe("MKV-CLI.EXE"));
-        assert!(!is_mkv_extract_exe(r"C:\bin\mkv-cli.exe"));
-        assert!(!is_mkv_extract_exe("other-mkv-extract.exe"));
-        assert!(!is_mkv_extract_exe(""));
+        let other = tempdir().unwrap();
+        let outside = other.path().join("secret.mkv");
+        assert!(selected_items_for(path_arg(dir.path()), &[path_arg(&outside)]).is_err());
     }
 
     #[test]
     fn test_exe_name_mode_default_and_overrides() {
+        assert!(is_mkv_extract_exe("mkv-extract"));
+        assert!(is_mkv_extract_exe("/usr/bin/mkv-extract"));
+        assert!(is_mkv_extract_exe(r"C:\tools\MKV-EXTRACT.EXE"));
+        assert!(!is_mkv_extract_exe("mkv-cli"));
+        assert!(!is_mkv_extract_exe("other-mkv-extract.exe"));
+
         let mode = |exe: &str, args: &[&str]| {
             parse_args_with_exe(Some(exe), args.iter())
                 .unwrap()

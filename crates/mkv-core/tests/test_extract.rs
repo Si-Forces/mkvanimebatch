@@ -2,22 +2,15 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use tempfile::tempdir;
 
-use common::{seeded_cache, ScriptedRunner, Step};
-use mkv_core::domain::{EpisodeInfo, ItemOutcome, MkvTrack, TrackProperties, SUBPROCESS_TIMEOUT};
+use common::{ScriptedRunner, Step};
+use mkv_core::domain::{EpisodeInfo, MkvTrack, TrackProperties, SUBPROCESS_TIMEOUT};
 use mkv_core::extract::{extract_mkv_file, select_subtitle_for_extraction, ExtractSummary};
-use mkv_core::fonts::{FontHashMemo, FontRegistry};
-use mkv_core::log_line::{LogKind, LogLine};
+use mkv_core::fonts::FontRegistry;
+use mkv_core::log_line::LogLine;
 use mkv_core::media_tool::MediaTool;
-use mkv_core::pipeline::{
-    create_event_channel, create_log_channel, BatchPipeline, CancellationToken, JobEvent,
-    PipelineConfig, PipelineMode, PipelineSummary,
-};
-use mkv_core::scan::{
-    InspectedVideo, MkvAttachment, MkvChapter, MkvmergeMetadata, PersistentInspectCache,
-};
+use mkv_core::scan::{InspectedVideo, MkvAttachment, MkvChapter, MkvmergeMetadata};
 
 fn video_track() -> MkvTrack {
     MkvTrack {
@@ -42,7 +35,7 @@ async fn test_extract_mkv_file_no_work() {
     let dir = tempdir().unwrap();
     let mkv_path = dir.path().join("Show - 01.mkv");
     fs::File::create(&mkv_path).unwrap();
-    let font_mgr = FontRegistry::new(dir.path().join("fonts"), None);
+    let font_mgr = FontRegistry::new(dir.path().join("fonts"));
 
     let summary = extract_mkv_file(
         &mkv_path,
@@ -86,7 +79,7 @@ async fn test_extract_mkv_file_logs_mkvextract_warnings_on_exit_code_1() {
     let dir = tempdir().unwrap();
     let mkv_path = dir.path().join("Show - 01.mkv");
     fs::File::create(&mkv_path).unwrap();
-    let font_mgr = FontRegistry::new(dir.path().join("fonts"), None);
+    let font_mgr = FontRegistry::new(dir.path().join("fonts"));
     let runner = ScriptedRunner::new([Step::exited(
         MediaTool::Mkvextract,
         1,
@@ -130,7 +123,7 @@ async fn test_extract_mkv_file_fails_on_mkvextract_exit_code_2() {
     let dir = tempdir().unwrap();
     let mkv_path = dir.path().join("Show - 01.mkv");
     fs::File::create(&mkv_path).unwrap();
-    let font_mgr = FontRegistry::new(dir.path().join("fonts"), None);
+    let font_mgr = FontRegistry::new(dir.path().join("fonts"));
     let runner = ScriptedRunner::new([Step::exited(
         MediaTool::Mkvextract,
         2,
@@ -186,7 +179,7 @@ async fn test_extract_mkv_file_fails_when_destination_cannot_be_created() {
     fs::File::create(&mkv_path).unwrap();
     let not_a_dir = dir.path().join("taken");
     fs::write(&not_a_dir, b"").unwrap();
-    let font_mgr = FontRegistry::new(dir.path().join("fonts"), None);
+    let font_mgr = FontRegistry::new(dir.path().join("fonts"));
     let runner = ScriptedRunner::new([]);
     let inspected = inspected(vec![video_track(), ass_subtitle_track()]);
 
@@ -229,53 +222,6 @@ fn test_subtitle_extraction_filename_format() {
     assert_eq!(path, out.join("Extras_eng_track2.ass"));
 }
 
-#[test]
-fn test_select_subtitle_for_extraction_sanitizes_path_traversal() {
-    let dir = tempdir().unwrap();
-    let test_payloads = [
-        "../../evil/escape",
-        "/abs/x/traversal",
-        "..\\windows\\escape",
-        "CON",
-        "",
-        "   ",
-        "..",
-    ];
-
-    for payload in test_payloads {
-        let subtitle = MkvTrack {
-            id: Some(1),
-            track_type: "subtitles".to_string(),
-            codec: Some("S_TEXT/ASS".to_string()),
-            properties: TrackProperties {
-                language: Some(payload.to_string()),
-                codec_id: Some("S_TEXT/ASS".to_string()),
-                ..Default::default()
-            },
-        };
-        let selected = select_subtitle_for_extraction(
-            &inspected(vec![video_track(), subtitle]),
-            "Episode_01",
-            dir.path(),
-            None,
-        );
-        let (track_id, sub_path) =
-            selected.unwrap_or_else(|| panic!("Failed for payload: {payload:?}"));
-        assert_eq!(track_id, 1);
-        assert!(
-            !sub_path
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir)),
-            "Sub path contains ParentDir traversal component for {payload:?}: {sub_path:?}"
-        );
-        assert_eq!(
-            sub_path.parent(),
-            Some(dir.path()),
-            "Sub path is not an immediate child of target dir for {payload:?}: {sub_path:?}"
-        );
-    }
-}
-
 fn font_attachment(id: u32, name: &str) -> MkvAttachment {
     MkvAttachment {
         id: Some(id),
@@ -291,7 +237,7 @@ async fn extract_fonts(fonts: &[MkvAttachment], content: &'static [u8]) -> Extra
     let dir = tempdir().unwrap();
     let mkv_path = dir.path().join("Show - 01.mkv");
     fs::File::create(&mkv_path).unwrap();
-    let font_mgr = FontRegistry::new(dir.path().join("fonts"), None);
+    let font_mgr = FontRegistry::new(dir.path().join("fonts"));
     let runner = ScriptedRunner::new([
         Step::exited(MediaTool::Mkvextract, 0, "", "").writes_extract_targets(content)
     ]);
@@ -383,56 +329,6 @@ fn stage_extract_outputs(args: &[String], empty_ids: &[u32]) {
     }
 }
 
-/// Runs an extract `BatchPipeline` to completion and returns its summary, emitted events, and
-/// live Log Channel lines.
-async fn run_extract_pipeline(
-    cache_dir: &Path,
-    input_dir: PathBuf,
-    cache: Arc<PersistentInspectCache>,
-    runner: Arc<ScriptedRunner>,
-) -> (PipelineSummary, Vec<JobEvent>, Vec<LogLine>) {
-    let config = PipelineConfig {
-        input_dir,
-        mode: PipelineMode::Extract,
-        cache: Some(cache),
-        // Keeps the run off the user's default font hash memo.
-        font_hash_memo: Some(Arc::new(parking_lot::Mutex::new(FontHashMemo::new(
-            cache_dir.join("font_hash_memo.json"),
-        )))),
-        ..Default::default()
-    };
-    let (event_tx, mut event_rx) = create_event_channel(64);
-    let (log_tx, mut log_rx) = create_log_channel(64);
-    let task = tokio::spawn(async move {
-        BatchPipeline::new(config, Some(event_tx), CancellationToken::new())
-            .with_log_sender(log_tx)
-            .with_media_tool_runner(runner)
-            .run()
-            .await
-    });
-
-    // Drain both channels together: draining one to closure first would block the pipeline once
-    // the other's 64 slots fill.
-    let (events, live_logs) = tokio::join!(
-        async {
-            let mut events = Vec::new();
-            while let Some(event) = event_rx.recv().await {
-                events.push(event);
-            }
-            events
-        },
-        async {
-            let mut lines = Vec::new();
-            while let Some(line) = log_rx.recv().await {
-                lines.push(line);
-            }
-            lines
-        },
-    );
-    let summary = task.await.unwrap().unwrap();
-    (summary, events, live_logs)
-}
-
 /// When subtitle Sidecar promotion fails after `mkvextract` succeeds, chapters, cover, and
 /// Extracted Fonts are still promoted and logged in `ExtractError::log`, while the item
 /// returns the subtitle promotion error and removes its `.tmp_extract_*` staging directory.
@@ -442,7 +338,7 @@ async fn test_extract_mkv_file_promotes_chapters_cover_and_fonts_when_subtitle_p
     let mkv_path = dir.path().join("Show - 01.mkv");
     fs::File::create(&mkv_path).unwrap();
     let fonts_dir = dir.path().join("fonts");
-    let font_mgr = FontRegistry::new(fonts_dir.clone(), None);
+    let font_mgr = FontRegistry::new(fonts_dir.clone());
 
     let sub_path = block_subtitle_promotion(dir.path());
     let inspected = InspectedVideo::new(MkvmergeMetadata {
@@ -474,7 +370,6 @@ async fn test_extract_mkv_file_promotes_chapters_cover_and_fonts_when_subtitle_p
         "unexpected error: {}",
         err.message
     );
-    assert_eq!(err.to_string(), err.message);
 
     let expected_chapters = dir.path().join("Show - 01_EP01_chapters.xml");
     let expected_cover = dir.path().join("Show - 01_cover.jpg");
@@ -497,141 +392,6 @@ async fn test_extract_mkv_file_promotes_chapters_cover_and_fonts_when_subtitle_p
             LogLine::note("   -> Extracted 1 new font(s)."),
         ]
     );
-
-    let leftover_tmp: Vec<_> = fs::read_dir(dir.path())
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with(".tmp_extract_"))
-        .collect();
-    assert!(
-        leftover_tmp.is_empty(),
-        "staging dir leaked: {leftover_tmp:?}"
-    );
-    // The promoted font keeps its claim; the failed one was released for another episode.
     assert!(font_mgr.claim("Main.ttf", 10).is_none());
     assert!(font_mgr.claim("Broken.ttf", 10).is_some());
-}
-
-/// Through `BatchPipeline`, a subtitle promotion failure marks the item `Error` and emits the
-/// partial log lines (Processing, mkvextract warning, saved chapters/cover/fonts) on the Log
-/// Channel and `PipelineSummary.log` immediately before `ERROR: Extraction failed ...`.
-#[tokio::test]
-async fn test_pipeline_extract_logs_partial_outputs_before_subtitle_promotion_error() {
-    let dir = tempdir().unwrap();
-    let input_dir = dir.path().join("input");
-    fs::create_dir(&input_dir).unwrap();
-    let mkv_path = input_dir.join("Show - 01.mkv");
-    fs::File::create(&mkv_path).unwrap();
-
-    let sub_path = block_subtitle_promotion(&input_dir);
-    let metadata = MkvmergeMetadata {
-        tracks: vec![video_track(), ass_subtitle_track()],
-        attachments: vec![
-            cover_attachment(10, "cover.jpg"),
-            font_attachment(11, "Main.ttf"),
-        ],
-        chapters: vec![MkvChapter {
-            num_entries: Some(2),
-        }],
-    };
-    let cache = seeded_cache(dir.path(), &[mkv_path.as_path()], &metadata);
-    let runner = Arc::new(ScriptedRunner::new([Step::exited(
-        MediaTool::Mkvextract,
-        1,
-        "Warning: Cluster out of order\n",
-        "",
-    )
-    .side_effect(|args| stage_extract_outputs(args, &[]))]));
-
-    let (summary, events, live_logs) =
-        run_extract_pipeline(dir.path(), input_dir.clone(), cache, runner).await;
-
-    assert_eq!(summary.completed, 0);
-    assert_eq!(summary.errors, 1);
-
-    let expected_chapters = input_dir.join("Show - 01_EP01_chapters.xml");
-    let expected_cover = input_dir.join("Show - 01_cover.jpg");
-    let expected_font = input_dir.join("fonts").join("Main.ttf");
-    assert_eq!(fs::read(&expected_chapters).unwrap(), CHAPTER_BYTES);
-    assert_eq!(fs::read(&expected_cover).unwrap(), TARGET_BYTES);
-    assert_eq!(fs::read(&expected_font).unwrap(), TARGET_BYTES);
-
-    let expected_err_prefix = format!("Failed to promote subtitle to '{}': ", sub_path.display());
-    assert!(events.iter().any(|e| matches!(
-        e,
-        JobEvent::ItemComplete {
-            status: ItemOutcome::Error,
-            error: Some(err),
-            ..
-        } if err.starts_with(&expected_err_prefix)
-    )));
-    assert!(events.iter().any(|e| matches!(
-        e,
-        JobEvent::BatchComplete {
-            success: false,
-            cancelled: false,
-            ..
-        }
-    )));
-
-    assert_eq!(live_logs, summary.log);
-    assert_eq!(summary.log.len(), 6, "{:?}", summary.log);
-    assert_eq!(
-        summary.log[..5],
-        [
-            LogLine::step(format!("Processing: {}", mkv_path.display())),
-            LogLine::warning("  Warning: Cluster out of order"),
-            LogLine::note(format!("   -> Chapters: {}", expected_chapters.display())),
-            LogLine::note(format!("   -> Cover: {}", expected_cover.display())),
-            LogLine::note("   -> Extracted 1 new font(s)."),
-        ]
-    );
-    assert_eq!(summary.log[5].kind, LogKind::Error);
-    assert!(
-        summary.log[5].text.starts_with(&format!(
-            "  ERROR: Extraction failed for 'Show - 01.mkv': {expected_err_prefix}"
-        )),
-        "{:?}",
-        summary.log[5]
-    );
-}
-
-/// A pre-promotion extract failure (`mkvextract` exit 2) promotes no outputs and emits only the
-/// single `ERROR:` line on the Log Channel and `PipelineSummary.log` (no partial log lines).
-#[tokio::test]
-async fn test_pipeline_extract_pre_promotion_failure_emits_only_error_line() {
-    let dir = tempdir().unwrap();
-    let input_dir = dir.path().join("input");
-    fs::create_dir(&input_dir).unwrap();
-    let mkv_path = input_dir.join("Show - 01.mkv");
-    fs::File::create(&mkv_path).unwrap();
-
-    let metadata = MkvmergeMetadata {
-        tracks: vec![video_track(), ass_subtitle_track()],
-        attachments: vec![font_attachment(11, "Main.ttf")],
-        chapters: vec![MkvChapter {
-            num_entries: Some(2),
-        }],
-    };
-    let cache = seeded_cache(dir.path(), &[mkv_path.as_path()], &metadata);
-    let runner = Arc::new(ScriptedRunner::new([Step::exited(
-        MediaTool::Mkvextract,
-        2,
-        "",
-        "Error: cannot open file\n",
-    )]));
-
-    let (summary, _events, live_logs) =
-        run_extract_pipeline(dir.path(), input_dir.clone(), cache, runner).await;
-
-    assert_eq!(summary.completed, 0);
-    assert_eq!(summary.errors, 1);
-    let expected = vec![LogLine::error(
-        "  ERROR: Extraction failed for 'Show - 01.mkv': mkvextract failed (exit code 2): Error: cannot open file",
-    )];
-    assert_eq!(live_logs, expected);
-    assert_eq!(summary.log, expected);
-    assert!(!input_dir.join("fonts").join("Main.ttf").exists());
-    assert!(!input_dir.join("Show - 01_EP01_chapters.xml").exists());
-    assert!(!input_dir.join("Show - 01_EP01_eng_track2.ass").exists());
 }

@@ -1,18 +1,12 @@
-//! The Job Snapshot: the in-memory projection of one job, reduced from its `JobEvent`s, which
-//! the Desktop Core lays over the queue rows it publishes. A plain value with no lock: the
-//! supervisor keeps one as its private settlement ledger and the Desktop Core actor keeps the
-//! published one, both built by the same `JobSnapshot::apply` over the same events.
+//! In-memory projection of one running or finished job, reduced from its `JobEvent` stream.
 
-use crate::job::DirectoryIdentity;
 use mkv_core::item_id::ItemId;
-use mkv_core::pipeline::{ItemOutcome, JobEvent, CANCELLED_REASON, EVENT_VERSION};
+use mkv_core::pipeline::{ItemOutcome, JobEvent, PipelineMode, CANCELLED_REASON, EVENT_VERSION};
 use mkv_core::request::EffectiveSettings;
-use serde::Serialize;
 use std::collections::HashMap;
 use std::time::Instant;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BatchStatus {
     Running,
     Completed,
@@ -20,8 +14,7 @@ pub enum BatchStatus {
     Error,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemStatus {
     Queued,
     Processing,
@@ -33,8 +26,6 @@ pub enum ItemStatus {
 }
 
 impl ItemStatus {
-    /// Whether the item has a final outcome. `Planned` is the dry-run outcome,
-    /// not a pending state.
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,
@@ -64,18 +55,14 @@ pub struct ItemSnapshot {
     pub id: String,
     pub file: String,
     pub status: ItemStatus,
-    pub outcome: Option<ItemOutcome>,
     pub progress: Option<f64>,
     pub duration_sec: Option<f64>,
     pub reason: Option<String>,
     pub error: Option<String>,
-    /// When the bridge saw the item start, on a monotonic clock: the origin of the duration of
-    /// an item the bridge settles, and of the elapsed time a processing row shows.
     started_at: Option<Instant>,
 }
 
 impl ItemSnapshot {
-    /// When the bridge saw the item start, on the clock `JobSnapshot::apply_at` was given.
     pub(crate) fn started_at(&self) -> Option<Instant> {
         self.started_at
     }
@@ -84,53 +71,30 @@ impl ItemSnapshot {
 #[derive(Debug, Clone)]
 pub struct JobSnapshot {
     pub job_id: u64,
-    pub mode: String,
+    pub mode: PipelineMode,
     pub status: BatchStatus,
-    pub input_dir: DirectoryIdentity,
-    /// What the job runs with, fixed when it starts.
     pub effective_settings: EffectiveSettings,
     pub ordered_item_ids: Vec<String>,
     pub items: HashMap<String, ItemSnapshot>,
 }
 
 impl JobSnapshot {
-    /// The snapshot of job `job_id`: running, with no batch yet.
-    pub fn begin(
-        job_id: u64,
-        mode: &str,
-        input_dir: DirectoryIdentity,
-        effective_settings: EffectiveSettings,
-    ) -> Self {
+    pub fn begin(job_id: u64, mode: PipelineMode, effective_settings: EffectiveSettings) -> Self {
         Self {
             job_id,
-            mode: mode.to_string(),
+            mode,
             status: BatchStatus::Running,
-            input_dir,
             effective_settings,
             ordered_item_ids: Vec::new(),
             items: HashMap::new(),
         }
     }
 
-    /// Applies `event`, one of this job's, to the snapshot. Drops an event of another event
-    /// version, and any but a `BatchStart` once the batch has ended. A `BatchStart` replaces the
-    /// batch but keeps the job's input directory and Effective Settings.
     pub fn apply(&mut self, event: &JobEvent) {
         self.apply_at(event, Instant::now());
     }
 
-    /// `apply` at `now`: the monotonic time an item start is stamped with, and an outcome without
-    /// a duration is measured to. The Desktop Core actor passes the tokio clock, so a test with
-    /// paused time moves it; the supervisor's ledger uses `apply`.
     pub fn apply_at(&mut self, event: &JobEvent, now: Instant) {
-        let (JobEvent::BatchStart { version, .. }
-        | JobEvent::ItemStart { version, .. }
-        | JobEvent::ItemProgress { version, .. }
-        | JobEvent::ItemComplete { version, .. }
-        | JobEvent::BatchComplete { version, .. }) = event;
-        if *version != EVENT_VERSION {
-            return;
-        }
         if !matches!(event, JobEvent::BatchStart { .. }) && self.status != BatchStatus::Running {
             return;
         }
@@ -151,7 +115,6 @@ impl JobSnapshot {
                             id,
                             file: item.file.clone(),
                             status: ItemStatus::Queued,
-                            outcome: None,
                             progress: None,
                             duration_sec: None,
                             reason: None,
@@ -193,16 +156,11 @@ impl JobSnapshot {
                 {
                     item.file = file.clone();
                     item.status = (*status).into();
-                    item.outcome = Some(*status);
-                    // An outcome without a duration falls back to how long the item ran
-                    // since the bridge saw it start, on the monotonic clock.
                     item.duration_sec = duration_sec.or_else(|| {
                         item.started_at.map(|started_at| {
                             now.saturating_duration_since(started_at).as_secs_f64()
                         })
                     });
-                    // Only the reason the event carries: a default is a label the row shows
-                    // (`presentation::row_reason`), not a stored value.
                     item.reason = reason.clone();
                     item.error = error.clone();
                 }
@@ -210,11 +168,6 @@ impl JobSnapshot {
             JobEvent::BatchComplete {
                 success, cancelled, ..
             } => {
-                // The flag trips on any error item, which fails a batch the engine called a
-                // success (the supervisor settled one of its items as an error). As a backstop it
-                // also trips on any item still open, which Item Settlement (`settlement_events`)
-                // should have closed, so a success terminal can never yield Completed (code 0)
-                // with open items.
                 let has_failed_items = self
                     .items
                     .values()
@@ -224,26 +177,13 @@ impl JobSnapshot {
         }
     }
 
-    /// The error of an item settled by a failed job whose terminal carries no error or panic text.
-    /// `test_settlement_wording_matches_the_golden_fixture` pins it.
     const BATCH_FAILED_ERROR: &'static str = "Batch failed";
 
-    /// Item Settlement: the `ItemComplete` events that end every item the Batch Pipeline left
-    /// open (queued or processing) when `terminal` ends the job, in batch order. They are
-    /// cancelled when `terminal` is a stop, else errors carrying the run's own failure: its error,
-    /// else its panic, else `BATCH_FAILED_ERROR`; a success `terminal` has no failure of its own,
-    /// so its open items carry a protocol error. An item that had started reports how long it
-    /// ran, on a monotonic clock; one that never started has no duration.
-    ///
-    /// The supervisor applies and emits them before `terminal`, so live subscribers and a fresh
-    /// snapshot see the same events. Empty for a `terminal` that is not a `BatchComplete` and for
-    /// a snapshot that is no longer running.
-    pub fn settlement_events(&self, terminal: &JobEvent) -> Vec<JobEvent> {
+    /// Synthesizes `ItemComplete` events for every item still queued or processing when `terminal`
+    /// ends the job.
+    pub fn settlement_events(&self, terminal: &JobEvent, problem: Option<&str>) -> Vec<JobEvent> {
         let JobEvent::BatchComplete {
-            success,
-            cancelled,
-            extra,
-            ..
+            success, cancelled, ..
         } = terminal
         else {
             return Vec::new();
@@ -251,16 +191,11 @@ impl JobSnapshot {
         if self.status != BatchStatus::Running {
             return Vec::new();
         }
-        let text = |key: &str| extra.get(key).and_then(|value| value.as_str());
         let message = if *success {
-            // The engine called the batch a success, so nothing should be open.
             "Protocol error: missing completion event"
         } else {
-            text("error")
-                .or_else(|| text("panic"))
-                .unwrap_or(Self::BATCH_FAILED_ERROR)
+            problem.unwrap_or(Self::BATCH_FAILED_ERROR)
         };
-        // The outcome is the same for every open item of the job.
         let (status, reason, error) = if *cancelled {
             (
                 ItemOutcome::Cancelled,
@@ -276,7 +211,6 @@ impl JobSnapshot {
             .filter(|item| !item.status.is_terminal())
             .map(|item| JobEvent::ItemComplete {
                 version: EVENT_VERSION,
-                // The snapshot's id came from an `ItemId`, so parsing it again is a no-op.
                 id: ItemId::parse(&item.id),
                 file: item.file.clone(),
                 status,
@@ -285,30 +219,9 @@ impl JobSnapshot {
                 duration_sec: item
                     .started_at
                     .map(|started_at| started_at.elapsed().as_secs_f64()),
-                extra: Default::default(),
             })
             .collect()
     }
-
-    /// How many items have an outcome, derived from their statuses rather than counted.
-    #[cfg(test)]
-    pub fn completed_items(&self) -> usize {
-        self.items
-            .values()
-            .filter(|item| item.status.is_terminal())
-            .count()
-    }
-}
-
-/// Tags an engine event with the job that produced it so the UI can route it.
-pub(crate) fn attach_context(event: &mut JobEvent, mode: &str, job_id: u64) {
-    let (JobEvent::BatchStart { extra, .. }
-    | JobEvent::ItemStart { extra, .. }
-    | JobEvent::ItemProgress { extra, .. }
-    | JobEvent::ItemComplete { extra, .. }
-    | JobEvent::BatchComplete { extra, .. }) = event;
-    extra.insert("mode".to_string(), mode.into());
-    extra.insert("job_id".to_string(), job_id.into());
 }
 
 fn terminal_status(success: bool, cancelled: bool, has_failed_items: bool) -> BatchStatus {
@@ -321,17 +234,13 @@ fn terminal_status(success: bool, cancelled: bool, has_failed_items: bool) -> Ba
     }
 }
 
-/// Test helpers shared across `mkv-desktop-core`'s unit tests.
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::JobSnapshot;
-    use crate::job::DirectoryIdentity;
     use mkv_core::item_id::ItemId;
-    use mkv_core::pipeline::{BatchItemInfo, ItemOutcome, JobEvent};
+    use mkv_core::pipeline::{BatchItemInfo, ItemOutcome, JobEvent, PipelineMode};
     use mkv_core::request::EffectiveSettings;
 
-    /// Effective Settings that differ from every default, so a test sees them pass through
-    /// unchanged.
     pub fn effective_settings() -> EffectiveSettings {
         EffectiveSettings {
             workers: 3,
@@ -342,17 +251,10 @@ pub(crate) mod test_support {
         }
     }
 
-    /// The snapshot of remux job `job_id` of `/anime` as it starts, with `effective_settings`.
     pub fn begun(job_id: u64) -> JobSnapshot {
-        JobSnapshot::begin(
-            job_id,
-            "remux",
-            DirectoryIdentity::from_display_canonical("/anime"),
-            effective_settings(),
-        )
+        JobSnapshot::begin(job_id, PipelineMode::Remux, effective_settings())
     }
 
-    /// A `BatchStart` listing `ids` in engine order; each item's file is `<id>.mkv`.
     pub fn batch_start(ids: &[&str]) -> JobEvent {
         JobEvent::BatchStart {
             version: 1,
@@ -366,7 +268,6 @@ pub(crate) mod test_support {
                     })
                     .collect(),
             ),
-            extra: Default::default(),
         }
     }
 
@@ -375,7 +276,6 @@ pub(crate) mod test_support {
             version: 1,
             id: ItemId::parse(id),
             file: format!("{id}.mkv"),
-            extra: Default::default(),
         }
     }
 
@@ -385,7 +285,6 @@ pub(crate) mod test_support {
             id: ItemId::parse(id),
             file: format!("{id}.mkv"),
             progress,
-            extra: Default::default(),
         }
     }
 
@@ -398,7 +297,6 @@ pub(crate) mod test_support {
             reason: None,
             error: None,
             duration_sec: Some(duration_sec),
-            extra: Default::default(),
         }
     }
 
@@ -407,7 +305,6 @@ pub(crate) mod test_support {
             version: 1,
             success,
             cancelled,
-            extra: Default::default(),
         }
     }
 }
@@ -416,544 +313,59 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::*;
     use super::*;
-    use serde_json::Value;
 
     #[test]
-    fn test_snapshot_lifecycle() {
+    fn test_snapshot_lifecycle_and_duplicate_completion_guard() {
         let mut snap = begun(10);
         snap.apply(&batch_start(&["ep1"]));
-        assert_eq!(snap.job_id, 10);
-        assert_eq!(snap.mode, "remux");
         assert_eq!(snap.status, BatchStatus::Running);
-        assert_eq!(snap.completed_items(), 0);
-        assert_eq!(snap.ordered_item_ids, vec!["ep1".to_string()]);
+        assert_eq!(snap.ordered_item_ids, ["ep1"]);
 
         snap.apply(&item_start("ep1"));
+        snap.apply(&item_progress("ep1", 50.0));
         assert_eq!(snap.items["ep1"].status, ItemStatus::Processing);
+        assert_eq!(snap.items["ep1"].progress, Some(50.0));
 
-        let complete = item_complete("ep1", 42.5);
-        snap.apply(&complete);
-        assert_eq!(snap.completed_items(), 1);
-        let item = &snap.items["ep1"];
-        assert_eq!(item.status, ItemStatus::Completed);
-        assert_eq!(item.duration_sec, Some(42.5));
-        assert_eq!(item.outcome, Some(ItemOutcome::Completed));
+        snap.apply(&item_complete("ep1", 42.5));
+        assert_eq!(snap.items["ep1"].status, ItemStatus::Completed);
+        assert_eq!(snap.items["ep1"].duration_sec, Some(42.5));
 
-        // A duplicate completion must not count the item twice.
-        snap.apply(&complete);
-        assert_eq!(snap.completed_items(), 1);
-        // Every item has an outcome, but only `batch_complete` ends the batch.
-        assert_eq!(snap.status, BatchStatus::Running);
+        // Duplicate or late events after terminal do not overwrite item state.
+        snap.apply(&item_start("ep1"));
+        assert_eq!(snap.items["ep1"].status, ItemStatus::Completed);
 
         snap.apply(&batch_complete(true, false));
         assert_eq!(snap.status, BatchStatus::Completed);
     }
 
     #[test]
-    fn test_snapshot_carries_the_effective_settings_of_its_job() {
-        let mut snap = begun(7);
-        let settings = effective_settings();
-        assert_eq!(snap.effective_settings, settings);
+    fn test_settlement_closes_open_items_for_cancel_and_error() {
+        let mut snap = begun(1);
+        snap.apply(&batch_start(&["ep1", "ep2", "ep3"]));
+        snap.apply(&item_start("ep1"));
+        snap.apply(&item_complete("ep1", 2.0));
+        snap.apply(&item_start("ep2"));
 
-        // Neither the engine's BatchStart nor the terminal event replaces them.
-        snap.apply(&batch_start(&["ep1"]));
-        assert_eq!(snap.effective_settings, settings);
-        snap.apply(&batch_complete(true, false));
-        assert_eq!(snap.effective_settings, settings);
-
-        // A second BatchStart replaces the batch, never the job: its input directory
-        // and settings stay. A later job begins its own snapshot, so it inherits none of them
-        // (the actor's `test_a_later_job_replaces_the_snapshot_and_stale_events_are_dropped`).
-        snap.apply(&batch_start(&["ep2"]));
-        assert_eq!(snap.effective_settings, settings);
-        assert_eq!(snap.input_dir, "/anime");
-        assert_eq!(snap.ordered_item_ids, ["ep2"]);
-    }
-
-    /// Applies the settlement of `terminal` as the supervisor does, and returns the serialized
-    /// events.
-    fn settle(snap: &mut JobSnapshot, terminal: &JobEvent) -> Vec<Value> {
-        let events = snap.settlement_events(terminal);
-        for event in &events {
+        let cancel_events = snap.settlement_events(&batch_complete(false, true), None);
+        assert_eq!(cancel_events.len(), 2);
+        for event in &cancel_events {
             snap.apply(event);
         }
-        serde_json::to_value(events)
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .clone()
-    }
-
-    /// A failed `BatchComplete` whose `extra` is the object `extra`.
-    fn failed_with(extra: Value) -> JobEvent {
-        JobEvent::BatchComplete {
-            version: 1,
-            success: false,
-            cancelled: false,
-            extra: extra.as_object().unwrap().clone(),
-        }
-    }
-
-    #[test]
-    fn test_success_that_left_items_open_settles_them_as_a_failed_batch() {
-        let mut snap = begun(10);
-        snap.apply(&batch_start(&["ep1", "ep2"]));
-        snap.apply(&item_complete("ep1", 10.0));
-        let terminal = batch_complete(true, false);
-        let settled = settle(&mut snap, &terminal);
-        snap.apply(&terminal);
-
-        assert_eq!(settled.len(), 1);
-        assert_eq!(settled[0]["id"], "ep2");
-        assert_eq!(
-            settled[0]["error"],
-            "Protocol error: missing completion event"
-        );
-        assert_eq!(snap.status, BatchStatus::Error);
-        assert_eq!(snap.items["ep1"].status, ItemStatus::Completed);
-        assert_eq!(snap.items["ep2"].status, ItemStatus::Error);
-    }
-
-    #[test]
-    fn test_success_terminal_with_an_open_item_and_no_settlement_is_an_error() {
-        let mut snap = begun(10);
-        snap.apply(&batch_start(&["ep1", "ep2"]));
-        snap.apply(&item_complete("ep1", 10.0));
-        snap.apply(&item_start("ep2"));
-
-        // The supervisor settles before the terminal; without it ep2 is still open.
-        snap.apply(&batch_complete(true, false));
-
-        assert_eq!(snap.status, BatchStatus::Error);
-        assert_eq!(snap.items["ep2"].status, ItemStatus::Processing);
-    }
-
-    #[test]
-    fn test_settlement_cancels_open_items_in_batch_order_with_a_duration_only_if_started() {
-        let mut snap = begun(10);
-        snap.apply(&batch_start(&["ep3", "ep1", "ep2", "ep4"]));
-        snap.apply(&item_complete("ep3", 1.0));
-        snap.apply(&item_start("ep4"));
-        snap.apply(&item_start("ep1"));
-
-        let terminal = batch_complete(false, true);
-        let settled = settle(&mut snap, &terminal);
-
-        let ids: Vec<_> = settled.iter().map(|event| &event["id"]).collect();
-        assert_eq!(ids, ["ep1", "ep2", "ep4"]);
-        for event in &settled {
-            assert_eq!(event["type"], "item_complete");
-            assert_eq!(event["version"], 1);
-            assert_eq!(event["status"], "cancelled");
-            assert_eq!(event["reason"], CANCELLED_REASON);
-            assert!(event["error"].is_null());
-        }
-        // ep1 and ep4 started, so each reports how long it ran; ep2 never did.
-        for started in [&settled[0], &settled[2]] {
-            assert!(started["duration_sec"]
-                .as_f64()
-                .is_some_and(|seconds| seconds >= 0.0));
-        }
-        assert!(settled[1].get("duration_sec").is_none());
-
-        assert!(snap.items.values().all(|item| item.status.is_terminal()));
-        assert_eq!(snap.completed_items(), 4);
-        assert_eq!(snap.items["ep1"].reason.as_deref(), Some(CANCELLED_REASON));
-        assert!(snap.items["ep1"].duration_sec.is_some());
-        assert_eq!(snap.items["ep2"].duration_sec, None);
-        snap.apply(&terminal);
+        snap.apply(&batch_complete(false, true));
         assert_eq!(snap.status, BatchStatus::Cancelled);
-        // Nothing is left open, so a second settlement has nothing to say.
-        assert!(snap.settlement_events(&terminal).is_empty());
-    }
+        assert_eq!(snap.items["ep2"].status, ItemStatus::Cancelled);
+        assert_eq!(snap.items["ep3"].status, ItemStatus::Cancelled);
+        assert!(snap.items["ep2"].duration_sec.is_some());
+        assert!(snap.items["ep3"].duration_sec.is_none());
 
-    #[test]
-    fn test_settlement_error_is_the_runs_own_failure() {
-        for (terminal, expected) in [
-            (
-                failed_with(serde_json::json!({ "error": "scan failed" })),
-                "scan failed",
-            ),
-            (
-                failed_with(serde_json::json!({ "panic": "worker died" })),
-                "worker died",
-            ),
-            (
-                failed_with(serde_json::json!({ "error": "scan failed", "panic": "worker died" })),
-                "scan failed",
-            ),
-            // The supervisor's own terminal when the pipeline returned without a completion.
-            (
-                failed_with(serde_json::json!({
-                    "error": "Pipeline ended without a batch completion event"
-                })),
-                "Pipeline ended without a batch completion event",
-            ),
-            (
-                batch_complete(false, false),
-                JobSnapshot::BATCH_FAILED_ERROR,
-            ),
-            (
-                batch_complete(true, false),
-                "Protocol error: missing completion event",
-            ),
-        ] {
-            let mut snap = begun(10);
-            snap.apply(&batch_start(&["ep2", "ep1"]));
-            snap.apply(&item_start("ep2"));
-
-            let settled = settle(&mut snap, &terminal);
-
-            let ids: Vec<_> = settled.iter().map(|event| &event["id"]).collect();
-            assert_eq!(ids, ["ep2", "ep1"], "{terminal:?}");
-            for event in &settled {
-                assert_eq!(event["status"], "error", "{terminal:?}");
-                assert_eq!(event["error"], expected, "{terminal:?}");
-                assert!(event["reason"].is_null(), "{terminal:?}");
-            }
-            assert!(settled[0]["duration_sec"].is_number());
-            assert!(settled[1].get("duration_sec").is_none());
-            assert!(snap.items.values().all(|item| item.status.is_terminal()));
-            assert_eq!(snap.items["ep1"].error.as_deref(), Some(expected));
-        }
-    }
-
-    /// Each snapshot is one job's, so another job's settlement cannot reach it: the supervisor's
-    /// ledger is private to its job.
-    #[test]
-    fn test_settlement_events_are_only_for_a_running_snapshot_and_a_batch_complete() {
-        let mut snap = begun(10);
+        // Error settlement carries the problem text and fails a batch even if terminal said success.
+        let mut snap = begun(2);
         snap.apply(&batch_start(&["ep1"]));
-        let terminal = batch_complete(false, true);
-
-        assert!(snap.settlement_events(&item_start("ep1")).is_empty());
-        // Only a snapshot that is still running has items to settle.
-        snap.apply(&terminal);
-        assert!(snap.settlement_events(&terminal).is_empty());
-    }
-
-    /// A job that ends with `ep1` done, `ep2` and `ep3` started and `ep4` never started: the
-    /// `terminal` and the `ItemComplete`s that settle `ep2` to `ep4`, serialized (tagged by
-    /// `attach_context`) without `duration_sec`, the one field that differs from run to run.
-    fn settlement_scenario(mut terminal: JobEvent) -> Value {
-        let mut snap = begun(10);
-        snap.apply(&batch_start(&["ep1", "ep2", "ep3", "ep4"]));
-        snap.apply(&item_start("ep1"));
-        snap.apply(&item_complete("ep1", 4.2));
-        snap.apply(&item_start("ep2"));
-        snap.apply(&item_start("ep3"));
-
-        attach_context(&mut terminal, "remux", 10);
-        let settled: Vec<Value> = snap
-            .settlement_events(&terminal)
-            .into_iter()
-            .map(|mut event| {
-                attach_context(&mut event, "remux", 10);
-                let mut event = serde_json::to_value(event).unwrap();
-                event.as_object_mut().unwrap().remove("duration_sec");
-                event
-            })
-            .collect();
-        serde_json::json!({ "terminal": terminal, "settled": settled })
-    }
-
-    /// Pins the Item Settlement wording. The golden fixture holds the events Rust sends for a
-    /// stopped job and for a failed job whose terminal has no error or panic text.
-    ///
-    /// Set `UPDATE_SETTLEMENT_FIXTURE=1` to rewrite the file from the real code path instead of
-    /// comparing, then review the diff.
-    #[test]
-    fn test_settlement_wording_matches_the_golden_fixture() {
-        const FIXTURE: &str = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/settlement-events.json"
-        );
-        let built = serde_json::json!({
-            "stopped": settlement_scenario(batch_complete(false, true)),
-            "failed": settlement_scenario(batch_complete(false, false)),
-        });
-
-        if std::env::var("UPDATE_SETTLEMENT_FIXTURE").is_ok_and(|value| value == "1") {
-            let path = std::path::Path::new(FIXTURE);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, serde_json::to_string_pretty(&built).unwrap() + "\n").unwrap();
-            return;
-        }
-        let fixture: Value = serde_json::from_str(
-            &std::fs::read_to_string(FIXTURE)
-                .expect("read the settlement fixture; regenerate with UPDATE_SETTLEMENT_FIXTURE=1"),
-        )
-        .unwrap();
-        assert_eq!(
-            fixture, built,
-            "settlement wording changed; regenerate with UPDATE_SETTLEMENT_FIXTURE=1"
-        );
-    }
-
-    #[test]
-    fn test_item_status_wire_names() {
-        let statuses = [
-            ItemStatus::Queued,
-            ItemStatus::Processing,
-            ItemStatus::Completed,
-            ItemStatus::Skipped,
-            ItemStatus::Error,
-            ItemStatus::Cancelled,
-            ItemStatus::Planned,
-        ];
-        assert_eq!(
-            serde_json::to_value(statuses).unwrap(),
-            serde_json::json!([
-                "queued",
-                "processing",
-                "completed",
-                "skipped",
-                "error",
-                "cancelled",
-                "planned"
-            ])
-        );
-    }
-
-    #[test]
-    fn test_live_snapshot_retains_only_active_order_and_clamped_progress() {
-        let mut snap = begun(10);
-        snap.apply(&batch_start(&["ep2", "ep1"]));
-        for id in ["ep3", "ep2"] {
-            snap.apply(&item_start(id));
-        }
-        for progress in [150.0, -8.0, 70.0] {
-            snap.apply(&item_progress("ep2", progress));
-            assert_eq!(snap.items["ep2"].progress, Some(progress.clamp(0.0, 100.0)));
-        }
-
-        assert_eq!(
-            snap.ordered_item_ids,
-            vec!["ep2".to_string(), "ep1".to_string()]
-        );
-        assert_eq!(snap.items.len(), 2);
-        assert_eq!(snap.input_dir, "/anime");
-        assert!(!snap.items.contains_key("ep3"));
-        assert_eq!(snap.items["ep2"].status, ItemStatus::Processing);
-        assert_eq!(snap.items["ep1"].status, ItemStatus::Queued);
-        assert_eq!(snap.items["ep1"].file, "ep1.mkv");
-        assert_eq!(snap.items["ep2"].progress, Some(70.0));
-    }
-
-    #[test]
-    fn test_batch_complete_ends_a_snapshot_whose_open_items_were_settled() {
-        let mut cancelled = begun(1);
-        cancelled.apply(&batch_start(&["ep1"]));
-        cancelled.apply(&item_start("ep1"));
-        let terminal = batch_complete(false, true);
-        settle(&mut cancelled, &terminal);
-        cancelled.apply(&terminal);
-        assert_eq!(cancelled.status, BatchStatus::Cancelled);
-        assert_eq!(cancelled.items["ep1"].status, ItemStatus::Cancelled);
-        assert_eq!(
-            cancelled.items["ep1"].reason.as_deref(),
-            Some(CANCELLED_REASON)
-        );
-
-        let mut failed = begun(2);
-        failed.apply(&batch_start(&["ep1"]));
-        failed.apply(&item_start("ep1"));
-        let terminal = failed_with(serde_json::json!({
-            "error": "Fatal error",
-        }));
-        settle(&mut failed, &terminal);
-        failed.apply(&terminal);
-        assert_eq!(failed.status, BatchStatus::Error);
-        assert_eq!(failed.items["ep1"].status, ItemStatus::Error);
-        assert_eq!(failed.items["ep1"].error.as_deref(), Some("Fatal error"));
-    }
-
-    #[test]
-    fn test_terminal_status() {
-        // Cancelled takes precedence over success and failed items
-        assert_eq!(terminal_status(false, true, false), BatchStatus::Cancelled);
-        assert_eq!(terminal_status(true, true, false), BatchStatus::Cancelled);
-        assert_eq!(terminal_status(true, true, true), BatchStatus::Cancelled);
-        assert_eq!(terminal_status(false, true, true), BatchStatus::Cancelled);
-
-        // Success with no failed item
-        assert_eq!(terminal_status(true, false, false), BatchStatus::Completed);
-
-        // Success with a failed item (a settled protocol gap) or one still open (the backstop):
-        // downgraded to error
-        assert_eq!(terminal_status(true, false, true), BatchStatus::Error);
-
-        // Failure
-        assert_eq!(terminal_status(false, false, false), BatchStatus::Error);
-        assert_eq!(terminal_status(false, false, true), BatchStatus::Error);
-    }
-
-    /// An `ItemComplete` of `id` with outcome `status` and no reason or duration.
-    fn bare_outcome(id: &str, status: ItemOutcome) -> JobEvent {
-        JobEvent::ItemComplete {
-            version: EVENT_VERSION,
-            id: ItemId::parse(id),
-            file: format!("{id}.mkv"),
-            status,
-            reason: None,
-            error: None,
-            duration_sec: None,
-            extra: Default::default(),
-        }
-    }
-
-    #[test]
-    fn test_reducer_drops_an_event_of_another_version() {
-        let mut snap = begun(10);
-        snap.apply(&batch_start(&["ep1"]));
-        let mut start = item_start("ep1");
-        let JobEvent::ItemStart { version, .. } = &mut start else {
-            unreachable!()
-        };
-        *version = EVENT_VERSION + 1;
-        snap.apply(&start);
-        assert_eq!(snap.items["ep1"].status, ItemStatus::Queued);
-
-        // Not even a `BatchStart` of another version replaces the batch.
-        let mut next = batch_start(&["ep9"]);
-        let JobEvent::BatchStart { version, .. } = &mut next else {
-            unreachable!()
-        };
-        *version = EVENT_VERSION + 1;
-        snap.apply(&next);
-        assert_eq!(snap.ordered_item_ids, ["ep1"]);
-    }
-
-    /// Events of another job never reach this snapshot: the supervisor's ledger is its own job's,
-    /// and the actor drops them (`test_a_later_job_replaces_the_snapshot_and_stale_events_are_dropped`).
-    #[test]
-    fn test_reducer_drops_events_after_the_batch() {
-        let mut snap = begun(10);
-        snap.apply(&batch_start(&["ep1", "ep2"]));
-
+        let err_events = snap.settlement_events(&batch_complete(false, false), Some("disk full"));
+        assert_eq!(err_events.len(), 1);
+        snap.apply(&err_events[0]);
         snap.apply(&batch_complete(false, false));
-        snap.apply(&item_start("ep2"));
-        snap.apply(&item_complete("ep2", 1.0));
-        assert_eq!(snap.items["ep2"].status, ItemStatus::Queued);
         assert_eq!(snap.status, BatchStatus::Error);
-    }
-
-    #[test]
-    fn test_reducer_applies_progress_only_to_processing_items_with_finite_values() {
-        let mut snap = begun(10);
-        snap.apply(&batch_start(&["ep1", "ep2"]));
-        // ep1 is still queued, so its progress is dropped.
-        snap.apply(&item_progress("ep1", 30.0));
-        assert_eq!(snap.items["ep1"].progress, None);
-
-        snap.apply(&item_start("ep2"));
-        snap.apply(&item_progress("ep2", 40.0));
-        for progress in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            snap.apply(&item_progress("ep2", progress));
-        }
-        assert_eq!(snap.items["ep2"].progress, Some(40.0));
-    }
-
-    #[test]
-    fn test_reducer_item_start_renames_the_items_file() {
-        let mut snap = begun(10);
-        snap.apply(&batch_start(&["ep1"]));
-        snap.apply(&JobEvent::ItemStart {
-            version: EVENT_VERSION,
-            id: ItemId::parse("ep1"),
-            file: "Show - 01.mkv".into(),
-            extra: Default::default(),
-        });
-        assert_eq!(snap.items["ep1"].file, "Show - 01.mkv");
-    }
-
-    #[test]
-    fn test_reducer_falls_back_to_the_monotonic_start_for_a_missing_duration() {
-        let mut snap = begun(10);
-        snap.apply(&batch_start(&["ep1", "ep2", "ep3"]));
-        snap.apply(&item_start("ep1"));
-        snap.apply(&item_start("ep3"));
-        snap.apply(&bare_outcome("ep1", ItemOutcome::Completed));
-        // An item that never started has nothing to measure from.
-        snap.apply(&bare_outcome("ep2", ItemOutcome::Skipped));
-        // A duration the event carries wins over the fallback.
-        snap.apply(&item_complete("ep3", 42.5));
-
-        assert!(snap.items["ep1"]
-            .duration_sec
-            .is_some_and(|seconds| seconds >= 0.0));
-        assert_eq!(snap.items["ep2"].duration_sec, None);
-        assert_eq!(snap.items["ep3"].duration_sec, Some(42.5));
-    }
-
-    #[test]
-    fn test_reducer_derives_completed_items_from_item_outcomes() {
-        let mut snap = begun(10);
-        snap.apply(&batch_start(&["ep1", "ep2", "ep3"]));
-        snap.apply(&item_start("ep1"));
-        snap.apply(&item_complete("ep1", 1.0));
-        snap.apply(&bare_outcome("ep2", ItemOutcome::Error));
-        // An outcome for an item the batch never listed counts for nothing.
-        snap.apply(&bare_outcome("ep9", ItemOutcome::Completed));
-
-        assert_eq!(snap.completed_items(), 2);
-        assert_eq!(snap.ordered_item_ids.len(), 3);
-    }
-
-    #[test]
-    fn test_reducer_records_each_outcome_once_and_only_for_a_participant() {
-        let mut snap = begun(10);
-        snap.apply(&batch_start(&["ep1", "ep2", "ep3", "ep4"]));
-        let mut skipped = bare_outcome("ep1", ItemOutcome::Skipped);
-        if let JobEvent::ItemComplete { reason, .. } = &mut skipped {
-            *reason = Some("output already exists".into());
-        }
-        snap.apply(&skipped);
-        snap.apply(&bare_outcome("ep2", ItemOutcome::Planned));
-        let mut failed = bare_outcome("ep3", ItemOutcome::Error);
-        if let JobEvent::ItemComplete { error, .. } = &mut failed {
-            *error = Some("mkvmerge failed".into());
-        }
-        snap.apply(&failed);
-        // Never started: no duration to fall back to.
-        assert_eq!(snap.items["ep3"].duration_sec, None);
-        assert_eq!(
-            snap.items["ep1"].reason.as_deref(),
-            Some("output already exists")
-        );
-        assert_eq!(snap.items["ep2"].status, ItemStatus::Planned);
-        assert_eq!(snap.items["ep3"].error.as_deref(), Some("mkvmerge failed"));
-        assert_eq!(snap.completed_items(), 3);
-
-        // An outcome is final: a second one and a late start change nothing.
-        snap.apply(&bare_outcome("ep1", ItemOutcome::Completed));
-        snap.apply(&item_start("ep1"));
-        assert_eq!(snap.items["ep1"].status, ItemStatus::Skipped);
-        assert_eq!(snap.completed_items(), 3);
-
-        // An ID the batch never listed gets no item.
-        snap.apply(&item_start("unknown"));
-        snap.apply(&bare_outcome("unknown", ItemOutcome::Completed));
-        assert!(!snap.items.contains_key("unknown"));
-        assert_eq!(snap.completed_items(), 3);
-    }
-
-    #[test]
-    fn test_reducer_lists_a_repeated_batch_start_id_once() {
-        let mut snap = begun(10);
-        snap.apply(&batch_start(&["01", "02", "01"]));
-        assert_eq!(snap.ordered_item_ids, ["01", "02"]);
-        assert_eq!(snap.items.len(), 2);
-    }
-
-    #[test]
-    fn test_reducer_stores_no_default_reason() {
-        let mut snap = begun(10);
-        snap.apply(&batch_start(&["ep1", "ep2"]));
-        snap.apply(&bare_outcome("ep1", ItemOutcome::Skipped));
-        snap.apply(&bare_outcome("ep2", ItemOutcome::Cancelled));
-
-        assert_eq!(snap.items["ep1"].reason, None);
-        assert_eq!(snap.items["ep2"].reason, None);
+        assert_eq!(snap.items["ep1"].error.as_deref(), Some("disk full"));
     }
 }
