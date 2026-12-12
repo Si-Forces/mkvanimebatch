@@ -5,30 +5,42 @@ component TrafficLight inherits ClickArea {
     in property <color> fill;
     in property <color> glyph-color;
     in property <string> glyph;
-    in property <bool> lit;
+    in property <float> reveal;
+    out property <bool> active: self.hovered || self.focused;
 
-    width: 14px;
-    height: 14px;
-    border-radius: 7px;
+    // Keep the hit area still as the light grows and compresses.
+    width: 22px;
+    height: 22px;
+    border-radius: 11px;
+    background: active ? root.fill.transparentize(80%) : transparent;
+    animate background { duration: 140ms; easing: ease-out; }
 
     Rectangle {
-        border-radius: 7px;
-        background: root.hovered ? root.fill.brighter(0.12) : root.fill;
+        width: root.pressed ? 12px : root.active ? 16px : 14px;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: root.pressed ? root.fill.darker(0.18) : root.fill;
+        animate width, background {
+            duration: root.pressed ? 65ms : 150ms;
+            easing: ease-out;
+        }
         border-width: 0.5px;
         border-color: #00000038;
 
         Path {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: 8px;
-            height: 8px;
+            width: parent.width * (0.45 + 0.2 * root.reveal);
+            height: self.width;
             viewbox-width: 8;
             viewbox-height: 8;
             commands: root.glyph;
             stroke: root.glyph-color;
             stroke-width: 1.8px;
             stroke-line-cap: round;
-            opacity: root.lit ? 1 : 0;
+            opacity: root.reveal;
             accessible-role: none;
         }
     }
@@ -61,6 +73,7 @@ component ThemeButton inherits ClickArea {
 }
 
 export component TitleBar inherits Rectangle {
+    in property <bool> maximized;
     callback close();
     callback minimize();
     callback toggle-maximize();
@@ -82,18 +95,18 @@ export component TitleBar inherits Rectangle {
     }
 
     HorizontalLayout {
-        x: 14px;
+        x: 10px;
         y: (parent.height - self.height) / 2;
         width: self.preferred-width;
-        height: 14px;
-        spacing: 8px;
-        property <bool> lit: close-button.hovered || minimize-button.hovered || maximize-button.hovered;
+        height: 22px;
+        property <float> reveal: close-button.active || minimize-button.active || maximize-button.active ? 1 : 0;
+        animate reveal { duration: 130ms; easing: ease-out; }
 
         close-button := TrafficLight {
             fill: #ff5f57;
             glyph-color: #500000eb;
             glyph: "M2 2l4 4M6 2L2 6";
-            lit: parent.lit;
+            reveal: parent.reveal;
             accessible-label: "Close window";
             clicked => { root.close(); }
         }
@@ -101,16 +114,16 @@ export component TitleBar inherits Rectangle {
             fill: #febc2e;
             glyph-color: #643200eb;
             glyph: "M1.6 4h4.8";
-            lit: parent.lit;
+            reveal: parent.reveal;
             accessible-label: "Minimize window";
             clicked => { root.minimize(); }
         }
         maximize-button := TrafficLight {
             fill: #28c840;
             glyph-color: #004600eb;
-            glyph: "M4 1.6v4.8M1.6 4h4.8";
-            lit: parent.lit;
-            accessible-label: "Maximize window";
+            glyph: root.maximized ? "M1 3.2h2.2V1M7 4.8H4.8V7" : "M3.5 1.5h-2v2M4.5 6.5h2v-2";
+            reveal: parent.reveal;
+            accessible-label: root.maximized ? "Restore window" : "Maximize window";
             clicked => { root.toggle-maximize(); }
         }
     }
