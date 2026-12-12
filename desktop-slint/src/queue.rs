@@ -119,20 +119,7 @@ pub(crate) fn map_rows(
         .collect()
 }
 
-fn crumbs(crumbs: &[String]) -> (String, String) {
-    match crumbs.split_last() {
-        Some((end, lead)) => (
-            lead.iter()
-                .map(|c| format!("{c}{CRUMB_SEPARATOR}"))
-                .collect(),
-            end.clone(),
-        ),
-        None => (String::new(), String::new()),
-    }
-}
-
 pub(crate) fn map_head(view: &ModeView, filter: QueueFilter) -> QueueHead {
-    let (crumbs_lead, crumbs_end) = crumbs(&view.crumbs);
     let card = match &view.scan {
         // A rescan of the folder on screen (every Run forces one) keeps its rows.
         ScanView::Scanning { directory }
@@ -141,7 +128,7 @@ pub(crate) fn map_head(view: &ModeView, filter: QueueFilter) -> QueueHead {
             None
         }
         ScanView::Scanning { .. } => Some((SCANNING_TITLE, SCANNING_TEXT, "", true)),
-        ScanView::Failed => Some((FAILED_TITLE, FAILED_TEXT, FAILED_ACTION, false)),
+        ScanView::Failed { .. } => Some((FAILED_TITLE, FAILED_TEXT, FAILED_ACTION, false)),
         ScanView::Idle => view
             .empty
             .as_ref()
@@ -157,8 +144,12 @@ pub(crate) fn map_head(view: &ModeView, filter: QueueFilter) -> QueueHead {
     };
     QueueHead {
         title: view.title.as_str().into(),
-        crumbs_lead: crumbs_lead.into(),
-        crumbs_end: crumbs_end.into(),
+        crumbs: if view.crumbs.len() > 1 {
+            view.crumbs.join(CRUMB_SEPARATOR).into()
+        } else {
+            SharedString::default()
+        },
+        directory: view.directory.as_deref().unwrap_or_default().into(),
         filter,
         filter_empty: !card_shown && none_match && !view.rows.is_empty(),
         card_shown,

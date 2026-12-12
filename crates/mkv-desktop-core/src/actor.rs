@@ -200,7 +200,9 @@ pub enum ScanView {
     Scanning {
         directory: String,
     },
-    Failed,
+    Failed {
+        directory: String,
+    },
 }
 
 type Reply = oneshot::Sender<Result<bool, String>>;
@@ -366,13 +368,20 @@ impl ModeState {
         let batch = job.and_then(|(job, started_at)| batch(job, started_at, now));
         let directory = self.queue.directory();
         let directory_str = directory.map(DirectoryIdentity::as_str);
+        // A scan can fail while the queue still belongs to the last successful scan.
+        let header_dir = match &self.scan {
+            ScanView::Idle => directory_str,
+            ScanView::Scanning { directory } | ScanView::Failed { directory } => {
+                Some(directory.as_str())
+            }
+        };
         ModeView {
             directory: directory.cloned(),
             scan: self.scan.clone(),
             draft: self.draft.clone(),
             outcome: self.outcome,
-            title: list_title(directory_str),
-            crumbs: list_crumbs(directory_str),
+            title: list_title(header_dir),
+            crumbs: list_crumbs(header_dir),
             count_text: count_text(&self.scan, &rows, batch.as_ref()),
             clock: batch_clock(batch.as_ref()),
             progress: progress_segments(&rows, batch.as_ref()),
@@ -836,27 +845,27 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         if self.state(mode).token != token {
             return self.reply_scan(reply, Ok(false));
         }
+        let ScanView::Scanning { directory } = std::mem::take(&mut self.mode(mode).scan) else {
+            // Stop already cleared this preflight scan.
+            return self.reply_scan(reply, Ok(false));
+        };
         if overtaken {
-            self.mode(mode).scan = ScanView::Idle;
             self.touch(mode);
             return self.reply_scan(reply, Ok(false));
         }
         if job_runs {
-            self.mode(mode).scan = ScanView::Idle;
             self.touch(mode);
             return self.reply_scan(reply, Err(SCAN_REFUSED.into()));
         }
 
         let answer = match result {
             Ok((manifest, dir)) => {
-                let state = self.mode(mode);
-                state.queue.accept(manifest, dir);
-                state.scan = ScanView::Idle;
+                self.mode(mode).queue.accept(manifest, dir);
                 self.clear_snapshot(mode);
                 Ok(true)
             }
             Err(error) => {
-                self.mode(mode).scan = ScanView::Failed;
+                self.mode(mode).scan = ScanView::Failed { directory };
                 let line = scan_failure_line(&error);
                 self.log(mode, &[line]);
                 Ok(false)

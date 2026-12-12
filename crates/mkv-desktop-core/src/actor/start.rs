@@ -58,8 +58,14 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             return self.answer_run(mode, reply, Err(RUN_BUSY.into()));
         }
         let state = self.mode(mode);
-        if matches!(state.scan, ScanView::Scanning { .. }) {
-            return self.answer_run(mode, reply, Err(RUN_SCANNING.into()));
+        match state.scan {
+            ScanView::Idle => {}
+            ScanView::Scanning { .. } => {
+                return self.answer_run(mode, reply, Err(RUN_SCANNING.into()))
+            }
+            ScanView::Failed { .. } => {
+                return self.answer_run(mode, reply, Err(INSPECTION_FAILED.into()))
+            }
         }
         let unflagged = state.draft.invalid.take().is_some();
         let request = match state.draft.request(mode) {

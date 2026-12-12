@@ -178,9 +178,25 @@ fn queue_scan_selection_filter_and_inspector_flow() {
     };
     assert!(!crate::queue::map_head(&view, QueueFilter::All).card_shown);
     view.scan = ScanView::Scanning {
-        directory: "/other".into(),
+        directory: "/media/Season 2".into(),
     };
     assert!(crate::queue::map_head(&view, QueueFilter::All).card_shown);
+
+    // A failed scan changes the displayed path without changing the queue identity used by the picker.
+    rt.block_on(core.dispatch(Intent::ScanDirectory {
+        mode: PipelineMode::Remux,
+        path: "/media/Season 2".into(),
+        no_cache: false,
+    }))
+    .unwrap();
+    publisher.flush();
+    let head = app.get_remux_head();
+    assert!(head.card_shown);
+    assert_eq!(head.crumbs, "media › Season 2");
+    assert_eq!(head.directory, "/anime");
+    let controls = app.get_remux_controls();
+    assert!(controls.run_disabled);
+    assert_eq!(controls.run_label, "Run remux");
 }
 
 #[test]

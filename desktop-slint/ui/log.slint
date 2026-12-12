@@ -1,5 +1,5 @@
 // Run Log toggle, error badge, and floating log drawer.
-import { ClickArea, GlassPane, Surface, Theme } from "theme.slint";
+import { Caption, ClickArea, GlassPane, Surface, Theme } from "theme.slint";
 import { LinkButton } from "queue.slint";
 import { ListView } from "std-widgets.slint";
 
@@ -21,10 +21,10 @@ export component LogToggle inherits ClickArea {
 
     width: row.preferred-width + 28px;
     height: 36px;
-    border-radius: self.height / 2;
-    background: Theme.field;
+    border-radius: 9px;
+    background: open ? Theme.accent-soft : self.hovered ? Theme.hover : Theme.field;
     border-width: 1px;
-    border-color: Theme.edge;
+    border-color: open ? Theme.accent-ring : Theme.edge;
     accessible-label: "Log";
     accessible-description: badge.description;
 
@@ -43,10 +43,9 @@ export component LogToggle inherits ClickArea {
             commands: "M4 6h16M4 12h16M4 18h10";
             accessible-role: none;
         }
-        Text {
+        Caption {
             text: "Log";
             color: Theme.fg;
-            font-size: 12px;
             font-weight: 600;
             vertical-alignment: center;
             accessible-role: none;
@@ -57,11 +56,11 @@ export component LogToggle inherits ClickArea {
             height: count.preferred-height + 2px;
             border-radius: self.height / 2;
             background: Theme.err;
-            count := Text {
+            count := Caption {
                 text: root.badge.count;
                 wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                 color: Theme.err-fg;
-                font-size: 10px;
+                font-size: 11px;
                 font-weight: 600;
                 horizontal-alignment: center;
                 vertical-alignment: center;

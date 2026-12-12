@@ -1,5 +1,5 @@
 // Bottom job controls, progress bar, telemetry sparklines, and confirmation dialog.
-import { ClickArea, GlassPane, Surface, Theme } from "theme.slint";
+import { Caption, ClickArea, GlassPane, Surface, Theme } from "theme.slint";
 
 export enum StatusTone { idle, running, success, error, cancelled }
 
@@ -43,17 +43,16 @@ export enum CapKind { accent, run, stop }
 export component CapButton inherits ClickArea {
     in property <string> text;
     in property <CapKind> kind: accent;
-    property <color> ink: kind == CapKind.run ? Theme.run-fg : kind == CapKind.stop ? Theme.err-fg : Theme.accent-fg;
-    property <color> fill: kind == CapKind.run ? Theme.run : kind == CapKind.stop ? Theme.err : Theme.accent;
+    property <color> ink: !self.enabled ? Theme.mute : kind == CapKind.stop ? Theme.err-fg : Theme.accent-fg;
+    property <color> fill: kind == CapKind.stop ? Theme.err : Theme.accent;
 
     width: row.preferred-width + 36px;
     height: 36px;
-    border-radius: self.height / 2;
-    background: fill;
-    opacity: self.enabled ? 1 : Theme.disabled-opacity;
+    border-radius: 9px;
+    background: !self.enabled ? Theme.sel : self.hovered ? fill.brighter(0.10) : fill;
     drop-shadow-offset-y: 2px;
     drop-shadow-blur: 8px;
-    drop-shadow-color: Theme.cap-shadow;
+    drop-shadow-color: self.enabled ? Theme.cap-shadow : transparent;
     accessible-label: text;
 
     row := HorizontalLayout {
@@ -92,18 +91,17 @@ export component PillButton inherits ClickArea {
 
     width: label.preferred-width + 30px;
     height: 36px;
-    border-radius: self.height / 2;
-    background: Theme.field;
+    border-radius: 9px;
+    background: self.enabled && self.hovered ? Theme.hover : Theme.field;
     opacity: self.enabled ? 1 : Theme.disabled-opacity;
     border-width: 1px;
     border-color: Theme.edge;
     accessible-label: text;
 
-    label := Text {
+    label := Caption {
         text: root.text;
         wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
         color: Theme.fg;
-        font-size: 12px;
         font-weight: 600;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -179,17 +177,15 @@ component TelItem inherits HorizontalLayout {
     VerticalLayout {
         alignment: center;
         horizontal-stretch: 0;
-        Text {
+        Caption {
             text: root.label;
             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.mute;
-            font-size: 11px;
         }
-        Text {
+        Caption {
             text: root.value;
             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.fg;
-            font-size: 12px;
             font-weight: 600;
         }
     }
@@ -205,7 +201,7 @@ export component BottomBar inherits Rectangle {
     callback stop();
 
     property <bool> wide: root.width >= 900px;
-    height: 57px;
+    height: 61px;
 
     Rectangle {
         y: 0;
@@ -214,8 +210,9 @@ export component BottomBar inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-top: 9px;
-        padding-bottom: 8px;
+        x: 0;
+        padding-top: 11px;
+        padding-bottom: 10px;
         padding-left: 14px;
         padding-right: 14px;
         spacing: root.wide ? 18px : 12px;
@@ -242,20 +239,18 @@ export component BottomBar inherits Rectangle {
             spacing: 5px;
             HorizontalLayout {
                 spacing: 8px;
-                Text {
+                Caption {
                     text: root.progress.count-text;
                     wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                     color: Theme.fg;
-                    font-size: 12px;
                     font-weight: 700;
                     overflow: elide;
                     horizontal-stretch: 1;
                 }
-                Text {
+                Caption {
                     text: root.progress.clock;
                     wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                     color: Theme.mute;
-                    font-size: 12px;
                 }
             }
             ProgressStack {
@@ -265,17 +260,15 @@ export component BottomBar inherits Rectangle {
 
         if root.wide: VerticalLayout {
             alignment: center;
-            Text {
+            Caption {
                 text: root.workers;
                 wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                 color: Theme.mute;
-                font-size: 11px;
             }
-            Text {
+            Caption {
                 text: root.io-jobs;
                 wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                 color: Theme.mute;
-                font-size: 11px;
             }
         }
 
@@ -383,7 +376,6 @@ export component ConfirmDialog inherits Rectangle {
                             }
                         }
                         text: root.texts.confirm;
-                        kind: CapKind.accent;
                         clicked => { root.answered(true); }
                     }
                 }
