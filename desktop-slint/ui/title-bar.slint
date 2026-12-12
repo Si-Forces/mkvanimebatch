@@ -9,9 +9,9 @@ component TrafficLight inherits ClickArea {
     out property <bool> active: self.hovered || self.focused;
 
     // Keep the hit area still as the light grows and compresses.
-    width: 22px;
-    height: 22px;
-    border-radius: 11px;
+    width: 18px;
+    height: 18px;
+    border-radius: 9px;
     background: active ? root.fill.transparentize(80%) : transparent;
     animate background { duration: 140ms; easing: ease-out; }
 
@@ -95,10 +95,12 @@ export component TitleBar inherits Rectangle {
     }
 
     HorizontalLayout {
-        x: 10px;
+        x: 12px;
         y: (parent.height - self.height) / 2;
         width: self.preferred-width;
-        height: 22px;
+        height: self.preferred-height;
+        // Leave the title bar draggable and double-clickable between buttons.
+        spacing: 4px;
         property <float> reveal: close-button.active || minimize-button.active || maximize-button.active ? 1 : 0;
         animate reveal { duration: 130ms; easing: ease-out; }
 

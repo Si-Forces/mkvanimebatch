@@ -598,12 +598,12 @@ pub fn controls(mode: PipelineMode, view: &ModeView, hold: &Hold) -> Controls {
         (false, None) => StatusPill::IDLE,
     };
     Controls {
-        run_label: if has_items {
+        run_label: if has_items && view.scan == ScanView::Idle {
             format!("{verb} {name} · {}", view.selected_count)
         } else {
             format!("{verb} {name}")
         },
-        run_disabled: hold.busy || scanning || unticked,
+        run_disabled: hold.busy || view.scan != ScanView::Idle || unticked,
         owns,
         stop_label: if owns && hold.stopping {
             "Stopping…"

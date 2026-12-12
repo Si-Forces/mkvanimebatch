@@ -43,17 +43,16 @@ export enum CapKind { accent, run, stop }
 export component CapButton inherits ClickArea {
     in property <string> text;
     in property <CapKind> kind: accent;
-    property <color> ink: kind == CapKind.stop ? Theme.err-fg : Theme.accent-fg;
+    property <color> ink: !self.enabled ? Theme.mute : kind == CapKind.stop ? Theme.err-fg : Theme.accent-fg;
     property <color> fill: kind == CapKind.stop ? Theme.err : Theme.accent;
 
     width: row.preferred-width + 36px;
     height: 36px;
     border-radius: 9px;
-    background: self.enabled && self.hovered ? fill.brighter(0.10) : fill;
-    opacity: self.enabled ? 1 : Theme.disabled-opacity;
+    background: !self.enabled ? Theme.sel : self.hovered ? fill.brighter(0.10) : fill;
     drop-shadow-offset-y: 2px;
     drop-shadow-blur: 8px;
-    drop-shadow-color: Theme.cap-shadow;
+    drop-shadow-color: self.enabled ? Theme.cap-shadow : transparent;
     accessible-label: text;
 
     row := HorizontalLayout {

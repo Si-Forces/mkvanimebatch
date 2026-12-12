@@ -194,6 +194,9 @@ fn queue_scan_selection_filter_and_inspector_flow() {
     assert!(head.card_shown);
     assert_eq!(head.crumbs, "media › Season 2");
     assert_eq!(head.directory, "/anime");
+    let controls = app.get_remux_controls();
+    assert!(controls.run_disabled);
+    assert_eq!(controls.run_label, "Run remux");
 }
 
 #[test]
