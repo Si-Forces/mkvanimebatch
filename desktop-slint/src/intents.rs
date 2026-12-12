@@ -206,11 +206,7 @@ pub(crate) fn wire(
         // apply only to the folder and episode it was opened for.
         let shown_episode = |app: &App| {
             let head = app.get_remux_head();
-            (
-                head.crumbs_lead,
-                head.crumbs_end,
-                app.get_remux_inspector().id,
-            )
+            (!head.card_shown).then_some((head.directory, head.inspected))
         };
         let episode = shown_episode(&app);
         s.runtime.clone().spawn_blocking(move || {
