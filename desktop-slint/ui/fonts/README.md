@@ -2,8 +2,9 @@
 
 The desktop app embeds four variable TrueType fonts through `app.slint` (Q108).
 Inter handles small labels and details, Onest handles body text and headings, Unbounded
-sets episode numbers, and JetBrains Mono sets logs and paths. All include a `wght` axis.
-Inter also includes an `opsz` axis. The UI relies on its default optical size.
+sets episode numbers, and JetBrains Mono sets the log, folder fields and episode errors.
+All include a `wght` axis. Inter also includes an `opsz` axis.
+The UI relies on its default optical size.
 Each package ships the four SIL Open Font License 1.1 texts (`OFL-*.txt`).
 
 The files come from [google/fonts](https://github.com/google/fonts) at commit

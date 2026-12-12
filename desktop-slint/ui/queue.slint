@@ -372,6 +372,7 @@ component Chip inherits ClickArea {
     background: on ? Theme.accent : self.hovered ? Theme.hover : Theme.field;
     border-width: 1px;
     border-color: on ? Theme.accent : self.hovered ? Theme.accent-ring : Theme.sep;
+    accessible-role: radio-button;
     accessible-checkable: true;
     accessible-checked: on;
     accessible-label: label + " " + count;
