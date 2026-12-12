@@ -1,5 +1,5 @@
 // Frameless window title bar: traffic lights, drag area, brand mark, and theme toggle.
-import { ClickArea, Theme } from "theme.slint";
+import { Caption, ClickArea, Theme } from "theme.slint";
 
 component TrafficLight inherits ClickArea {
     in property <color> fill;
@@ -143,10 +143,9 @@ export component TitleBar inherits Rectangle {
                 horizontal-alignment: center;
                 accessible-role: none;
             }
-            Text {
+            Caption {
                 text: "by Sifahaz";
                 color: Theme.mute;
-                font-size: 11px;
                 horizontal-alignment: center;
                 accessible-role: none;
             }

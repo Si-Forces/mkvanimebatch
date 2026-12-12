@@ -206,7 +206,7 @@ fn spawn_core(
 async fn test_scan_queue_selection_assignment_and_inspector() {
     let inspector = FakeInspector::default()
         .with("/anime", manifest_of(&["ep1", "ep2", "ep3"]))
-        .with_error("/bad", "permission denied");
+        .with_error("/media/Season 2", "permission denied");
     let (core, _pub) = spawn_core(inspector, FakeLauncher::default(), FakeSampler::default());
 
     assert_eq!(
@@ -280,17 +280,21 @@ async fn test_scan_queue_selection_assignment_and_inspector() {
         .await
         .is_err());
 
-    // Failed scan marks Failed and writes to the mode's Run Log.
+    // Failure names the attempted folder while preserving the last successful queue.
     assert_eq!(
         core.dispatch(Intent::ScanDirectory {
             mode: REMUX,
-            path: "/bad".into(),
+            path: "/media/Season 2".into(),
             no_cache: false,
         })
         .await,
         Ok(false)
     );
-    assert_eq!(core.state().await.unwrap().remux.scan, ScanView::Failed);
+    let failed = core.state().await.unwrap().remux;
+    assert!(matches!(failed.scan, ScanView::Failed { .. }));
+    assert_eq!(failed.title, "Season 2");
+    assert_eq!(failed.crumbs, ["media", "Season 2"]);
+    assert_eq!(failed.directory.as_deref(), Some("/anime"));
     let log = core.log(REMUX).await.unwrap();
     assert!(log.lines.last().unwrap().text.contains("permission denied"));
 

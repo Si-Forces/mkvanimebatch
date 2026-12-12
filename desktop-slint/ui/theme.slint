@@ -16,43 +16,38 @@ export global Theme {
     callback toggle();
 
     out property <length> window-radius: 14px;
-    out property <length> pane-radius: 22px;
+    out property <length> pane-radius: 16px;
     out property <float> disabled-opacity: 0.75;
 
-    // Wallpaper gradients.
-    out property <color> wall-a: dark ? #1c3d57 : #bfe3ff;
-    out property <color> wall-b: dark ? #3d1f57 : #f3cfff;
-    out property <color> wall-c: dark ? #113d34 : #cff7e8;
-    out property <color> wall-base: dark ? #0b0e13 : #e8edf4;
-
     // Surfaces.
-    out property <color> bg: dark ? #13171b : #f0f3f5;
-    out property <color> side: dark ? #22283275 : #ffffff6b;
-    out property <color> panel: dark ? #22283285 : #ffffff85;
-    out property <color> content: dark ? #12161c94 : #ffffffa3;
-    out property <color> head: dark ? #161b22f0 : #f8fafcf0;
-    out property <color> float: dark ? #1a1f27f2 : #fafbfdf2;
-    out property <color> float-glass: dark ? #1a1f27b8 : #fafbfdb8;
+    out property <color> bg: dark ? #111722 : #fafbfd;
+    out property <color> side: dark ? #191f2c : #f1f5fa;
+    out property <color> panel: dark ? #161d29 : #f6f8fc;
+    out property <color> content: dark ? #101621 : #ffffff;
+    out property <color> glow: dark ? #133239 : #e0f8f5;
+    out property <color> head: dark ? #1b2331 : #f0f4f8;
+    out property <color> float: dark ? #1a202d : #fafbfd;
+    out property <color> float-glass: float.transparentize(12%);
     out property <color> dim: #080c1252;
-    out property <color> field: dark ? #ffffff12 : #ffffff99;
-    out property <color> sel: dark ? #ffffff1a : #6e7a9129;
-    out property <color> edge: dark ? #ffffff21 : #ffffffb3;
+    out property <color> field: dark ? #ffffff0e : #ffffff;
+    out property <color> sel: dark ? #ffffff12 : #35567a12;
+    out property <color> edge: dark ? #ffffff24 : #293a541f;
     out property <color> shadow: dark ? #00000080 : #1e2a4024;
-    out property <color> cap-shadow: #00000024;
+    out property <color> cap-shadow: #09203d1f;
 
     // Text and borders.
-    out property <color> fg: dark ? #e8edf2 : #121820;
-    out property <color> mute: dark ? #b0bbc5 : #3f4a56;
-    out property <color> path: dark ? #c3cdd6 : #2f3b47;
-    out property <color> sep: dark ? #ffffff33 : #14203033;
-    out property <color> line: dark ? #ffffff17 : #1420301a;
+    out property <color> fg: dark ? #eff3fc : #182338;
+    out property <color> mute: dark ? #a5b2c8 : #52617a;
+    out property <color> path: dark ? #bcc7da : #43546a;
+    out property <color> sep: dark ? #ffffff22 : #20345022;
+    out property <color> line: dark ? #ffffff16 : #2034501a;
     out property <color> hover: dark ? #ffffff0f : #6e7a911a;
 
     // Accents and status tones.
-    out property <color> accent: dark ? #4cc7ad : #0b6956;
+    out property <color> accent: dark ? #56dec6 : #007566;
     out property <color> accent-fg: dark ? #06201a : #ffffff;
-    out property <color> accent-soft: dark ? #4cc7ad29 : #0b695624;
-    out property <color> accent-ring: dark ? #4cc7ad73 : #0b695661;
+    out property <color> accent-soft: dark ? #39dec51a : #00998213;
+    out property <color> accent-ring: dark ? #4cc7ad61 : #00756647;
     out property <color> ok: dark ? #4fc98a : #196943;
     out property <color> ok-soft: dark ? #4fc98a24 : #1969431f;
     out property <color> warn: dark ? #e6a840 : #884f00;
@@ -62,8 +57,6 @@ export global Theme {
     out property <color> info: dark ? #85b8ea : #265e9c;
     out property <color> info-soft: dark ? #85b8ea24 : #265e9c1f;
     out property <color> done: dark ? #bda9ee : #6b45b5;
-    out property <color> run: dark ? #3cc8e6 : #0b7f99;
-    out property <color> run-fg: dark ? #04222b : #ffffff;
 }
 
 // Skia clears its text layout cache when it creates the window surface, after the first layout
@@ -72,6 +65,12 @@ export global Theme {
 // bumps it once after the first frame, so those bindings measure again.
 export global Surface {
     in property <int> epoch;
+}
+
+export component Caption inherits Text {
+    font-family: "Inter";
+    font-size: 12px;
+    font-weight: 450;
 }
 
 export component ClickArea inherits Rectangle {

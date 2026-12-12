@@ -1,8 +1,9 @@
 // Main Slint desktop window.
+import "fonts/Inter-opsz-wght.ttf";
 import "fonts/Onest-wght.ttf";
 import "fonts/Unbounded-wght.ttf";
 import "fonts/JetBrainsMono-wght.ttf";
-import { ClickArea, Surface, Theme } from "theme.slint";
+import { Caption, ClickArea, Surface, Theme } from "theme.slint";
 import { TitleBar } from "title-bar.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Mode, QueueCounts, QueueFilter, QueueHead, QueuePane, QueueRow, RowMark, RowTone } from "queue.slint";
@@ -16,19 +17,19 @@ export { Theme, Surface, Inspector, LibraryItem, Mode, QueueCounts, QueueFilter,
 component ModeTab inherits Rectangle {
     in property <string> title;
     in property <string> subtitle;
-    in property <string> icon;
+    in property <image> icon;
     in property <bool> active;
     in property <JobControls> controls;
     callback clicked();
     callback settings();
 
-    height: max(44px, texts.preferred-height + 14px);
+    height: max(52px, texts.preferred-height + 12px);
     border-radius: 8px;
-    background: active ? Theme.sel : transparent;
+    background: active ? Theme.accent-soft : transparent;
 
     Rectangle {
         border-radius: parent.border-radius;
-        background: tab-area.hovered || gear.hovered ? Theme.hover : transparent;
+        background: tab-area.hovered ? Theme.hover : transparent;
     }
 
     tab-area := ClickArea {
@@ -36,6 +37,8 @@ component ModeTab inherits Rectangle {
         width: parent.width - gear.width - 4px;
         border-radius: parent.border-radius;
         accessible-role: tab;
+        accessible-item-selectable: true;
+        accessible-item-selected: root.active;
         accessible-label: root.title;
         clicked => { root.clicked(); }
     }
@@ -51,35 +54,31 @@ component ModeTab inherits Rectangle {
         x: 0;
         width: tab-area.width;
         padding-left: 8px;
-        padding-right: 8px;
         spacing: 10px;
-        Path {
+        Image {
             y: (parent.height - self.height) / 2;
-            width: 16px;
-            height: 16px;
-            viewbox-width: 24;
-            viewbox-height: 24;
-            stroke: Theme.fg;
-            stroke-width: 1.4px;
-            stroke-line-cap: round;
-            commands: root.icon;
+            width: 18px;
+            height: 18px;
+            source: root.icon;
+            colorize: root.active ? Theme.accent : Theme.mute;
             accessible-role: none;
         }
         texts := VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
+            spacing: 2px;
             Text {
                 text: root.title;
                 wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                color: Theme.fg;
-                font-weight: 500;
+                color: root.active ? Theme.accent : Theme.fg;
+                font-weight: 650;
+                font-size: 14px;
                 overflow: elide;
                 accessible-role: none;
             }
-            Text {
+            Caption {
                 text: root.subtitle;
                 color: Theme.mute;
-                font-size: 11px;
                 wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                 accessible-role: none;
             }
@@ -96,11 +95,10 @@ component SideHeading inherits VerticalLayout {
     padding-left: 8px;
     padding-right: 8px;
     padding-bottom: 4px;
-    Text {
+    Caption {
         text: root.text;
         wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
         color: Theme.mute;
-        font-size: 11px;
         font-weight: 600;
         letter-spacing: 0.77px;
     }
@@ -111,14 +109,25 @@ component OpenFolderNav inherits ClickArea {
     border-radius: 8px;
     background: self.hovered && self.enabled ? Theme.hover : transparent;
     opacity: self.enabled ? 1 : Theme.disabled-opacity;
-    accessible-label: "+ Open folder…";
-    Text {
-        x: 8px;
-        text: "+ Open folder…";
-        color: Theme.mute;
-        font-weight: 500;
-        vertical-alignment: center;
-        accessible-role: none;
+    accessible-label: "Open folder…";
+    HorizontalLayout {
+        padding-left: 8px;
+        spacing: 10px;
+        Image {
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            source: @image-url("folder-add.svg");
+            colorize: Theme.accent;
+            accessible-role: none;
+        }
+        Text {
+            text: "Open folder…";
+            color: Theme.accent;
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
     }
 }
 
@@ -131,7 +140,7 @@ export component App inherits Window {
     no-frame: true;
     icon: @image-url("../icons/128x128.png");
     in property <bool> rounded: true;
-    background: rounded && !root.maximized ? transparent : Theme.wall-base;
+    background: rounded && !root.maximized ? transparent : Theme.bg;
     resize-border-width: root.maximized ? 0px : 6px;
     default-font-family: "Onest";
     default-font-size: 13px;
@@ -239,14 +248,13 @@ export component App inherits Window {
 
     property <[LibraryItem]> library: root.mode == Mode.remux ? root.remux-library : root.extract-library;
     property <length> side-width: root.width >= 1180px ? 220px : root.width >= 980px ? 200px : 196px;
-    property <length> insp-width: root.width >= 1180px ? 320px : root.width >= 980px ? 280px : 248px;
+    property <bool> show-inspector: !(root.mode == Mode.remux ? root.remux-head : root.extract-head).card-shown;
+    property <length> insp-width: !root.show-inspector ? 0px : root.width >= 1180px ? 320px : root.width >= 980px ? 280px : 248px;
     property <length> queue-width: max(0px, root.width - root.side-width - root.insp-width);
 
     Rectangle {
         x: 0;
         y: 0;
-        width: root.width;
-        height: root.height;
         border-radius: root.maximized || !root.rounded ? 0px : Theme.window-radius;
         clip: true;
 
@@ -276,42 +284,7 @@ export component App inherits Window {
                 reject
             }
 
-            // Wallpaper and pane background tints.
-            Rectangle {
-                background: Theme.wall-base;
-                Rectangle {
-                    property <length> cx: parent.width * 0.58;
-                    property <length> cy: parent.height * 0.42;
-                    background: @radial-gradient(ellipse 760px 520px at self.cx self.cy, Theme.wall-c 0%, Theme.wall-c.transparentize(100%) 62%);
-                }
-                Rectangle {
-                    background: @radial-gradient(ellipse 900px 620px at parent.width parent.height, Theme.wall-b 0%, Theme.wall-b.transparentize(100%) 58%);
-                }
-                Rectangle {
-                    property <length> cx: parent.width * 0.06;
-                    background: @radial-gradient(ellipse 1100px 700px at self.cx 0px, Theme.wall-a 0%, Theme.wall-a.transparentize(100%) 60%);
-                }
-                Rectangle {
-                    x: 0; y: 0; height: title-bar.height;
-                    background: Theme.side;
-                }
-                Rectangle {
-                    x: 0; y: title-bar.height; width: root.side-width; height: panes.height;
-                    background: Theme.side;
-                }
-                Rectangle {
-                    x: root.side-width; y: title-bar.height; width: root.queue-width; height: panes.height;
-                    background: Theme.content;
-                }
-                Rectangle {
-                    x: parent.width - root.insp-width; y: title-bar.height; width: root.insp-width; height: panes.height;
-                    background: Theme.panel;
-                }
-                Rectangle {
-                    x: 0; y: parent.height - bottom-bar.height; height: bottom-bar.height;
-                    background: Theme.side;
-                }
-            }
+            Rectangle { background: Theme.bg; }
 
             title-bar := TitleBar {
                 x: 0;
@@ -328,19 +301,20 @@ export component App inherits Window {
                 width: root.width;
                 height: max(0px, root.height - self.y - bottom-bar.height);
 
-                // Sidebar
-                Rectangle {
+                sidebar := Rectangle {
                     x: 0;
                     y: 0;
                     width: root.side-width;
                     height: parent.height;
+                    background: Theme.side;
+                    property <bool> compact: self.height < 460px;
                     ScrollView {
                         content-width: self.visible-width;
                         content-height: side.preferred-height;
                         side := VerticalLayout {
                             width: parent.width;
-                            padding-top: 14px;
-                            padding-bottom: 14px;
+                            padding-top: sidebar.compact ? 8px : 16px;
+                            padding-bottom: sidebar.compact ? 8px : 16px;
                             padding-left: 10px;
                             padding-right: 10px;
                             spacing: 2px;
@@ -349,8 +323,8 @@ export component App inherits Window {
                             SideHeading { text: "PIPELINE"; }
                             ModeTab {
                                 title: "Remux";
-                                subtitle: "FLAC → Opus, mux subs";
-                                icon: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M7 4v16 M17 4v16 M3 9h4 M3 15h4 M17 9h4 M17 15h4";
+                                subtitle: "FLAC → Opus";
+                                icon: @image-url("remux.svg");
                                 active: root.mode == Mode.remux;
                                 controls: root.remux-controls;
                                 clicked => { root.mode = Mode.remux; }
@@ -361,8 +335,8 @@ export component App inherits Window {
                             }
                             ModeTab {
                                 title: "Extract";
-                                subtitle: "Subs, fonts, chapters";
-                                icon: "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M7 15h4 M13 15h4 M7 11h10";
+                                subtitle: "Subs & assets";
+                                icon: @image-url("extract.svg");
                                 active: root.mode == Mode.extract;
                                 controls: root.extract-controls;
                                 clicked => { root.mode = Mode.extract; }
@@ -372,7 +346,7 @@ export component App inherits Window {
                                 }
                             }
 
-                            Rectangle { height: 14px; }
+                            Rectangle { height: sidebar.compact ? 6px : 16px; }
                             SideHeading { text: "LIBRARY"; }
                             VerticalLayout {
                                 spacing: 2px;
@@ -388,19 +362,19 @@ export component App inherits Window {
 
                             if root.mode == Mode.remux: VerticalLayout {
                                 spacing: 2px;
-                                Rectangle { height: 14px; }
+                                Rectangle { height: sidebar.compact ? 6px : 16px; }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    SideHeading { text: "PRESET"; }
+                                    SideHeading { text: "AUDIO PRESET"; }
                                     Rectangle { horizontal-stretch: 1; }
-                                    if root.busy: Text {
+                                    if root.busy: Caption {
                                         text: "Locked";
                                         color: Theme.warn;
-                                        font-size: 11px;
                                         font-weight: 500;
                                     }
                                 }
                                 for item in root.presets: PresetRow {
+                                    height: sidebar.compact ? 40px : 46px;
                                     item: item;
                                     enabled: !root.busy;
                                     clicked => { Sheet.pick-preset(item.id); }
@@ -421,6 +395,7 @@ export component App inherits Window {
                     y: 0;
                     width: root.queue-width;
                     height: parent.height;
+                    background: Theme.content;
                     remux-pane := QueuePane {
                         width: parent.width;
                         height: parent.height;
@@ -456,11 +431,12 @@ export component App inherits Window {
                 }
 
                 // Episode Inspector
-                InspectorPane {
+                if root.show-inspector: InspectorPane {
                     x: root.width - root.insp-width;
                     y: 0;
                     width: root.insp-width;
                     height: parent.height;
+                    background: Theme.panel;
                     insp: root.mode == Mode.remux ? root.remux-inspector : root.extract-inspector;
                     ladder: root.sub-ladder;
                     options: root.sub-options;

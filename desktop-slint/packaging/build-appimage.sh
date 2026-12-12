@@ -86,6 +86,7 @@ install -m 0644 "$slint_dir/icons/128x128@2x.png" "$appdir/usr/share/icons/hicol
 install -m 0644 "$slint_dir/icons/icon.png" "$appdir/usr/share/icons/hicolor/512x512/apps/${APP_ID}.png"
 install -m 0644 "$slint_dir/icons/icon.svg" "$appdir/usr/share/icons/hicolor/scalable/apps/${APP_ID}.svg"
 install -m 0644 "$repo_root/LICENSE" "$appdir/usr/share/doc/$APP_ID/LICENSE"
+install -m 0644 "$slint_dir/ui/fonts/OFL-Inter.txt" "$appdir/usr/share/doc/$APP_ID/OFL-Inter.txt"
 install -m 0644 "$slint_dir/ui/fonts/OFL-JetBrainsMono.txt" "$appdir/usr/share/doc/$APP_ID/OFL-JetBrainsMono.txt"
 install -m 0644 "$slint_dir/ui/fonts/OFL-Onest.txt" "$appdir/usr/share/doc/$APP_ID/OFL-Onest.txt"
 install -m 0644 "$slint_dir/ui/fonts/OFL-Unbounded.txt" "$appdir/usr/share/doc/$APP_ID/OFL-Unbounded.txt"

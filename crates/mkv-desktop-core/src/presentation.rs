@@ -365,7 +365,7 @@ pub fn batch(job: &JobSnapshot, started_at: Instant, now: Instant) -> Option<Bat
 pub fn count_text(scan: &ScanView, rows: &[Row], batch: Option<&Batch>) -> String {
     match scan {
         ScanView::Scanning { .. } => return "Scanning…".into(),
-        ScanView::Failed => return "Scan failed".into(),
+        ScanView::Failed { .. } => return "Scan failed".into(),
         ScanView::Idle => {}
     }
     if batch.is_none() {

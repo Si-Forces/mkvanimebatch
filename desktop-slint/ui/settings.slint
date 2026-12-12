@@ -1,6 +1,6 @@
 // Settings sheet, sidebar presets, and gear button using Slint std-widgets.
 import { Button, CheckBox, ComboBox, LineEdit, ScrollView, Slider } from "std-widgets.slint";
-import { ClickArea, GlassPane, Surface, Theme } from "theme.slint";
+import { Caption, ClickArea, GlassPane, Surface, Theme } from "theme.slint";
 import { CapButton, PillButton } from "jobs.slint";
 
 export struct DraftForm {
@@ -55,6 +55,7 @@ export component GearButton inherits ClickArea {
     width: 36px;
     height: 36px;
     border-radius: 8px;
+    background: self.hovered ? Theme.sel : transparent;
     accessible-label: root.label;
 
     Path {
@@ -76,29 +77,30 @@ export component GearButton inherits ClickArea {
 export component PresetRow inherits ClickArea {
     in property <PresetItem> item;
 
-    height: 44px;
     border-radius: 8px;
     background: item.active ? Theme.accent-soft : self.hovered && self.enabled ? Theme.hover : transparent;
-    border-width: item.active ? 1px : 0px;
-    border-color: Theme.accent-ring;
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: item.active;
     opacity: self.enabled ? 1 : Theme.disabled-opacity;
     accessible-label: item.name + " " + item.sub;
 
     HorizontalLayout {
-        padding-left: 8px;
+        padding-left: 10px;
         padding-right: 8px;
-        spacing: 10px;
+        spacing: 12px;
         Rectangle {
             y: (parent.height - self.height) / 2;
-            width: 9px;
-            height: 9px;
-            border-radius: 4.5px;
-            border-width: 2px;
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            border-width: root.item.active ? 4px : 1.5px;
             border-color: root.item.active ? Theme.accent : Theme.mute;
-            background: root.item.active ? Theme.accent : transparent;
+            background: Theme.content;
         }
         VerticalLayout {
             alignment: center;
+            spacing: 2px;
             Text {
                 text: root.item.name;
                 wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
@@ -107,11 +109,10 @@ export component PresetRow inherits ClickArea {
                 overflow: elide;
                 accessible-role: none;
             }
-            Text {
+            Caption {
                 text: root.item.sub;
                 wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                 color: Theme.mute;
-                font-size: 11px;
                 overflow: elide;
                 accessible-role: none;
             }
@@ -119,10 +120,9 @@ export component PresetRow inherits ClickArea {
     }
 }
 
-export component SectionHead inherits Text {
+export component SectionHead inherits Caption {
     wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
     color: Theme.mute;
-    font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.77px;
 }
@@ -139,17 +139,16 @@ component Field inherits VerticalLayout {
     HorizontalLayout {
         spacing: 6px;
         alignment: start;
-        Text {
+        Caption {
             text: root.label;
             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.mute;
-            font-size: 12px;
             font-weight: 500;
         }
-        if root.required: Text {
+        if root.required: Caption {
             text: "REQUIRED";
             color: Theme.warn;
-            font-size: 10px;
+            font-size: 11px;
             font-weight: 600;
             letter-spacing: 0.5px;
             vertical-alignment: center;
@@ -296,7 +295,6 @@ export component SettingsSheet inherits GlassPane {
         : 5;
 
     width: 580px;
-    border-radius: 26px;
     clip-content: true;
 
     TouchArea { }
@@ -340,10 +338,9 @@ export component SettingsSheet inherits GlassPane {
                         font-size: 16px;
                         font-weight: 700;
                     }
-                    Text {
+                    Caption {
                         text: "Applies to every episode in the next batch.";
                         color: Theme.mute;
-                        font-size: 12px;
                         wrap: word-wrap;
                     }
                 }
@@ -373,12 +370,11 @@ export component SettingsSheet inherits GlassPane {
                             border-radius: 10px;
                             background: Theme.warn.transparentize(86%);
                             height: note.preferred-height + 16px;
-                            note := Text {
+                            note := Caption {
                                 x: 12px;
                                 width: parent.width - 24px;
                                 text: "Locked while a batch runs. Changes apply to the next batch.";
                                 color: Theme.warn;
-                                font-size: 12px;
                                 wrap: word-wrap;
                             }
                         }
@@ -386,10 +382,9 @@ export component SettingsSheet inherits GlassPane {
 
                     if !root.remux: VerticalLayout {
                         padding-top: 14px;
-                        Text {
+                        Caption {
                             text: "Extracts the best subtitle track, deduplicated fonts, chapters and cover art.";
                             color: Theme.mute;
-                            font-size: 12px;
                             wrap: word-wrap;
                         }
                     }

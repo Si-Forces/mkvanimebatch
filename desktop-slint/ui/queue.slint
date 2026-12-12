@@ -1,6 +1,7 @@
 // Episode queue pane: header, filter chips, virtualized episode rows, and status cards.
 import { ListView } from "std-widgets.slint";
-import { ClickArea, Surface, Theme } from "theme.slint";
+import { CapButton } from "jobs.slint";
+import { Caption, ClickArea, Surface, Theme } from "theme.slint";
 
 export enum Mode { remux, extract }
 export enum QueueFilter { all, todo, done, failed }
@@ -26,8 +27,8 @@ export struct QueueRow {
 
 export struct QueueHead {
     title: string,
-    crumbs-lead: string,
-    crumbs-end: string,
+    crumbs: string,
+    directory: string,
     filter: QueueFilter,
     filter-empty: bool,
     card-shown: bool,
@@ -168,22 +169,20 @@ component GroupHead inherits Rectangle {
         padding-bottom: 6px;
         padding-left: 8px;
         padding-right: 8px;
-        Text {
+        Caption {
             text: root.text;
             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.mute;
-            font-size: 11px;
             font-weight: 600;
             letter-spacing: 0.66px;
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
         }
-        Text {
+        Caption {
             text: root.count;
             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.mute;
-            font-size: 11px;
             font-weight: 600;
             vertical-alignment: center;
         }
@@ -201,6 +200,8 @@ component EpRow inherits Rectangle {
     callback move-down();
 
     property <length> head-height: item.opens ? 34px : 0px;
+    property <bool> reorderable: !locked && !filtered;
+    property <color> episode-color: item.selected ? Theme.fg : Theme.mute;
     property <color> tone-color: item.tone == RowTone.info ? Theme.info
         : item.tone == RowTone.ok ? Theme.ok
         : item.tone == RowTone.err ? Theme.err
@@ -231,7 +232,7 @@ component EpRow inherits Rectangle {
 
         HorizontalLayout {
             padding-left: 10px;
-            padding-right: 4px;
+            padding-right: root.reorderable ? 4px : 12px;
             spacing: 10px;
 
             VerticalLayout {
@@ -277,13 +278,12 @@ component EpRow inherits Rectangle {
                 HorizontalLayout {
                     spacing: 12px;
                     Text {
-                        width: 44px;
+                        width: 36px;
                         text: root.item.num;
                         wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                        color: Theme.fg;
-                        opacity: root.item.selected ? 1 : 0.45;
+                        color: root.episode-color;
                         font-family: "Unbounded";
-                        font-size: 17px;
+                        font-size: 15px;
                         font-weight: 700;
                         letter-spacing: -0.34px;
                         vertical-alignment: center;
@@ -292,22 +292,20 @@ component EpRow inherits Rectangle {
                     VerticalLayout {
                         horizontal-stretch: 1;
                         min-width: 0px;
+                        spacing: 2px;
                         alignment: center;
                         Text {
                             text: root.item.name;
                             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                            color: Theme.fg;
-                            opacity: root.item.selected ? 1 : 0.45;
+                            color: root.episode-color;
                             font-weight: 600;
                             overflow: elide;
                             accessible-role: none;
                         }
-                        Text {
+                        Caption {
                             text: root.item.meta;
                             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                            color: root.item.meta-error ? Theme.err : Theme.path;
-                            opacity: root.item.selected ? 1 : 0.45;
-                            font-size: 12px;
+                            color: root.item.meta-error ? Theme.err : root.item.selected ? Theme.path : Theme.mute;
                             overflow: elide;
                             accessible-role: none;
                         }
@@ -316,6 +314,7 @@ component EpRow inherits Rectangle {
             }
 
             HorizontalLayout {
+                horizontal-stretch: 0;
                 max-width: 150px;
                 spacing: 8px;
                 alignment: end;
@@ -333,30 +332,27 @@ component EpRow inherits Rectangle {
                         glyph: root.item.mark == RowMark.ok ? "M5 12.5l4.5 4.5L19 7.5" : "M6 6l12 12M18 6L6 18";
                     }
                 }
-                Text {
+                Caption {
+                    min-width: min(self.preferred-width, 120px);
                     text: root.item.label;
                     wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                     color: root.tone-color;
-                    font-size: 12px;
                     vertical-alignment: center;
                     overflow: elide;
                 }
             }
 
-            VerticalLayout {
+            if root.reorderable: VerticalLayout {
                 width: 22px;
                 alignment: center;
-                visible: !root.filtered;
                 opacity: body.has-hover || up.focused || down.focused ? 1 : 0;
                 up := ReorderButton {
                     glyph: "M6 15l6-6 6 6";
-                    enabled: !root.locked && !root.filtered;
                     accessible-label: "Move up";
                     clicked => { root.move-up(); }
                 }
                 down := ReorderButton {
                     glyph: "M6 9l6 6 6-6";
-                    enabled: !root.locked && !root.filtered;
                     accessible-label: "Move down";
                     clicked => { root.move-down(); }
                 }
@@ -371,31 +367,31 @@ component Chip inherits ClickArea {
     in property <bool> on;
 
     height: 28px;
-    width: content.preferred-width + 24px;
-    border-radius: 14px;
-    background: on ? Theme.fg : Theme.sel;
+    width: content.preferred-width + 18px;
+    border-radius: 8px;
+    background: on ? Theme.accent : self.hovered ? Theme.hover : Theme.field;
     border-width: 1px;
-    border-color: on ? Theme.fg : self.hovered ? Theme.mute : Theme.line;
+    border-color: on ? Theme.accent : self.hovered ? Theme.accent-ring : Theme.sep;
+    accessible-checkable: true;
+    accessible-checked: on;
     accessible-label: label + " " + count;
 
     content := HorizontalLayout {
-        x: 12px;
+        x: 9px;
         width: self.preferred-width;
         spacing: 4px;
-        Text {
+        Caption {
             text: root.label;
             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-            color: root.on ? Theme.bg : Theme.mute;
-            font-size: 12px;
+            color: root.on ? Theme.accent-fg : Theme.mute;
             font-weight: 500;
             vertical-alignment: center;
             accessible-role: none;
         }
-        Text {
+        Caption {
             text: root.count;
             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-            color: root.on ? Theme.bg : Theme.mute;
-            font-size: 12px;
+            color: root.on ? Theme.accent-fg : Theme.mute;
             font-weight: 500;
             vertical-alignment: center;
             accessible-role: none;
@@ -408,35 +404,15 @@ export component LinkButton inherits ClickArea {
     width: label.preferred-width + 8px;
     height: 26px;
     border-radius: 6px;
+    background: self.enabled && self.hovered ? Theme.accent-soft : transparent;
     accessible-label: text;
 
-    label := Text {
+    label := Caption {
         text: root.text;
         wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
         color: Theme.accent;
         opacity: root.enabled ? 1 : Theme.disabled-opacity;
-        font-size: 12px;
         font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        accessible-role: none;
-    }
-}
-
-component AccentButton inherits ClickArea {
-    in property <string> text;
-    width: label.preferred-width + 36px;
-    height: 36px;
-    border-radius: 18px;
-    background: Theme.accent;
-    opacity: self.enabled ? 1 : Theme.disabled-opacity;
-    accessible-label: text;
-
-    label := Text {
-        text: root.text;
-        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-        color: Theme.accent-fg;
-        font-weight: 700;
         horizontal-alignment: center;
         vertical-alignment: center;
         accessible-role: none;
@@ -472,39 +448,26 @@ export component QueuePane inherits Rectangle {
             padding-left: 20px;
             padding-right: 20px;
             padding-top: 16px;
-            padding-bottom: 10px;
+            padding-bottom: 12px;
             spacing: 10px;
 
             Text {
                 text: root.head.title;
                 color: Theme.fg;
-                font-size: 18px;
+                font-size: 20px;
                 font-weight: 700;
                 wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                 min-width: 0px;
             }
 
-            if root.head.crumbs-end != "": HorizontalLayout {
-                alignment: start;
-                Text {
-                    horizontal-stretch: 1;
-                    text: root.head.crumbs-lead;
-                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                    color: Theme.path;
-                    font-size: 12px;
-                    overflow: elide;
-                }
-                Text {
-                    text: root.head.crumbs-end;
-                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                    color: Theme.fg;
-                    font-size: 12px;
-                    font-weight: 600;
-                    overflow: elide;
-                }
+            if root.head.crumbs != "": Caption {
+                text: root.head.crumbs;
+                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                color: Theme.path;
+                overflow: elide;
             }
 
-            FlexboxLayout {
+            if !root.head.card-shown: FlexboxLayout {
                 spacing: 6px;
                 alignment: stretch;
                 cross-axis-alignment: center;
@@ -533,27 +496,27 @@ export component QueuePane inherits Rectangle {
                     clicked => { root.set-filter(QueueFilter.failed); }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                LinkButton {
-                    text: "Select all";
-                    enabled: !root.head.selection-locked;
-                    clicked => { root.set-all-selected(true); }
-                }
-                LinkButton {
-                    text: "None";
-                    enabled: !root.head.selection-locked;
-                    clicked => { root.set-all-selected(false); }
+                if !root.head.selection-locked: HorizontalLayout {
+                    spacing: 6px;
+                    LinkButton {
+                        text: "Select all";
+                        clicked => { root.set-all-selected(true); }
+                    }
+                    LinkButton {
+                        text: "None";
+                        clicked => { root.set-all-selected(false); }
+                    }
                 }
             }
 
-            Text {
-                text: root.busy ? "Selection is locked while the batch runs." : "Tick episodes to include them. Click a row to inspect it.";
+            if !root.head.card-shown: Caption {
+                text: root.busy ? "Selection is locked while the batch runs." : "Tick to include. Click a row to inspect.";
                 color: Theme.mute;
-                font-size: 12px;
                 wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
             }
         }
 
-        Rectangle {
+        if !root.head.card-shown: Rectangle {
             height: 1px;
             background: Theme.line;
         }
@@ -564,7 +527,8 @@ export component QueuePane inherits Rectangle {
             list := ListView {
                 accessible-label: "Episodes";
                 width: parent.width;
-                height: parent.height;
+                y: 8px;
+                height: parent.height - 8px;
                 visible: !root.head.card-shown;
                 content-y <=> root.list-scroll;
                 for row in root.rows: EpRow {
@@ -579,39 +543,41 @@ export component QueuePane inherits Rectangle {
                 }
             }
 
-            if root.head.card-shown: HorizontalLayout {
-                width: parent.width;
-                height: parent.height;
-                padding-top: 48px;
-                padding-left: 12px;
-                padding-right: 12px;
-                alignment: center;
+            if root.head.filter-empty: Text {
+                text: "No episodes match this filter.";
+                color: Theme.mute;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+            if root.head.card-shown: Rectangle {
+                background: @radial-gradient(ellipse 360px 240px at self.width / 2 self.height * 0.4, Theme.glow 0%, Theme.content 90%);
                 VerticalLayout {
-                    max-width: 340px;
-                    spacing: 8px;
-                    alignment: start;
+                    width: min(300px, parent.width - 40px);
+                    x: (parent.width - self.width) / 2;
+                    padding-top: 16px;
+                    padding-bottom: 16px;
+                    alignment: center;
+                    spacing: 10px;
                     if root.head.card-spinner: HorizontalLayout {
                         alignment: center;
                         ScanSpinner { }
                     }
                     if !root.head.card-spinner: HorizontalLayout {
                         alignment: center;
-                        Path {
-                            width: 28px;
-                            height: 28px;
-                            viewbox-width: 24;
-                            viewbox-height: 24;
-                            stroke: Theme.mute;
-                            stroke-width: 2px;
-                            stroke-line-join: round;
-                            commands: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
+                        Image {
+                            source: @image-url("release-folder.svg");
+                            width: 200px;
+                            min-height: 0px;
+                            max-height: 140px;
+                            image-fit: contain;
                             accessible-role: none;
                         }
                     }
                     Text {
                         text: root.head.card-title;
                         color: Theme.fg;
-                        font-size: 15px;
+                        font-size: 22px;
                         font-weight: 700;
                         horizontal-alignment: center;
                         wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
@@ -619,30 +585,21 @@ export component QueuePane inherits Rectangle {
                     Text {
                         text: root.head.card-text;
                         color: Theme.mute;
+                        font-size: 14px;
                         horizontal-alignment: center;
                         wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                     }
                     if root.head.card-action != "": HorizontalLayout {
                         alignment: center;
-                        padding-top: 6px;
-                        AccentButton {
+                        padding-top: 10px;
+                        CapButton {
+                            height: 40px;
                             text: root.head.card-action;
                             enabled: !root.busy;
                             clicked => { root.open-folder(); }
                         }
                     }
                 }
-            }
-        }
-
-        if root.head.filter-empty: HorizontalLayout {
-            padding-left: 32px;
-            padding-right: 32px;
-            padding-bottom: 20px;
-            Text {
-                text: "No episodes match this filter.";
-                color: Theme.mute;
-                wrap: word-wrap;
             }
         }
     }
