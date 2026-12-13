@@ -13,6 +13,7 @@ use crate::cpu::{cpu_count, default_workers_for, transcode_governor_threads};
 use crate::item_id::ItemId;
 use crate::pipeline::{PipelineConfig, PipelineMode};
 use crate::preset::{require_preset, PresetProfile};
+use crate::scan::input_dir_error;
 
 /// Accepted explicit `workers` values.
 pub const WORKERS_RANGE: RangeInclusive<usize> = 1..=64;
@@ -379,6 +380,19 @@ impl BatchRequest {
         }
     }
 
+    fn require_input_video(&self, id: &ItemId, label: &str) -> Result<(), String> {
+        let path = self.input_dir.join(id.as_str());
+        if path.is_file() {
+            return Ok(());
+        }
+
+        // A folder the user cannot open hides its videos from is_file(); name the folder instead.
+        if let Err(err) = std::fs::read_dir(&self.input_dir) {
+            return Err(input_dir_error(&self.input_dir, err));
+        }
+        Err(format!("{label} does not exist: '{}'", path.display()))
+    }
+
     /// Checks the directories, numeric ranges, bitrate format, preset, track assignments and
     /// selected items, in that order, and returns the Preset Profile it checked.
     fn validate(&self) -> Result<PresetProfile, String> {
@@ -482,19 +496,13 @@ impl BatchRequest {
                     ));
                 }
 
-                let target_full = self.input_dir.join(target_id.as_str());
                 if !seen_videos.insert(target_id.clone()) {
                     return Err(format!(
                         "Multiple track assignments for target video '{target_id}' are not supported; multi-track muxing is deferred"
                     ));
                 }
 
-                if !target_full.is_file() {
-                    return Err(format!(
-                        "Assigned target video file does not exist: '{}'",
-                        target_full.display()
-                    ));
-                }
+                self.require_input_video(&target_id, "Assigned target video file")?;
 
                 // Fail-fast preflight per ADR-0008: the assigned asset must exist on disk.
                 let asset =
@@ -526,13 +534,7 @@ impl BatchRequest {
                 if !has_mkv_extension(item_id.as_str()) {
                     return Err(format!("Selected item is not an MKV file: '{item_id}'"));
                 }
-                let full_path = self.input_dir.join(item_id.as_str());
-                if !full_path.is_file() {
-                    return Err(format!(
-                        "Selected item does not exist: '{}'",
-                        full_path.display()
-                    ));
-                }
+                self.require_input_video(&item_id, "Selected item")?;
             }
 
             if let Some(assignments) = &self.assignments {

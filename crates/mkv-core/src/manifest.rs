@@ -316,7 +316,8 @@ fn prune_and_save_cache(
 /// Builds the Inspection Manifest of `input_dir`.
 ///
 /// After a completed inspection it also prunes `persistent_cache` of the entries under
-/// `input_dir` whose file was not discovered, then saves it; a cancelled inspection prunes nothing.
+/// `input_dir` whose file was not discovered, then saves it; a cancelled or failed inspection
+/// prunes nothing.
 pub async fn generate_inspection_manifest(
     input_dir: &Path,
     persistent_cache: Option<Arc<PersistentInspectCache>>,
@@ -325,7 +326,7 @@ pub async fn generate_inspection_manifest(
     if is_cancelled(cancel_token) {
         return cancelled(persistent_cache.as_deref());
     }
-    let discovered = scan_mkv_files(input_dir, true, None);
+    let discovered = scan_mkv_files(input_dir, true, None)?;
     generate_inspection_manifest_for(input_dir, &discovered, persistent_cache, cancel_token).await
 }
 
@@ -752,7 +753,7 @@ mod tests {
 
         // The Asset Resolver's fallback tier resolves the unlisted subtitles, and only with
         // the assets directory given.
-        let videos = scan_mkv_files(&input_dir, true, None);
+        let videos = scan_mkv_files(&input_dir, true, None).unwrap();
         let resolved_with = |assets_dir: Option<&Path>, episode: &str| {
             let resolver = crate::assets::ReleasePreparer::default()
                 .prepare(&input_dir, &input_dir, None, assets_dir)
@@ -786,7 +787,7 @@ mod tests {
             std::fs::write(input_dir.join(name), b"video content").unwrap();
             cache.put_path(&input_dir.join(name), MkvmergeMetadata::default());
         }
-        let discovered = scan_mkv_files(&input_dir, true, None);
+        let discovered = scan_mkv_files(&input_dir, true, None).unwrap();
         // A file added after discovery is not inspected: `--plan` lists what it checked.
         std::fs::write(input_dir.join("ep03.mkv"), b"video content").unwrap();
 
