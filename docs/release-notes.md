@@ -29,6 +29,7 @@ You also need `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.downl
 
 ### Batch and CLI changes
 
+- **Unreadable input folders fail the scan**: if the input folder cannot be opened, the desktop app and CLI report the folder path and the reason instead of an empty folder. `mkv-cli` exits with code 1, including with `--plan`. Scans still skip unreadable subfolders.
 - **Default tracks in remux output**: the kept subtitle and audio tracks are now marked default, so players show and play them even when the source marked another language default.
 - **Colliding destinations are refused**: a batch whose outputs would land on one file (such as `Show - 01.mkv` and `Show - 01.MKV`, compared without case), or an extract batch whose subtitle, chapter or cover files would share names, now fails before probing, with exit code 1 from `mkv-cli`, `--plan` included. A remux `--out-dir` that is the input directory or inside it is refused too.
 - **Extraction keeps what it extracted**: when the subtitle file cannot be written to its destination, the chapters, cover art and fonts are still written; the episode still ends as an error.
