@@ -12,6 +12,10 @@ on:
       version_tag:
         description: "Release tag (e.g. v1.0.0)"
         required: true
+      draft:
+        description: "Skip publishing: a new release stays a draft and no tag is created"
+        type: boolean
+        default: false
 
 # Keyed by tag, not ref, so a tag push and a dispatch from another ref for the same tag
 # cannot publish at once.
@@ -46,7 +50,8 @@ jobs:
   # A tag that already exists on origin must peel to the commit this run builds, so a
   # dispatch from main cannot overwrite a published release with unreleased code. To
   # republish a release, dispatch the workflow from the tag itself (ref = the tag). A
-  # tag that does not exist yet passes, and publish creates it at the built commit.
+  # tag that does not exist yet passes, and publish creates it at the built commit
+  # (a `draft` dispatch creates none).
   release-notes:
     name: Check Release Notes, Version and Tag
     runs-on: ubuntu-latest
@@ -487,7 +492,7 @@ jobs:
   # ────────────────────────────────────────────────────────────────────────────
   # The one job that writes the release, so a failed build publishes nothing. A new
   # release, stable or pre-release, stays a draft until every asset is uploaded, then goes
-  # public with its full body.
+  # public with its full body. A dispatch with `draft` leaves it a draft.
   publish:
     name: Publish Release
     needs: [build-windows, build-linux]
@@ -542,6 +547,7 @@ jobs:
 
       # Publishing the draft also creates a missing tag. Already public on a republish.
       - name: Publish release
+        if: ${{ !inputs.draft }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.release.outputs.id }}
