@@ -6,6 +6,7 @@ Parses, indexes, scores, probes, and executes anime fansub batch remuxing and ex
 
 | Term | Definition |
 | :--- | :--- |
+| **Input Directory** | The folder the user chooses as the starting point for inspection or a batch run. It can be a single Release Directory or contain several releases in subfolders. |
 | **Release Directory** | A directory containing video files, subtitles, chapter XMLs, cover images, and fonts for one anime release. |
 | **Asset Resolver** | Discovers, indexes, and matches external/embedded subtitles, chapters, and covers across a release and its ancestors. |
 | **Release Preparer** | Per-batch preparer (`assets.rs`) that resolves each Release Directory's fonts directory and caches directory scans and asset indices across shared ancestors. |

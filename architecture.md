@@ -35,6 +35,7 @@ Key workspace boundaries (enforced by tests and CI):
 Owns every decision about what ends up in an output file. See [crates/mkv-core/CONTEXT.md](crates/mkv-core/CONTEXT.md) for domain terms.
 
 - **Probing & Caching (`ebml.rs`, `scan.rs`, `inspect.rs`)**:
+  - `scan_mkv_files` fails with the path and OS reason when it cannot open the Input Directory, before any cache prune or `BatchStart`; it skips unreadable subdirectories and entries, and a readable empty directory scans as empty.
   - `probe_video` runs native EBML container parsing on `spawn_blocking` and falls back to async `mkvmerge -J` only on error or panic (ADR-0006, ADR-0013).
   - `inspect::inspect_videos` bounds bulk probes to `(workers * 2).clamp(2, 16)` and shares `PersistentInspectCache` (`inspect_cache.json`, keyed on path, size, and mtime, streamed atomically via `BufWriter`).
 - **Episode Parsing & Asset Resolution (`domain.rs`, `assets.rs`)**:

@@ -510,14 +510,21 @@ pub(crate) fn is_output_dir_name(name: &str) -> bool {
     name.eq_ignore_ascii_case("output")
 }
 
+pub(crate) fn input_dir_error(path: &Path, err: std::io::Error) -> String {
+    format!("Cannot read input directory '{}': {err}", path.display())
+}
+
 /// Finds the `.mkv` files under `dir_path`, descending into subdirectories when `recursive`,
 /// except `Output`, fonts directories, and anything under `ignore_paths`. A file reached by
 /// two spellings is listed once. The result is naturally sorted by path.
+///
+/// Returns an error if `dir_path` itself cannot be opened; unreadable subdirectories and
+/// per-entry errors are skipped.
 pub fn scan_mkv_files(
     dir_path: &Path,
     recursive: bool,
     ignore_paths: Option<&HashSet<PathBuf>>,
-) -> Vec<ParsedFile> {
+) -> Result<Vec<ParsedFile>, String> {
     let mut results = Vec::new();
     // Reported paths keep the spelling of `dir_path`, so they compare equal to the asset
     // directories derived from the same input. Dedup keys and `ignore_paths` matching use
@@ -539,8 +546,10 @@ pub fn scan_mkv_files(
     let is_ignored = |p: &Path| -> bool { resolved_ignores.iter().any(|ig| p.starts_with(ig)) };
 
     while let Some((current_dir, current_canonical)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&current_dir) else {
-            continue;
+        let entries = match std::fs::read_dir(&current_dir) {
+            Ok(entries) => entries,
+            Err(err) if current_dir == dir_path => return Err(input_dir_error(dir_path, err)),
+            Err(_) => continue,
         };
 
         for entry in entries.flatten() {
@@ -592,7 +601,7 @@ pub fn scan_mkv_files(
     }
 
     results.sort_by_cached_key(|a| natural_sort_key(&a.path.to_string_lossy()));
-    results
+    Ok(results)
 }
 
 // ─── PERSISTENT INSPECT CACHE ────────────────────────────────────────────────

@@ -39,7 +39,7 @@ async fn generate_plan_manifest(
     cache: Option<Arc<PersistentInspectCache>>,
     cancel_token: Option<&CancellationToken>,
 ) -> Result<InspectionManifest, String> {
-    let discovered = scan_mkv_files(&request.input_dir, true, None);
+    let discovered = scan_mkv_files(&request.input_dir, true, None)?;
     check_destinations(
         request.mode,
         &discovered,

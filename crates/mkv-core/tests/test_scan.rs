@@ -391,6 +391,23 @@ async fn test_cancelled_inspection_prunes_nothing() {
     );
 }
 
+#[tokio::test]
+async fn test_inspection_preserves_cache_when_input_directory_disappears() {
+    let tmp = tempdir().unwrap();
+    let cache = cache_with_a_deleted_input_file(tmp.path());
+    let cache_file = tmp.path().join("inspect_cache.json");
+    let before = cached_file_names(&cache_file);
+    let input = tmp.path().join("input");
+    fs::remove_dir_all(&input).unwrap();
+
+    let err = generate_inspection_manifest(&input, Some(Arc::clone(&cache)), None)
+        .await
+        .unwrap_err();
+    assert!(err.contains(&input.display().to_string()), "{err}");
+    cache.save();
+    assert_eq!(cached_file_names(&cache_file), before);
+}
+
 #[test]
 fn test_scan_assets_grouping() {
     let tmp = tempdir().unwrap();
@@ -505,11 +522,11 @@ fn test_scan_mkv_files_recursive_skips_output_and_font_dirs() {
     fs::write(output_dir.join("ignored_output.mkv"), b"vid").unwrap();
     fs::write(fonts_dir.join("ignored_font.mkv"), b"vid").unwrap();
 
-    let non_rec = scan_mkv_files(&root, false, None);
+    let non_rec = scan_mkv_files(&root, false, None).unwrap();
     assert_eq!(non_rec.len(), 1);
     assert_eq!(non_rec[0].name, "root_video.mkv");
 
-    let rec = scan_mkv_files(&root, true, None);
+    let rec = scan_mkv_files(&root, true, None).unwrap();
     let names: HashSet<&str> = rec.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, HashSet::from(["root_video.mkv", "s01_video.mkv"]));
 }
@@ -781,7 +798,7 @@ fn test_scan_mkv_files_symlink_cycle() {
     symlink(&extras, season.join("link_extras")).unwrap();
 
     // The walk must terminate and must not double-count extra.mkv.
-    let results = scan_mkv_files(tmp.path(), true, None);
+    let results = scan_mkv_files(tmp.path(), true, None).unwrap();
     assert_eq!(results.len(), 2);
     assert_eq!(results[0].name, "ep01.mkv");
     assert_eq!(results[1].name, "extra.mkv");
@@ -797,7 +814,7 @@ fn test_scan_mkv_files_symlink_file_duplicate() {
     fs::write(&mkv, b"dummy").unwrap();
     symlink(&mkv, tmp.path().join("ep01_link.mkv")).unwrap();
 
-    let results = scan_mkv_files(tmp.path(), false, None);
+    let results = scan_mkv_files(tmp.path(), false, None).unwrap();
     assert_eq!(results.len(), 1);
     assert!(
         results[0].name == "ep01.mkv" || results[0].name == "ep01_link.mkv",
@@ -820,7 +837,7 @@ fn test_scan_mkv_files_honors_ignore_paths() {
     fs::write(skip.join("skip.mkv"), b"dummy3").unwrap();
 
     let ignore = HashSet::from([skip, file2]);
-    let results = scan_mkv_files(base.path(), true, Some(&ignore));
+    let results = scan_mkv_files(base.path(), true, Some(&ignore)).unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].name, "ep01.mkv");
 }
@@ -835,7 +852,7 @@ fn test_scan_mkv_files_keeps_caller_spelling_under_non_canonical_root() {
     let aliased = base.path().join("aliased_root");
     std::os::unix::fs::symlink(&real, &aliased).unwrap();
 
-    let results = scan_mkv_files(&aliased, true, None);
+    let results = scan_mkv_files(&aliased, true, None).unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].path, aliased.join("ep01.mkv"));
 }

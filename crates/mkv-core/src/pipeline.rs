@@ -718,7 +718,7 @@ impl BatchPipeline {
 
     async fn prepare_batch_and_emit_start(&self) -> Result<StartedBatch, String> {
         let mut summary = PipelineSummary::default();
-        let discovered = scan_mkv_files(&self.config.input_dir, true, None);
+        let discovered = scan_mkv_files(&self.config.input_dir, true, None)?;
         let files = apply_selected_items(
             discovered.clone(),
             &self.config.input_dir,
