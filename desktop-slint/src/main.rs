@@ -57,10 +57,22 @@ fn run() -> Result<(), Box<dyn Error>> {
     let log_failed = diagnostics::init(diagnostics::log_dir().as_deref());
 
     let renderer = Renderer::from_env();
-    slint::BackendSelector::new()
+    let selector = slint::BackendSelector::new()
         .backend_name("winit".into())
-        .renderer_name(renderer.slint_name().into())
-        .select()?;
+        .renderer_name(renderer.slint_name().into());
+    // Windows 11 rounds and shadows a frameless window only when asked. The window is opaque
+    // there (`rounded` is Linux-only), though Slint creates every window transparent.
+    #[cfg(target_os = "windows")]
+    let selector = selector.with_winit_window_attributes_hook(|attributes| {
+        use slint::winit_030::winit::platform::windows::{
+            CornerPreference, WindowAttributesExtWindows,
+        };
+        attributes
+            .with_transparent(false)
+            .with_corner_preference(CornerPreference::Round)
+            .with_undecorated_shadow(true)
+    });
+    selector.select()?;
     if let Err(error) = slint::set_xdg_app_id(APP_ID) {
         tracing::warn!("Cannot set the XDG app id: {error}");
     }
