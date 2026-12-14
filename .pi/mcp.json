@@ -1,0 +1,17 @@
+{
+  "$schema": "https://pi.dev/schemas/mcp.schema.json",
+  "mcpServers": {
+    "slint-docs": {
+      "type": "http",
+      "url": "https://docs.slint.dev/mcp",
+      "description": "Search and read the Slint documentation."
+    },
+    "slint-preview": {
+      "command": "node",
+      "args": [
+        "~/My Project/ai-plugins-nightly/mcp/slint-preview/server.mjs"
+      ],
+      "description": "Compile and render .slint files locally: check_slint returns compiler diagnostics plus a PNG of the rendered UI."
+    }
+  }
+}
