@@ -40,6 +40,7 @@ component ModeTab inherits Rectangle {
         accessible-item-selectable: true;
         accessible-item-selected: root.active;
         accessible-label: root.title;
+        accessible-description: root.controls.tone == StatusTone.idle ? "" : root.controls.status;
         clicked => { root.clicked(); }
     }
 

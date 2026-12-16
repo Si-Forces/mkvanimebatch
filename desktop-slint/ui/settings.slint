@@ -144,6 +144,8 @@ component Field inherits VerticalLayout {
             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.mute;
             font-weight: 500;
+            // The field's control carries it as its label.
+            accessible-role: none;
         }
         if root.required: Caption {
             text: "REQUIRED";
@@ -177,6 +179,7 @@ component FolderField inherits Field {
                 placeholder-text: root.placeholder;
                 enabled: root.enabled;
                 font-family: "JetBrains Mono";
+                accessible-label: root.label;
                 edited(_) => {
                     Sheet.dirty-key = root.key;
                     Sheet.edited(root.key);
@@ -206,6 +209,7 @@ component FolderField inherits Field {
         Button {
             text: "Browse…";
             enabled: root.enabled;
+            accessible-label: "Browse for " + root.label;
             clicked => { Sheet.browse(root.key); }
         }
     }
@@ -225,6 +229,7 @@ component StepperField inherits Field {
             text: "−";
             width: 32px;
             enabled: root.enabled;
+            accessible-label: "Decrease " + root.label;
             clicked => { Sheet.step(root.key, false); }
         }
         Rectangle {
@@ -241,6 +246,7 @@ component StepperField inherits Field {
                     enabled: root.enabled;
                     input-type: root.input-type;
                     horizontal-alignment: center;
+                    accessible-label: root.label;
                     edited(_) => { Sheet.edited(root.key); }
                     accepted(_) => { Sheet.committed(root.key); }
                     changed has-focus => {
@@ -258,6 +264,7 @@ component StepperField inherits Field {
             text: "+";
             width: 32px;
             enabled: root.enabled;
+            accessible-label: "Increase " + root.label;
             clicked => { Sheet.step(root.key, true); }
         }
     }
@@ -296,6 +303,8 @@ export component SettingsSheet inherits GlassPane {
 
     width: 580px;
     clip-content: true;
+    accessible-role: groupbox;
+    accessible-label: root.title;
 
     TouchArea { }
 
@@ -337,6 +346,8 @@ export component SettingsSheet inherits GlassPane {
                         color: Theme.fg;
                         font-size: 16px;
                         font-weight: 700;
+                        // The sheet carries it as its label.
+                        accessible-role: none;
                     }
                     Caption {
                         text: "Applies to every episode in the next batch.";
@@ -441,6 +452,7 @@ export component SettingsSheet inherits GlassPane {
                                         model: root.bitrates;
                                         current-index <=> root.form.bitrate;
                                         enabled: !root.busy;
+                                        accessible-label: "Opus bitrate";
                                         selected(_) => { Sheet.edited("bitrate"); }
                                     }
                                 }
@@ -474,6 +486,7 @@ export component SettingsSheet inherits GlassPane {
                                         step: 1;
                                         value: root.complexity;
                                         enabled: !root.busy;
+                                        accessible-label: "Encoder complexity";
                                         changed(val) => {
                                             root.form.complexity = "\{Math.round(val)}";
                                             Sheet.edited("complexity");
@@ -487,6 +500,7 @@ export component SettingsSheet inherits GlassPane {
                                         input-type: number;
                                         horizontal-alignment: center;
                                         font-family: "Unbounded";
+                                        accessible-label: "Encoder complexity value";
                                         edited(_) => { Sheet.edited("complexity"); }
                                         accepted(_) => { Sheet.edited("complexity"); }
                                         changed has-focus => {
