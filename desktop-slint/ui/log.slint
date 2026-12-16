@@ -142,6 +142,8 @@ export component LogDrawer inherits GlassPane {
     callback close();
 
     clip-content: true;
+    accessible-role: groupbox;
+    accessible-label: root.title;
     TouchArea { }
 
     VerticalLayout {
@@ -159,6 +161,8 @@ export component LogDrawer inherits GlassPane {
                 vertical-alignment: center;
                 overflow: elide;
                 horizontal-stretch: 1;
+                // The drawer carries it as its label.
+                accessible-role: none;
             }
             LinkButton {
                 text: root.copy-label;
