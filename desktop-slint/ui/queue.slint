@@ -273,6 +273,7 @@ component EpRow inherits Rectangle {
                 min-width: 0px;
                 border-radius: 8px;
                 accessible-label: root.item.name;
+                accessible-description: root.item.meta;
                 clicked => { root.pick(); }
 
                 HorizontalLayout {
@@ -348,12 +349,12 @@ component EpRow inherits Rectangle {
                 opacity: body.has-hover || up.focused || down.focused ? 1 : 0;
                 up := ReorderButton {
                     glyph: "M6 15l6-6 6 6";
-                    accessible-label: "Move up";
+                    accessible-label: "Move " + root.item.name + " up";
                     clicked => { root.move-up(); }
                 }
                 down := ReorderButton {
                     glyph: "M6 9l6 6 6-6";
-                    accessible-label: "Move down";
+                    accessible-label: "Move " + root.item.name + " down";
                     clicked => { root.move-down(); }
                 }
             }

@@ -341,6 +341,12 @@ export component ConfirmDialog inherits Rectangle {
             width: min(400px, parent.width - 32px);
             height: min(body.preferred-height, parent.height - self.y - 36px);
             clip-content: true;
+            // Slint has no dialog role: a named group gives the focused button its context. The
+            // description is for screen readers that read a group's; Orca reads the question from
+            // its Text, so only the title's is hidden.
+            accessible-role: groupbox;
+            accessible-label: root.texts.title;
+            accessible-description: root.texts.text;
 
             body := VerticalLayout {
                 padding: 20px;
@@ -351,6 +357,7 @@ export component ConfirmDialog inherits Rectangle {
                     font-size: 15px;
                     font-weight: 700;
                     wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
+                    accessible-role: none;
                 }
                 Text {
                     text: root.texts.text;

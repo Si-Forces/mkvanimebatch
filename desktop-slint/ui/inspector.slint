@@ -94,6 +94,8 @@ component Labelled inherits VerticalLayout {
         wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
         color: Theme.mute;
         font-weight: 500;
+        // The control carries it as its label.
+        accessible-role: none;
     }
     @children
 }
@@ -348,6 +350,7 @@ export component InspectorPane inherits Rectangle {
                                 model: root.options;
                                 current-index <=> root.choice;
                                 enabled: !root.busy;
+                                accessible-label: "Subtitle source";
                                 selected(_) => { root.choose(self.current-index); }
                             }
                             if root.insp.assigned: LinkButton {
@@ -371,6 +374,7 @@ export component InspectorPane inherits Rectangle {
                                         model: root.languages;
                                         current-index <=> root.language;
                                         enabled: !root.busy;
+                                        accessible-label: "Language";
                                         selected(_) => { root.choose-language(self.current-index); }
                                     }
                                 }
@@ -380,6 +384,7 @@ export component InspectorPane inherits Rectangle {
                                         min-width: 48px;
                                         text <=> root.custom-language;
                                         placeholder-text: "ISO 639-2, e.g. may";
+                                        accessible-label: "Language tag";
                                         enabled: !root.busy;
                                         edited(_) => { root.options-changed(); }
                                         accepted(_) => { root.options-changed(); }
@@ -391,6 +396,7 @@ export component InspectorPane inherits Rectangle {
                                         min-width: 48px;
                                         text <=> root.track-title;
                                         placeholder-text: "e.g. Dialogue";
+                                        accessible-label: "Track title";
                                         enabled: !root.busy;
                                         edited(_) => { root.options-changed(); }
                                         accepted(_) => { root.options-changed(); }
@@ -405,6 +411,7 @@ export component InspectorPane inherits Rectangle {
                                         min-width: 48px;
                                         text <=> root.track-title;
                                         placeholder-text: "e.g. Dialogue";
+                                        accessible-label: "Track title";
                                         enabled: !root.busy;
                                         edited(_) => { root.options-changed(); }
                                         accepted(_) => { root.options-changed(); }
@@ -416,6 +423,7 @@ export component InspectorPane inherits Rectangle {
                                         min-width: 48px;
                                         text <=> root.offset;
                                         placeholder-text: "0";
+                                        accessible-label: "Offset (ms)";
                                         enabled: !root.busy;
                                         edited(_) => { root.options-changed(); }
                                         accepted(_) => { root.options-changed(); }
