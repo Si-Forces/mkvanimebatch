@@ -136,7 +136,9 @@ export component App inherits Window {
     preferred-width: 920px;
     preferred-height: 640px;
     min-width: 760px;
-    min-height: 520px;
+    // Xfwm4 refuses to maximize if the scaled minimum exceeds the work area.
+    // At 150% this leaves 48px for the panel on a 768px-tall display.
+    min-height: 480px;
     no-frame: true;
     icon: @image-url("../icons/128x128.png");
     in property <bool> rounded: true;
