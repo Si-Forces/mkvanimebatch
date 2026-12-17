@@ -3,9 +3,10 @@
 use crate::job::DirectoryIdentity;
 use crate::presentation::{
     bucket, failed_meta, inspected_meta, job_only_meta, one_line, status_label, status_tone,
-    Bucket, ReleaseSubtitles, Tone, NO_SUBTITLES,
+    Bucket, Tone,
 };
 use crate::snapshot::{ItemSnapshot, ItemStatus, JobSnapshot};
+use mkv_core::assets::{MatchedSubtitles, SubIndex};
 use mkv_core::manifest::{InspectionManifest, ManifestItem};
 use mkv_core::request::TrackAssignment;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -62,18 +63,12 @@ pub struct MetaInputs {
     pub assets_dir: String,
 }
 
-fn offered_candidates<'m>(manifest: &'m InspectionManifest, release: &str) -> Option<&'m [String]> {
-    if manifest.items.is_empty() || release.is_empty() {
-        return None;
-    }
-    manifest.subtitle_candidates.get(release).map(Vec::as_slice)
-}
-
 #[derive(Debug, Default)]
 pub struct Queue {
     manifest: Option<InspectionManifest>,
     directory: Option<DirectoryIdentity>,
     index: HashMap<String, usize>,
+    matched_subs: Vec<MatchedSubtitles>,
     selected: HashSet<String>,
     order: Vec<String>,
     assignments: BTreeMap<String, TrackAssignment>,
@@ -89,15 +84,25 @@ impl Queue {
     }
 
     pub fn release_candidates(&self, release: &str) -> &[String] {
-        self.manifest
-            .as_ref()
-            .and_then(|manifest| offered_candidates(manifest, release))
+        let Some(manifest) = self.manifest.as_ref() else {
+            return &[];
+        };
+        if manifest.items.is_empty() || release.is_empty() {
+            return &[];
+        }
+        manifest
+            .subtitle_candidates
+            .get(release)
+            .map(Vec::as_slice)
             .unwrap_or_default()
     }
 
-    pub fn entry(&self, id: &str) -> Option<&ManifestItem> {
+    pub(crate) fn entry_with_subtitles(
+        &self,
+        id: &str,
+    ) -> Option<(&ManifestItem, &MatchedSubtitles)> {
         let at = *self.index.get(id)?;
-        self.manifest.as_ref()?.items.get(at)
+        Some((&self.manifest.as_ref()?.items[at], &self.matched_subs[at]))
     }
 
     pub fn contains(&self, id: &str) -> bool {
@@ -147,6 +152,22 @@ impl Queue {
             self.index = index;
             self.assignments.clear();
         }
+        let sub_indices: HashMap<&str, SubIndex> = manifest
+            .subtitle_candidates
+            .iter()
+            .filter(|(release, candidates)| !release.is_empty() && !candidates.is_empty())
+            .map(|(release, candidates)| (release.as_str(), SubIndex::from_candidates(candidates)))
+            .collect();
+        self.matched_subs = manifest
+            .items
+            .iter()
+            .map(|item| {
+                sub_indices
+                    .get(item.release.as_str())
+                    .map(|idx| idx.match_episode(&item.name, &item.release))
+                    .unwrap_or_default()
+            })
+            .collect();
         self.manifest = Some(manifest);
         self.directory = Some(directory);
     }
@@ -208,39 +229,18 @@ impl Queue {
     /// Builds presented rows in queue order, overlaying `job`'s progress and appending any
     /// job-only participants not present in the manifest.
     pub fn rows(&self, job: Option<&JobSnapshot>, inputs: &MetaInputs, now: Instant) -> Vec<Row> {
-        let subs: HashMap<&str, ReleaseSubtitles> = if inputs.remux {
-            self.manifest
-                .as_ref()
-                .map(|manifest| {
-                    manifest
-                        .subtitle_candidates
-                        .keys()
-                        .filter_map(|release| {
-                            let cands = offered_candidates(manifest, release)?;
-                            Some((release.as_str(), ReleaseSubtitles::new(release, cands)))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            HashMap::new()
-        };
-
         let job_item = |id: &str| job.and_then(|job| job.items.get(id));
         let mut rows: Vec<Row> = self
             .order
             .iter()
             .map(|id| {
-                let entry = self.entry(id);
                 let selected = self.selected.contains(id);
-                let base = entry.map(|entry| {
+                let base = self.entry_with_subtitles(id).map(|(entry, subs)| {
                     let (meta, meta_error) = match entry.inspection_error.as_deref() {
                         Some(error) if !error.is_empty() => {
                             (format!("Inspection failed: {error}"), true)
                         }
                         _ => {
-                            let release_subs =
-                                subs.get(entry.release.as_str()).unwrap_or(&NO_SUBTITLES);
                             let assignment = self
                                 .assignments
                                 .get(id)
@@ -248,7 +248,7 @@ impl Queue {
                             let meta = inspected_meta(
                                 inputs.remux,
                                 &entry.metadata,
-                                release_subs,
+                                subs,
                                 assignment.as_deref(),
                                 &inputs.bitrate,
                                 &inputs.assets_dir,

@@ -7,4 +7,4 @@
 
 ## Relationship
 
-- **Desktop Application → Media Engine**: imports `mkv-core` in-process, submits `BatchRequest` (with optional `TrackAssignment` overrides) and preset queries (`PresetProfile`), and consumes `InspectionManifest`, `BatchItemInfo`, `ItemOutcome`, `JobEvent`, and `LogLine` channels. Desktop Core owns `JobSnapshot` reduction and settles any open batch item on termination (Item Settlement).
+- **Desktop Application → Media Engine**: imports `mkv-core` in-process, submits `BatchRequest` (with optional `TrackAssignment` overrides), preset queries (`PresetProfile`), and per-episode subtitle preview queries (`SubIndex`), and consumes `InspectionManifest`, `BatchItemInfo`, `ItemOutcome`, `JobEvent`, and `LogLine` channels. Desktop Core owns `JobSnapshot` reduction and settles any open batch item on termination (Item Settlement).

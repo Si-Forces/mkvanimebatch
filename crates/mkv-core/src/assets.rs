@@ -11,7 +11,8 @@ use crate::domain::{
 };
 use crate::fonts::{find_fonts_dir, scan_fonts, FontInfo};
 use crate::scan::{
-    path_ext_lower, scan_assets, InspectedVideo, InspectionResult, ParsedFile, ScanCache,
+    create_parsed_file, path_ext_lower, scan_assets, InspectedVideo, InspectionResult, ParsedFile,
+    ScanCache,
 };
 
 fn ep_key(info: &EpisodeInfo) -> String {
@@ -91,6 +92,14 @@ struct SubEntry {
     is_dialogue: bool,
 }
 
+/// Winning external subtitle candidates for one episode, split by tier: same directory and
+/// nearest matching ancestor directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MatchedSubtitles {
+    pub same: Option<String>,
+    pub ancestor: Option<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SubIndex {
     index: HashMap<String, Vec<SubEntry>>,
@@ -102,6 +111,53 @@ pub struct SubIndex {
 impl SubIndex {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Indexes root-relative POSIX subtitle candidate paths without touching the filesystem.
+    pub fn from_candidates<I, S>(candidates: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut index = Self::new();
+        for candidate in candidates {
+            index.add(create_parsed_file(candidate.as_ref()));
+        }
+        // The manifest sorts full paths. Restore scan_assets' filename order for the
+        // final tie-break within a directory, where all other priorities are equal.
+        for entries in index.index.values_mut() {
+            entries.sort_by_cached_key(|entry| natural_sort_key(&entry.file.name));
+        }
+        index
+    }
+
+    /// Resolves the winning same-directory and nearest-ancestor subtitle candidates for
+    /// `video_name` inside `release` (`"."` for the input root, `""` for no release, or a
+    /// root-relative POSIX directory path such as `"Season 1"`).
+    pub fn match_episode(&self, video_name: &str, release: &str) -> MatchedSubtitles {
+        if release.is_empty() {
+            return MatchedSubtitles::default();
+        }
+        let stem = Path::new(video_name)
+            .file_stem()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default();
+        let Some(parsed) = parse_episode(&stem) else {
+            return MatchedSubtitles::default();
+        };
+        let dir = if release == "." {
+            Path::new("")
+        } else {
+            Path::new(release)
+        };
+        MatchedSubtitles {
+            same: self
+                .lookup_same_dir(&parsed, dir)
+                .map(|(path, _)| path.to_string_lossy().into_owned()),
+            ancestor: self
+                .lookup_ancestors(&parsed, dir)
+                .map(|(path, _)| path.to_string_lossy().into_owned()),
+        }
     }
 
     pub fn add(&mut self, sub_file: ParsedFile) {

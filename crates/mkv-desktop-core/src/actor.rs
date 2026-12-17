@@ -21,6 +21,7 @@ use crate::presentation::{
 use crate::queue::{Direction, Queue, Row};
 use crate::snapshot::JobSnapshot;
 use crate::telemetry::{EngineSampler, Sampler, TelemetryData, TelemetryView};
+use mkv_core::assets::MatchedSubtitles;
 use mkv_core::log_line::{LogKind, LogLine};
 use mkv_core::manifest::InspectionManifest;
 use mkv_core::pipeline::{JobEvent, PipelineMode};
@@ -859,7 +860,11 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         }
 
         let answer = match result {
-            Ok((manifest, dir)) => {
+            Ok((mut manifest, dir)) => {
+                // Extract uses only embedded tracks. Skip indexing and retaining external files.
+                if mode == PipelineMode::Extract {
+                    manifest.subtitle_candidates.clear();
+                }
                 self.mode(mode).queue.accept(manifest, dir);
                 self.clear_snapshot(mode);
                 Ok(true)
@@ -989,14 +994,16 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             .filter(|s| s.mode == mode)
             .and_then(|s| s.items.get(&row.id))
             .and_then(|item| item.error.as_deref());
+        let (entry, matched_subs) = state.queue.entry_with_subtitles(&row.id).unzip();
         Some(inspector_view(
             mode == PipelineMode::Remux,
             &view.draft,
             at,
             row,
-            state.queue.entry(&row.id),
+            entry,
             job_error,
             state.queue.assignments().get(&row.id).cloned(),
+            matched_subs.unwrap_or(&MatchedSubtitles::default()),
             state.queue.release_candidates(&row.release),
         ))
     }

@@ -5,6 +5,7 @@ use crate::actor::{ModeView, Outcome, ScanView};
 use crate::control::mode_name;
 use crate::queue::Row;
 use crate::snapshot::{BatchStatus, ItemStatus, JobSnapshot};
+use mkv_core::assets::MatchedSubtitles;
 use mkv_core::manifest::InspectionMetadata;
 use mkv_core::pipeline::PipelineMode;
 use mkv_core::request::EffectiveSettings;
@@ -131,7 +132,7 @@ pub fn job_only_meta(
 pub fn inspected_meta(
     remux: bool,
     meta: &InspectionMetadata,
-    subs: &ReleaseSubtitles,
+    subs: &MatchedSubtitles,
     assignment: Option<&str>,
     bitrate: &str,
     assets_dir: &str,
@@ -264,49 +265,18 @@ const RUNGS: [(&str, &str, &str); 5] = [
     ("assets", "Assets directory", "Assets dir fallback"),
 ];
 
-fn files_text(paths: &[&String]) -> String {
-    match paths {
-        [] => String::new(),
-        [path] => (*path).clone(),
-        _ => format!("{} subtitle files", paths.len()),
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ReleaseSubtitles {
-    same: String,
-    ancestor: String,
-}
-
-pub static NO_SUBTITLES: ReleaseSubtitles = ReleaseSubtitles {
-    same: String::new(),
-    ancestor: String::new(),
-};
-
-impl ReleaseSubtitles {
-    pub fn new(release: &str, candidates: &[String]) -> Self {
-        let (same, ancestor): (Vec<&String>, Vec<&String>) = candidates
-            .iter()
-            .partition(|path| candidate_tier(path, release) == Tier::Same);
-        Self {
-            same: files_text(&same),
-            ancestor: files_text(&ancestor),
-        }
-    }
-}
-
 /// Subtitle precedence ladder: manual > same folder > embedded > parent folder > assets dir.
 pub fn subtitle_ladder(
-    subs: &ReleaseSubtitles,
+    subs: &MatchedSubtitles,
     embedded: Option<&str>,
     assignment: Option<&str>,
     assets_dir: &str,
 ) -> Vec<Rung> {
     let details = [
         assignment.unwrap_or_default().to_string(),
-        subs.same.clone(),
+        subs.same.clone().unwrap_or_default(),
         embedded.unwrap_or_default().to_string(),
-        subs.ancestor.clone(),
+        subs.ancestor.clone().unwrap_or_default(),
         assets_dir.to_string(),
     ];
     let winner = details[..4].iter().position(|detail| !detail.is_empty());
@@ -657,14 +627,18 @@ mod tests {
 
     #[test]
     fn test_subtitle_ladder_precedence_and_source_text() {
-        let candidates = vec!["Season 1/ep1.ass".into(), "Subs/ep1.ass".into()];
-        let subs = ReleaseSubtitles::new("Season 1", &candidates);
+        let subs = MatchedSubtitles {
+            same: Some("Season 1/Show - 01.ass".into()),
+            ancestor: Some("Show - 01.ass".into()),
+        };
+        let none = MatchedSubtitles::default();
 
         // Manual beats everything.
         let ladder = subtitle_ladder(&subs, Some("ASS"), Some("/custom.ass"), "/assets");
         assert_eq!(subtitle_source_text(&ladder), "Manual subs");
         assert_eq!((ladder[0].chosen, ladder[0].tag), (true, "Used"));
         assert_eq!(ladder[1].tag, "Found");
+        assert_eq!(ladder[3].tag, "Found");
 
         // Same-folder beats embedded; assets falls back only when nothing else found.
         let ladder = subtitle_ladder(&subs, Some("ASS"), None, "/assets");
@@ -672,10 +646,10 @@ mod tests {
         assert_eq!((ladder[1].chosen, ladder[1].tag), (true, "Auto"));
         assert_eq!(ladder[4].tag, "Fallback");
 
-        let fallback = subtitle_ladder(&NO_SUBTITLES, None, None, "/assets");
+        let fallback = subtitle_ladder(&none, None, None, "/assets");
         assert_eq!(subtitle_source_text(&fallback), "Assets dir fallback");
         assert_eq!(
-            subtitle_source_text(&subtitle_ladder(&NO_SUBTITLES, None, None, "")),
+            subtitle_source_text(&subtitle_ladder(&none, None, None, "")),
             "No subs"
         );
     }
