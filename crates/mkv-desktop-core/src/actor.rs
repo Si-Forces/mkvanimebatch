@@ -860,7 +860,11 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         }
 
         let answer = match result {
-            Ok((manifest, dir)) => {
+            Ok((mut manifest, dir)) => {
+                // Extract uses only embedded tracks. Skip indexing and retaining external files.
+                if mode == PipelineMode::Extract {
+                    manifest.subtitle_candidates.clear();
+                }
                 self.mode(mode).queue.accept(manifest, dir);
                 self.clear_snapshot(mode);
                 Ok(true)
@@ -990,16 +994,16 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             .filter(|s| s.mode == mode)
             .and_then(|s| s.items.get(&row.id))
             .and_then(|item| item.error.as_deref());
-        let no_subs = MatchedSubtitles::default();
+        let (entry, matched_subs) = state.queue.entry_with_subtitles(&row.id).unzip();
         Some(inspector_view(
             mode == PipelineMode::Remux,
             &view.draft,
             at,
             row,
-            state.queue.entry(&row.id),
+            entry,
             job_error,
             state.queue.assignments().get(&row.id).cloned(),
-            state.queue.matched_subtitles(&row.id).unwrap_or(&no_subs),
+            matched_subs.unwrap_or(&MatchedSubtitles::default()),
             state.queue.release_candidates(&row.release),
         ))
     }

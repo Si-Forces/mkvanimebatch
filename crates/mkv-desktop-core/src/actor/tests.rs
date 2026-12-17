@@ -726,6 +726,56 @@ async fn test_remux_subtitle_preview_multi_match_ancestors_manual_override_and_f
 }
 
 #[tokio::test(start_paused = true)]
+async fn test_subtitle_preview_isolates_releases_when_a_subtitle_is_removed() {
+    let mut manifest = InspectionManifest {
+        version: 2,
+        items: vec![
+            manifest_item("S1/Show - 01.mkv", "Show - 01.mkv", "S1", None),
+            manifest_item("S2/Show - 01.mkv", "Show - 01.mkv", "S2", None),
+        ],
+        subtitle_candidates: std::collections::BTreeMap::from([
+            ("S1".into(), vec!["S1/Show - 01.eng.ass".into()]),
+            ("S2".into(), vec!["S2/Show - 01.ind.ass".into()]),
+        ]),
+    };
+    let inspector = FakeInspector::default().with("/anime", manifest.clone());
+    let (core, _pub) = spawn_core(
+        inspector.clone(),
+        FakeLauncher::default(),
+        FakeSampler::default(),
+    );
+    let scan = || {
+        core.dispatch(Intent::ScanDirectory {
+            mode: REMUX,
+            path: "/anime".into(),
+            no_cache: true,
+        })
+    };
+    scan().await.unwrap();
+    for (id, expected) in [
+        ("S1/Show - 01.mkv", "S1 › Show - 01.eng.ass"),
+        ("S2/Show - 01.mkv", "S2 › Show - 01.ind.ass"),
+    ] {
+        core.dispatch(Intent::Inspect {
+            mode: REMUX,
+            id: Some(id.into()),
+        })
+        .await
+        .unwrap();
+        let insp = core.state().await.unwrap().remux.inspector.unwrap();
+        assert_eq!(rung(&insp, 1), (true, "Auto", expected));
+    }
+
+    manifest.subtitle_candidates.remove("S2");
+    inspector.set("/anime", manifest);
+    scan().await.unwrap();
+    let view = core.state().await.unwrap().remux;
+    assert!(view.rows[0].meta.contains("Same folder subs"));
+    assert!(view.rows[1].meta.contains("No subs"));
+    assert_eq!(rung(&view.inspector.unwrap(), 1), (false, "None", ""));
+}
+
+#[tokio::test(start_paused = true)]
 async fn test_rescan_updates_per_episode_subtitle_preview_and_extract_stays_unaffected() {
     let initial = InspectionManifest {
         version: 2,

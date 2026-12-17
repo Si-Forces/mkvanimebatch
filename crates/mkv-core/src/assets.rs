@@ -123,6 +123,11 @@ impl SubIndex {
         for candidate in candidates {
             index.add(create_parsed_file(candidate.as_ref()));
         }
+        // The manifest sorts full paths. Restore scan_assets' filename order for the
+        // final tie-break within a directory, where all other priorities are equal.
+        for entries in index.index.values_mut() {
+            entries.sort_by_cached_key(|entry| natural_sort_key(&entry.file.name));
+        }
         index
     }
 

@@ -97,14 +97,12 @@ impl Queue {
             .unwrap_or_default()
     }
 
-    pub fn entry(&self, id: &str) -> Option<&ManifestItem> {
+    pub(crate) fn entry_with_subtitles(
+        &self,
+        id: &str,
+    ) -> Option<(&ManifestItem, &MatchedSubtitles)> {
         let at = *self.index.get(id)?;
-        self.manifest.as_ref()?.items.get(at)
-    }
-
-    pub fn matched_subtitles(&self, id: &str) -> Option<&MatchedSubtitles> {
-        let at = *self.index.get(id)?;
-        self.matched_subs.get(at)
+        Some((&self.manifest.as_ref()?.items[at], &self.matched_subs[at]))
     }
 
     pub fn contains(&self, id: &str) -> bool {
@@ -170,7 +168,6 @@ impl Queue {
                     .unwrap_or_default()
             })
             .collect();
-        drop(sub_indices);
         self.manifest = Some(manifest);
         self.directory = Some(directory);
     }
@@ -232,24 +229,18 @@ impl Queue {
     /// Builds presented rows in queue order, overlaying `job`'s progress and appending any
     /// job-only participants not present in the manifest.
     pub fn rows(&self, job: Option<&JobSnapshot>, inputs: &MetaInputs, now: Instant) -> Vec<Row> {
-        let no_subs = MatchedSubtitles::default();
         let job_item = |id: &str| job.and_then(|job| job.items.get(id));
         let mut rows: Vec<Row> = self
             .order
             .iter()
             .map(|id| {
-                let at = self.index.get(id).copied();
-                let entry = at.and_then(|at| self.manifest.as_ref()?.items.get(at));
                 let selected = self.selected.contains(id);
-                let base = entry.map(|entry| {
+                let base = self.entry_with_subtitles(id).map(|(entry, subs)| {
                     let (meta, meta_error) = match entry.inspection_error.as_deref() {
                         Some(error) if !error.is_empty() => {
                             (format!("Inspection failed: {error}"), true)
                         }
                         _ => {
-                            let subs = at
-                                .and_then(|at| self.matched_subs.get(at))
-                                .unwrap_or(&no_subs);
                             let assignment = self
                                 .assignments
                                 .get(id)
