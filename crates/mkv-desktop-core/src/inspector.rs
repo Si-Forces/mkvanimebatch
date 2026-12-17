@@ -3,10 +3,11 @@
 use crate::draft::SettingsDraft;
 use crate::presentation::{
     candidate_tier, inspector_crumbs, path_segments, pretty_path, remux_audio_text, row_error,
-    status_tone, subtitle_ladder, ReleaseSubtitles, Rung, Tier, Tone, NOT_IN_BATCH,
+    status_tone, subtitle_ladder, Rung, Tier, Tone, NOT_IN_BATCH,
 };
 use crate::queue::Row;
 use crate::snapshot::ItemStatus;
+use mkv_core::assets::MatchedSubtitles;
 use mkv_core::manifest::{InspectionMetadata, ManifestItem};
 use mkv_core::request::{AssignmentKind, TrackAssignment};
 
@@ -111,6 +112,7 @@ pub fn inspector_view(
     entry: Option<&ManifestItem>,
     job_error: Option<&str>,
     assignment: Option<TrackAssignment>,
+    matched_subs: &MatchedSubtitles,
     candidates: &[String],
 ) -> InspectorView {
     let meta = entry.map(|entry| &entry.metadata);
@@ -159,7 +161,14 @@ pub fn inspector_view(
         ),
     };
     let (ladder, options) = if remux {
-        subtitle_section(draft, row, meta, assignment.as_ref(), candidates)
+        subtitle_section(
+            draft,
+            row,
+            meta,
+            assignment.as_ref(),
+            matched_subs,
+            candidates,
+        )
     } else {
         (Vec::new(), Vec::new())
     };
@@ -203,13 +212,13 @@ fn subtitle_section(
     row: &Row,
     meta: Option<&InspectionMetadata>,
     assignment: Option<&TrackAssignment>,
+    matched_subs: &MatchedSubtitles,
     candidates: &[String],
 ) -> (Vec<Rung>, Vec<Choice>) {
     let assigned = assignment.map(|assignment| assignment.asset_path.to_string_lossy());
     let assets_dir = draft.assets_dir.as_deref().unwrap_or_default().trim();
-    let subs = ReleaseSubtitles::new(&row.release, candidates);
     let ladder = subtitle_ladder(
-        &subs,
+        matched_subs,
         meta.and_then(|meta| meta.sub_summary.as_deref()),
         assigned.as_deref(),
         assets_dir,
@@ -271,8 +280,22 @@ mod tests {
             name: "ep1.mkv".into(),
             ..Row::test("Season 1/ep1.mkv")
         };
-        let candidates = vec!["Season 1/ep1.ass".into(), "Subs/ep1.ass".into()];
-        let view = inspector_view(true, &draft, 2, &row, Some(&entry), None, None, &candidates);
+        let candidates = vec!["Season 1/Show - 01.ass".into(), "Show - 01.ass".into()];
+        let matched = MatchedSubtitles {
+            same: Some("Season 1/Show - 01.ass".into()),
+            ancestor: Some("Show - 01.ass".into()),
+        };
+        let view = inspector_view(
+            true,
+            &draft,
+            2,
+            &row,
+            Some(&entry),
+            None,
+            None,
+            &matched,
+            &candidates,
+        );
         assert_eq!(view.number, "03");
         assert_eq!(view.crumbs, ["Season 1"]);
         assert_eq!(view.video, "HEVC 1080p · copied");
@@ -280,10 +303,12 @@ mod tests {
         assert_eq!(view.out_crumbs, Some(vec!["out".into(), "Show".into()]));
         assert_eq!(view.fonts, "2 attached fonts · folder: fonts");
         assert_eq!(view.options.len(), 3);
-        assert_eq!(view.ladder[1].detail, "Season 1 › ep1.ass");
+        assert_eq!(view.ladder[1].detail, "Season 1 › Show - 01.ass");
+        assert_eq!(view.ladder[3].detail, "Show - 01.ass");
 
         // Extract inspector omits ladder/options and shows subtitle summary under Subtitles.
         let extract_draft = SettingsDraft::new(PipelineMode::Extract);
+        let no_subs = MatchedSubtitles::default();
         let ext = inspector_view(
             false,
             &extract_draft,
@@ -292,6 +317,7 @@ mod tests {
             Some(&entry),
             None,
             None,
+            &no_subs,
             &[],
         );
         assert_eq!(

@@ -21,6 +21,7 @@ use crate::presentation::{
 use crate::queue::{Direction, Queue, Row};
 use crate::snapshot::JobSnapshot;
 use crate::telemetry::{EngineSampler, Sampler, TelemetryData, TelemetryView};
+use mkv_core::assets::MatchedSubtitles;
 use mkv_core::log_line::{LogKind, LogLine};
 use mkv_core::manifest::InspectionManifest;
 use mkv_core::pipeline::{JobEvent, PipelineMode};
@@ -989,6 +990,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             .filter(|s| s.mode == mode)
             .and_then(|s| s.items.get(&row.id))
             .and_then(|item| item.error.as_deref());
+        let no_subs = MatchedSubtitles::default();
         Some(inspector_view(
             mode == PipelineMode::Remux,
             &view.draft,
@@ -997,6 +999,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             state.queue.entry(&row.id),
             job_error,
             state.queue.assignments().get(&row.id).cloned(),
+            state.queue.matched_subtitles(&row.id).unwrap_or(&no_subs),
             state.queue.release_candidates(&row.release),
         ))
     }
