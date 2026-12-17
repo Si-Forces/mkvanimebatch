@@ -49,6 +49,7 @@ You also need `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.downl
 ### Known issues
 
 - **NVIDIA GPUs**: the desktop app is not yet verified on NVIDIA GPUs; report results or issues on [#275](https://github.com/Si-Forces/mkvanimebatch/issues/275).
+- **Screen readers**: tested with Orca on Linux under X11, where the app's controls are read by name. A batch's progress, its result and new Run Log lines are not announced as they happen; the episode list does not say which episode is open in the inspector; the inspector's error message cannot be selected or copied; and dropdowns do not read their current value ([#310](https://github.com/Si-Forces/mkvanimebatch/issues/310)). Screen readers on Wayland and on Windows are untested.
 - **Windows testing**: the tests that run the real `mkvmerge`, `mkvextract`, and `ffmpeg` run only on Linux in CI. Windows builds pass the rest of the test suite.
 - Stopping during a scan does not interrupt a file read already in progress. The batch stops, and that read finishes in the background.
 - The desktop app and the CLI share the inspection cache file, but neither sees entries the other writes while it is running, and its next save drops them. The only cost is that those files are scanned again.
