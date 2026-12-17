@@ -118,7 +118,7 @@ Each CLI archive has a `.sha256` file. There is no macOS build.
 
 - `mkvmerge` and `mkvextract` ([MKVToolNix](https://mkvtoolnix.download/)), and `ffmpeg` with `libopus` ([FFmpeg](https://ffmpeg.org/)), all on your `PATH`.
 - The Windows MKVToolNix installer does not add itself to `PATH`. Add `C:\Program Files\MKVToolNix` yourself.
-- On Windows, the desktop app and `mkv-cli` need the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (x64). Install it if Windows reports that `VCRUNTIME140.dll` was not found.
+- On Windows, the desktop app and `mkv-cli` need the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (x64). Install it if Windows reports that `MSVCP140.dll` or `VCRUNTIME140.dll` was not found.
 - On Linux, the `.deb` and `.rpm` declare their required system libraries. The AppImage bundles no shared libraries: run `chmod +x` on it first, and it requires `glibc` and `libstdc++` at least as new as Ubuntu 24.04's (`glibc` 2.39+), with OpenGL/EGL, Wayland or X11, `xkbcommon`, `fontconfig`, `freetype`, and `harfbuzz` installed.
 
 ## Quick start (CLI)
