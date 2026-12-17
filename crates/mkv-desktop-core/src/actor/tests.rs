@@ -42,11 +42,15 @@ struct FakeInspector {
 
 impl FakeInspector {
     fn with(self, path: &str, manifest: InspectionManifest) -> Self {
+        self.set(path, manifest);
+        self
+    }
+
+    fn set(&self, path: &str, manifest: InspectionManifest) {
         self.manifests
             .lock()
             .unwrap()
             .insert(path.into(), Ok(manifest));
-        self
     }
 
     fn with_error(self, path: &str, error: &str) -> Self {
@@ -466,4 +470,407 @@ async fn test_telemetry_cadence_visibility_and_busy_clock_ticks() {
     assert_eq!(state.remux.clock, "2s elapsed");
     launcher.send_event(batch_complete(true, false));
     launcher.end_job(0);
+}
+
+fn manifest_item(
+    id: &str,
+    name: &str,
+    release: &str,
+    embedded_sub: Option<&str>,
+) -> mkv_core::manifest::ManifestItem {
+    mkv_core::manifest::ManifestItem {
+        id: mkv_core::item_id::ItemId::parse(id),
+        name: name.into(),
+        release: release.into(),
+        metadata: mkv_core::manifest::InspectionMetadata {
+            audio_summary: Some("FLAC 2.0".into()),
+            has_flac: Some(true),
+            sub_summary: embedded_sub.map(str::to_string),
+            fonts_count: Some(2),
+            ..Default::default()
+        },
+        inspection_error: None,
+    }
+}
+
+fn rung(insp: &InspectorView, at: usize) -> (bool, &'static str, &str) {
+    let entry = &insp.ladder[at];
+    (entry.chosen, entry.tag, entry.detail.as_str())
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_remux_subtitle_preview_matches_per_episode_not_release_wide() {
+    let manifest = InspectionManifest {
+        version: 2,
+        items: vec![
+            manifest_item("Show - 01.mkv", "Show - 01.mkv", ".", Some("ASS (ENG)")),
+            manifest_item("Show - 02.mkv", "Show - 02.mkv", ".", Some("ASS (ENG)")),
+            manifest_item("Show - 03.mkv", "Show - 03.mkv", ".", Some("ASS (ENG)")),
+        ],
+        subtitle_candidates: std::collections::BTreeMap::from([(
+            ".".into(),
+            vec!["Show - 01.ass".into()],
+        )]),
+    };
+    let inspector = FakeInspector::default().with("/anime", manifest);
+    let (core, _pub) = spawn_core(inspector, FakeLauncher::default(), FakeSampler::default());
+
+    assert_eq!(
+        core.dispatch(Intent::ScanDirectory {
+            mode: REMUX,
+            path: "/anime".into(),
+            no_cache: false,
+        })
+        .await,
+        Ok(true)
+    );
+
+    let state = core.state().await.unwrap();
+    assert!(
+        state.remux.rows[0].meta.contains("Same folder subs"),
+        "ep 01 meta: {}",
+        state.remux.rows[0].meta
+    );
+    assert!(
+        state.remux.rows[1].meta.contains("Embedded subs"),
+        "ep 02 meta: {}",
+        state.remux.rows[1].meta
+    );
+    assert!(
+        state.remux.rows[2].meta.contains("Embedded subs"),
+        "ep 03 meta: {}",
+        state.remux.rows[2].meta
+    );
+
+    // Episode 01 inspector: Same folder wins with exact path; Embedded is Found.
+    let insp1 = state.remux.inspector.unwrap();
+    assert_eq!(insp1.id, "Show - 01.mkv");
+    assert_eq!(rung(&insp1, 1), (true, "Auto", "Show - 01.ass"));
+    assert_eq!(rung(&insp1, 2), (false, "Found", "ASS (ENG)"));
+
+    // Episode 02 & 03 inspectors: Same folder is None; Embedded wins; dropdown still offers ep 01's sub.
+    for id in ["Show - 02.mkv", "Show - 03.mkv"] {
+        assert_eq!(
+            core.dispatch(Intent::Inspect {
+                mode: REMUX,
+                id: Some(id.into()),
+            })
+            .await,
+            Ok(true)
+        );
+        let insp = core.state().await.unwrap().remux.inspector.unwrap();
+        assert_eq!(insp.id, id);
+        assert_eq!(rung(&insp, 1), (false, "None", ""));
+        assert_eq!(rung(&insp, 2), (true, "Auto", "ASS (ENG)"));
+        assert!(insp
+            .options
+            .iter()
+            .any(|c| c.value == "Show - 01.ass" && c.label == "Show - 01.ass (Same folder)"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_remux_subtitle_preview_multi_match_ancestors_manual_override_and_fallbacks() {
+    let release = "Show/Season 1";
+    let manifest = InspectionManifest {
+        version: 2,
+        items: vec![
+            manifest_item(
+                "Show/Season 1/Show - 01.mkv",
+                "Show - 01.mkv",
+                release,
+                Some("ASS (ENG)"),
+            ),
+            manifest_item(
+                "Show/Season 1/Show - 02.mkv",
+                "Show - 02.mkv",
+                release,
+                None,
+            ),
+            manifest_item(
+                "Show/Season 1/Show - 03.mkv",
+                "Show - 03.mkv",
+                release,
+                None,
+            ),
+            manifest_item("Show/Season 1/Movie.mkv", "Movie.mkv", release, None),
+        ],
+        subtitle_candidates: std::collections::BTreeMap::from([(
+            release.into(),
+            vec![
+                "Show - 02.ind.ass".into(),
+                "Show/Season 1/Show - 01.eng.ass".into(),
+                "Show/Season 1/Show - 01.ind.ass".into(),
+                "Show/Season 1/credits.ass".into(),
+                "Show/Show - 01.eng.ass".into(),
+                "Show/Show - 02.eng.ass".into(),
+            ],
+        )]),
+    };
+    let inspector = FakeInspector::default().with("/anime", manifest);
+    let (core, _pub) = spawn_core(inspector, FakeLauncher::default(), FakeSampler::default());
+
+    core.dispatch(Intent::ScanDirectory {
+        mode: REMUX,
+        path: "/anime".into(),
+        no_cache: false,
+    })
+    .await
+    .unwrap();
+
+    // Ep 01: multi-match same folder resolves winning file, embedded & ancestor both Found.
+    let state = core.state().await.unwrap();
+    assert!(state.remux.rows[0].meta.contains("Same folder subs"));
+    assert!(state.remux.rows[1].meta.contains("Parent folder subs"));
+    assert!(state.remux.rows[2].meta.contains("No subs"));
+    assert!(state.remux.rows[3].meta.contains("No subs"));
+
+    let insp1 = state.remux.inspector.unwrap();
+    assert_eq!(
+        rung(&insp1, 1),
+        (true, "Auto", "Show › Season 1 › Show - 01.ind.ass")
+    );
+    assert_eq!(insp1.ladder[2].tag, "Found");
+    assert_eq!(
+        rung(&insp1, 3),
+        (false, "Found", "Show › Show - 01.eng.ass")
+    );
+
+    // Manual override on ep 01 takes precedence while lower rungs stay Found; ClearTrack restores.
+    core.dispatch(Intent::AssignSubtitle {
+        mode: REMUX,
+        id: "Show/Season 1/Show - 01.mkv".into(),
+        path: "Show/Season 1/credits.ass".into(),
+        language: "ind".into(),
+        custom_language: String::new(),
+        title: String::new(),
+        offset: String::new(),
+    })
+    .await
+    .unwrap();
+    let overridden = core.state().await.unwrap();
+    assert!(overridden.remux.rows[0].meta.contains("Manual subs"));
+    let insp1 = overridden.remux.inspector.unwrap();
+    assert_eq!(
+        rung(&insp1, 0),
+        (true, "Used", "Show › Season 1 › credits.ass")
+    );
+    assert_eq!(insp1.ladder[1].tag, "Found");
+    assert_eq!(insp1.ladder[3].tag, "Found");
+
+    core.dispatch(Intent::ClearTrack {
+        mode: REMUX,
+        id: "Show/Season 1/Show - 01.mkv".into(),
+    })
+    .await
+    .unwrap();
+    let restored = core.state().await.unwrap();
+    assert!(restored.remux.rows[0].meta.contains("Same folder subs"));
+    assert_eq!(restored.remux.inspector.unwrap().ladder[1].tag, "Auto");
+
+    // Ep 02: nearest ancestor (Show/) wins over grandparent (root) despite .ind.ass at root.
+    core.dispatch(Intent::Inspect {
+        mode: REMUX,
+        id: Some("Show/Season 1/Show - 02.mkv".into()),
+    })
+    .await
+    .unwrap();
+    let insp2 = core.state().await.unwrap().remux.inspector.unwrap();
+    assert_eq!(insp2.ladder[1].tag, "None");
+    assert_eq!(insp2.ladder[2].tag, "None");
+    assert_eq!(rung(&insp2, 3), (true, "Auto", "Show › Show - 02.eng.ass"));
+
+    // Ep 03: configuring assets_dir flips No subs to Assets dir fallback.
+    core.dispatch(Intent::EditDraft {
+        mode: REMUX,
+        changes: DraftChanges {
+            assets_dir: Some("/shared/assets".into()),
+            ..Default::default()
+        },
+    })
+    .await
+    .unwrap();
+    core.dispatch(Intent::Inspect {
+        mode: REMUX,
+        id: Some("Show/Season 1/Show - 03.mkv".into()),
+    })
+    .await
+    .unwrap();
+    let with_assets = core.state().await.unwrap();
+    assert!(with_assets.remux.rows[2]
+        .meta
+        .contains("Assets dir fallback"));
+    assert_eq!(
+        with_assets.remux.inspector.unwrap().ladder[4].tag,
+        "Fallback"
+    );
+
+    // Unparsed video: None on same/ancestor rungs, but dropdown still lists all release files.
+    core.dispatch(Intent::Inspect {
+        mode: REMUX,
+        id: Some("Show/Season 1/Movie.mkv".into()),
+    })
+    .await
+    .unwrap();
+    let insp_unparsed = core.state().await.unwrap().remux.inspector.unwrap();
+    assert_eq!(insp_unparsed.ladder[1].tag, "None");
+    assert_eq!(insp_unparsed.ladder[3].tag, "None");
+    assert!(insp_unparsed
+        .options
+        .iter()
+        .any(|c| c.value == "Show/Season 1/credits.ass"));
+    assert!(insp_unparsed
+        .options
+        .iter()
+        .any(|c| c.value == "Show - 02.ind.ass" && c.label == "Show - 02.ind.ass (Parent folder)"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_subtitle_preview_isolates_releases_when_a_subtitle_is_removed() {
+    let mut manifest = InspectionManifest {
+        version: 2,
+        items: vec![
+            manifest_item("S1/Show - 01.mkv", "Show - 01.mkv", "S1", None),
+            manifest_item("S2/Show - 01.mkv", "Show - 01.mkv", "S2", None),
+        ],
+        subtitle_candidates: std::collections::BTreeMap::from([
+            ("S1".into(), vec!["S1/Show - 01.eng.ass".into()]),
+            ("S2".into(), vec!["S2/Show - 01.ind.ass".into()]),
+        ]),
+    };
+    let inspector = FakeInspector::default().with("/anime", manifest.clone());
+    let (core, _pub) = spawn_core(
+        inspector.clone(),
+        FakeLauncher::default(),
+        FakeSampler::default(),
+    );
+    let scan = || {
+        core.dispatch(Intent::ScanDirectory {
+            mode: REMUX,
+            path: "/anime".into(),
+            no_cache: true,
+        })
+    };
+    scan().await.unwrap();
+    for (id, expected) in [
+        ("S1/Show - 01.mkv", "S1 › Show - 01.eng.ass"),
+        ("S2/Show - 01.mkv", "S2 › Show - 01.ind.ass"),
+    ] {
+        core.dispatch(Intent::Inspect {
+            mode: REMUX,
+            id: Some(id.into()),
+        })
+        .await
+        .unwrap();
+        let insp = core.state().await.unwrap().remux.inspector.unwrap();
+        assert_eq!(rung(&insp, 1), (true, "Auto", expected));
+    }
+
+    manifest.subtitle_candidates.remove("S2");
+    inspector.set("/anime", manifest);
+    scan().await.unwrap();
+    let view = core.state().await.unwrap().remux;
+    assert!(view.rows[0].meta.contains("Same folder subs"));
+    assert!(view.rows[1].meta.contains("No subs"));
+    assert_eq!(rung(&view.inspector.unwrap(), 1), (false, "None", ""));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_rescan_updates_per_episode_subtitle_preview_and_extract_stays_unaffected() {
+    let initial = InspectionManifest {
+        version: 2,
+        items: vec![
+            manifest_item("Show - 01.mkv", "Show - 01.mkv", ".", Some("ASS (ENG)")),
+            manifest_item("Show - 02.mkv", "Show - 02.mkv", ".", Some("ASS (ENG)")),
+        ],
+        subtitle_candidates: std::collections::BTreeMap::new(),
+    };
+    let inspector = FakeInspector::default().with("/anime", initial);
+    let (core, _pub) = spawn_core(
+        inspector.clone(),
+        FakeLauncher::default(),
+        FakeSampler::default(),
+    );
+
+    core.dispatch(Intent::ScanDirectory {
+        mode: REMUX,
+        path: "/anime".into(),
+        no_cache: false,
+    })
+    .await
+    .unwrap();
+    core.dispatch(Intent::Reorder {
+        mode: REMUX,
+        id: "Show - 02.mkv".into(),
+        direction: Direction::Up,
+    })
+    .await
+    .unwrap();
+    core.dispatch(Intent::SetSelected {
+        mode: REMUX,
+        id: "Show - 01.mkv".into(),
+        selected: false,
+    })
+    .await
+    .unwrap();
+    core.dispatch(Intent::AssignSubtitle {
+        mode: REMUX,
+        id: "Show - 01.mkv".into(),
+        path: "/manual/ep1.ass".into(),
+        language: "ind".into(),
+        custom_language: String::new(),
+        title: String::new(),
+        offset: String::new(),
+    })
+    .await
+    .unwrap();
+
+    // Folder gains Show - 02.ass; rescanning updates ep 02 while keeping order/selection/override.
+    inspector.set(
+        "/anime",
+        InspectionManifest {
+            version: 2,
+            items: vec![
+                manifest_item("Show - 01.mkv", "Show - 01.mkv", ".", Some("ASS (ENG)")),
+                manifest_item("Show - 02.mkv", "Show - 02.mkv", ".", Some("ASS (ENG)")),
+            ],
+            subtitle_candidates: std::collections::BTreeMap::from([(
+                ".".into(),
+                vec!["Show - 02.ass".into()],
+            )]),
+        },
+    );
+    core.dispatch(Intent::ScanDirectory {
+        mode: REMUX,
+        path: "/anime".into(),
+        no_cache: true,
+    })
+    .await
+    .unwrap();
+
+    let state = core.state().await.unwrap();
+    assert_eq!(state.remux.rows[0].id, "Show - 02.mkv");
+    assert!(state.remux.rows[0].selected);
+    assert!(state.remux.rows[0].meta.contains("Same folder subs"));
+    assert_eq!(state.remux.rows[1].id, "Show - 01.mkv");
+    assert!(!state.remux.rows[1].selected);
+    assert!(state.remux.rows[1].meta.contains("Manual subs"));
+
+    let insp = state.remux.inspector.unwrap();
+    assert_eq!(insp.id, "Show - 02.mkv");
+    assert_eq!(rung(&insp, 1), (true, "Auto", "Show - 02.ass"));
+
+    // Extract mode ignores external subtitle candidates completely.
+    core.dispatch(Intent::ScanDirectory {
+        mode: EXTRACT,
+        path: "/anime".into(),
+        no_cache: false,
+    })
+    .await
+    .unwrap();
+    let extract = core.state().await.unwrap().extract;
+    assert_eq!(extract.rows[0].meta, "ASS (ENG) · 2 fonts");
+    assert_eq!(extract.rows[1].meta, "ASS (ENG) · 2 fonts");
+    let ext_insp = extract.inspector.unwrap();
+    assert!(ext_insp.ladder.is_empty() && ext_insp.options.is_empty());
 }
