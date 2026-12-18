@@ -67,22 +67,12 @@ Toolkit-agnostic actor managing all desktop state and presentation values (ADR-0
   - `ScanState` serializes directory scans behind one `Mutex<ScanInner>` + `Condvar`; `DirectoryIdentity` canonical paths are compared byte-for-byte.
 - **Telemetry (`telemetry.rs`)**: polls host CPU/RAM and app+child process disk write rate every 1 s while busy (also advancing row elapsed labels and the batch clock) and every 30 s while idle; paused while the window is occluded, which only X11 reports.
 
-### Planned Remux audio preview ([#296](https://github.com/Si-Forces/mkvanimebatch/issues/296))
+### Remux audio preview
 
-During in-process inspection, the engine will reuse Remux track selection and supply the selected track’s label, codec and channel count. CLI `--plan` v2 will keep its existing JSON and all-track summary. A JSON round trip therefore loses the selection.
-
-The queue row and Episode Inspector will show only the selected track. For FLAC, Desktop Core will apply `mkv_core::remux::capped_opus_bitrate` to the current draft. An unknown channel count leaves the requested bitrate unchanged and omits the layout.
-
-| Source audio | Preview with a 320k request |
-| --- | --- |
-| Japanese mono FLAC and English stereo FLAC | `FLAC 1.0 → Opus 256k` |
-| Stereo FLAC | `FLAC 2.0 → Opus 320k` |
-| FLAC with unknown channel count | `FLAC → Opus 320k` |
-| Japanese stereo AAC and English mono FLAC | `AAC 2.0 · passthrough` |
-
-Settings and presets retain the requested bitrate. Draft changes refresh both previews without rescanning, even for completed episodes. The Run Log continues to report when the engine caps a track’s bitrate during execution.
-
-The inspector shows `No audio` only after successful inspection finds no audio tracks. It shows `Inspection failed` when inspection fails and `Unknown` when inspection data is unavailable. The queue row retains the detailed inspection error.
+- During in-process inspection, `mkv-core` reuses Remux track selection (`remux::select_remux_audio`) to populate `InspectionMetadata::selected_audio` (skipped from CLI `--plan` v2 JSON, which retains the all-track `audio_summary` and `has_flac`).
+- Desktop Core derives both the queue row meta line and Episode Inspector audio preview from `selected_audio`, applying `mkv_core::remux::capped_opus_bitrate` to the current draft for `A_FLAC` tracks (leaving unknown-channel tracks at the requested bitrate without a layout) and showing passthrough for non-FLAC codecs.
+- Settings and presets retain the requested bitrate; draft edits refresh previews without rescanning, including for completed rows, while the Run Log retains execution-time cap notices.
+- Inspection states stay distinct: `No audio` only when inspection succeeds with no audio tracks, `Inspection failed` in the inspector (preserving the detailed error on the queue row), and `Unknown` when inspection data is unavailable.
 
 ## 5. Native Slint Host (`desktop-slint`) & CLI (`crates/mkv-cli`)
 
