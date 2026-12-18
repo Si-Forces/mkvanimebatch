@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use crate::domain::{ancestor_dirs, natural_sort_key, MkvTrack};
+use crate::domain::{ancestor_dirs, natural_sort_key};
 use crate::inspect::inspect_videos;
 use crate::item_id::{get_item_id, ItemId};
 use crate::remux::select_remux_audio;
@@ -66,22 +66,17 @@ fn parse_video_codec(codec: &str, codec_id: &str) -> Option<String> {
 }
 
 /// Audio track label (codec plus channel layout, e.g. "AAC 5.1") and whether it is FLAC.
-fn parse_audio_track_info(track: &MkvTrack) -> (String, bool) {
-    let codec_id = track.properties.codec_id.as_deref().unwrap_or("");
+fn parse_audio_track_info(codec_id: &str, channels: Option<u32>) -> (String, bool) {
     let codec_lower = codec_id.to_lowercase();
     let is_flac = codec_lower.contains("flac");
 
-    let channel_label = track
-        .properties
-        .audio_channels
-        .filter(|&ch| ch > 0)
-        .map(|ch| {
-            if ch <= 2 {
-                format!("{ch}.0")
-            } else {
-                format!("{}.1", ch - 1)
-            }
-        });
+    let channel_label = channels.map(|ch| {
+        if ch <= 2 {
+            format!("{ch}.0")
+        } else {
+            format!("{}.1", ch - 1)
+        }
+    });
 
     let audio_name = if is_flac {
         "FLAC"
@@ -216,7 +211,11 @@ fn extract_mkv_metadata(inspected: &InspectedVideo) -> InspectionMetadata {
                 .and_then(parse_resolution)
                 .map(str::to_string);
         } else if track.track_type == "audio" {
-            let (audio, is_flac) = parse_audio_track_info(track);
+            // Preserve the source layout in --plan v2, including an explicit zero.
+            let (audio, is_flac) = parse_audio_track_info(
+                track.properties.codec_id.as_deref().unwrap_or_default(),
+                track.properties.audio_channels,
+            );
             has_flac |= is_flac;
             audio_parts.push(audio);
         } else if track.track_type == "subtitles" {
@@ -281,11 +280,12 @@ fn extract_mkv_metadata(inspected: &InspectedVideo) -> InspectionMetadata {
 
     let selected_audio = match select_remux_audio(inspected) {
         Some(audio) => {
-            let (label, _) = parse_audio_track_info(&inspected.tracks()[audio.pos as usize]);
+            let channels = (audio.channels > 0).then_some(audio.channels);
+            let (label, _) = parse_audio_track_info(&audio.codec, channels);
             AudioSelection::Track(SelectedAudio {
                 label,
                 codec: audio.codec,
-                channels: (audio.channels > 0).then_some(audio.channels),
+                channels,
             })
         }
         None => AudioSelection::NoAudio,
@@ -477,7 +477,7 @@ pub async fn generate_inspection_manifest_for(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::TrackProperties;
+    use crate::domain::{MkvTrack, TrackProperties};
     use crate::scan::{MkvAttachment, MkvmergeMetadata};
 
     #[test]
@@ -533,8 +533,6 @@ mod tests {
     fn test_parse_audio_track_info() {
         for (codec_id, channels, expected, is_flac) in [
             ("A_FLAC", Some(2), "FLAC 2.0", true),
-            ("A_FLAC", None, "FLAC", true),
-            ("A_FLAC", Some(0), "FLAC", true),
             ("A_AAC", Some(6), "AAC 5.1", false),
             ("A_OPUS", Some(8), "Opus 7.1", false),
             ("A_AC3", Some(1), "AC3 1.0", false),
@@ -542,7 +540,7 @@ mod tests {
             ("", None, "Audio", false),
         ] {
             assert_eq!(
-                parse_audio_track_info(&audio_track(codec_id, channels)),
+                parse_audio_track_info(codec_id, channels),
                 (expected.to_string(), is_flac),
                 "{codec_id} / {channels:?}"
             );
@@ -608,146 +606,52 @@ mod tests {
         assert_eq!(meta.fonts_count, Some(0));
     }
 
-    fn audio_track_with_lang(
-        id: u32,
-        codec_id: &str,
-        language: &str,
-        channels: Option<u32>,
-    ) -> MkvTrack {
-        MkvTrack {
-            id: Some(id),
-            track_type: "audio".to_string(),
-            codec: None,
-            properties: TrackProperties {
-                codec_id: Some(codec_id.to_string()),
-                language: Some(language.to_string()),
-                audio_channels: channels,
+    #[test]
+    fn selected_audio_matches_remux_when_the_preferred_track_is_last() {
+        for (english_channels, codec, channels, label) in
+            [(2, "A_FLAC", 1, "FLAC 1.0"), (1, "A_AAC", 2, "AAC 2.0")]
+        {
+            let mut english = audio_track("A_FLAC", Some(english_channels));
+            english.properties.language = Some("eng".into());
+            let mut japanese = audio_track(codec, Some(channels));
+            japanese.properties.language = Some("jpn".into());
+            let video = InspectedVideo::new(MkvmergeMetadata {
+                tracks: vec![
+                    track("video", TrackProperties::default()),
+                    english,
+                    japanese,
+                ],
                 ..Default::default()
-            },
+            });
+            let remux = crate::remux::select_tracks(&video);
+            assert_eq!(remux.audio_index, 1);
+            assert_eq!(
+                extract_mkv_metadata(&video).selected_audio,
+                AudioSelection::Track(SelectedAudio {
+                    label: label.into(),
+                    codec: remux.audio_codec,
+                    channels: Some(remux.audio_channels),
+                })
+            );
         }
     }
 
     #[test]
-    fn test_extract_mkv_metadata_selected_audio_matches_remux_and_stays_off_plan_json() {
-        let video_track = || MkvTrack {
-            id: Some(0),
-            ..track(
-                "video",
-                TrackProperties {
-                    codec_id: Some("V_MPEGH/ISO/HEVC".to_string()),
-                    pixel_dimensions: Some("1920x1080".to_string()),
-                    ..Default::default()
-                },
-            )
-        };
-
-        // Chosen track appears last in both mixed-track cases.
-        let cases = [
-            (
-                "English stereo FLAC + Japanese mono FLAC",
-                vec![
-                    video_track(),
-                    audio_track_with_lang(1, "A_FLAC", "eng", Some(2)),
-                    audio_track_with_lang(2, "A_FLAC", "jpn", Some(1)),
-                ],
-                "FLAC 2.0 / FLAC 1.0",
-                true,
-                SelectedAudio {
-                    label: "FLAC 1.0".to_string(),
-                    codec: "A_FLAC".to_string(),
-                    channels: Some(1),
-                },
-            ),
-            (
-                "English mono FLAC + Japanese stereo AAC",
-                vec![
-                    video_track(),
-                    audio_track_with_lang(1, "A_FLAC", "eng", Some(1)),
-                    audio_track_with_lang(2, "A_AAC", "jpn", Some(2)),
-                ],
-                "FLAC 1.0 / AAC 2.0",
-                true,
-                SelectedAudio {
-                    label: "AAC 2.0".to_string(),
-                    codec: "A_AAC".to_string(),
-                    channels: Some(2),
-                },
-            ),
-            (
-                "FLAC with missing channel count",
-                vec![
-                    video_track(),
-                    audio_track_with_lang(1, "A_FLAC", "jpn", None),
-                ],
-                "FLAC",
-                true,
-                SelectedAudio {
-                    label: "FLAC".to_string(),
-                    codec: "A_FLAC".to_string(),
-                    channels: None,
-                },
-            ),
-            (
-                "FLAC with zero channel count",
-                vec![
-                    video_track(),
-                    audio_track_with_lang(1, "A_FLAC", "jpn", Some(0)),
-                ],
-                "FLAC",
-                true,
-                SelectedAudio {
-                    label: "FLAC".to_string(),
-                    codec: "A_FLAC".to_string(),
-                    channels: None,
-                },
-            ),
-        ];
-
-        let mut mixed_meta = None;
-        for (label, tracks, expected_summary, expected_has_flac, expected_selected) in cases {
+    fn selected_audio_omits_unknown_channel_layouts() {
+        for channels in [None, Some(0)] {
             let video = InspectedVideo::new(MkvmergeMetadata {
-                tracks,
+                tracks: vec![audio_track("A_FLAC", channels)],
                 ..Default::default()
             });
-            let meta = extract_mkv_metadata(&video);
-            let remux = crate::remux::select_tracks(&video);
-
             assert_eq!(
-                meta.audio_summary.as_deref(),
-                Some(expected_summary),
-                "{label}"
+                extract_mkv_metadata(&video).selected_audio,
+                AudioSelection::Track(SelectedAudio {
+                    label: "FLAC".into(),
+                    codec: "A_FLAC".into(),
+                    channels: None,
+                })
             );
-            assert_eq!(meta.has_flac, Some(expected_has_flac), "{label}");
-            assert_eq!(
-                meta.selected_audio,
-                AudioSelection::Track(expected_selected.clone()),
-                "{label}"
-            );
-            assert_eq!(remux.audio_codec, expected_selected.codec, "{label}");
-            assert_eq!(
-                (remux.audio_channels > 0).then_some(remux.audio_channels),
-                expected_selected.channels,
-                "{label}"
-            );
-            if mixed_meta.is_none() {
-                mixed_meta = Some(meta);
-            }
         }
-
-        // Version 2 manifest JSON retains the full source summary and omits selected_audio.
-        let manifest = make_test_manifest(
-            vec![ManifestItem {
-                metadata: mixed_meta.unwrap(),
-                ..make_test_item("ep01.mkv", "Episode 1", "Show")
-            }],
-            &[],
-        );
-        let json = serde_json::to_value(&manifest).unwrap();
-        assert_eq!(json["version"], MANIFEST_VERSION);
-        let meta_json = json["items"][0]["metadata"].as_object().unwrap();
-        assert_eq!(meta_json["audio_summary"], "FLAC 2.0 / FLAC 1.0");
-        assert_eq!(meta_json["has_flac"], true);
-        assert!(meta_json.get("selected_audio").is_none());
     }
 
     #[tokio::test]

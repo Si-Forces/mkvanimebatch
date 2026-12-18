@@ -19,4 +19,4 @@ Native desktop GUI over `mkv-core`: presents the episode queue, drives preflight
 | **Run Log** | Per-mode 2000-line ring of typed `LogLine`s cleared when a Run's request resolves. |
 | **System Telemetry Provider** | Samples host CPU/RAM and app+child disk write rate (1 s busy — also advancing row elapsed times and the batch clock — / 30 s idle; paused while the window is occluded, which only X11 reports). |
 
-Engine terms (**Inspection Manifest**, **Preset Profile**, **Effective Settings**, **Batch Request**, **Track Assignment**, **Item Outcome**, **Job Event**) are owned by the [Media Engine context](../crates/mkv-core/CONTEXT.md).
+Engine terms (**Inspection Manifest**, **Selected Audio Track**, **Preset Profile**, **Effective Settings**, **Effective Opus Bitrate**, **Batch Request**, **Track Assignment**, **Item Outcome**, **Job Event**) are owned by the [Media Engine context](../crates/mkv-core/CONTEXT.md).

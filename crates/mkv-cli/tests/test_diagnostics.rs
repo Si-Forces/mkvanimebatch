@@ -98,42 +98,33 @@ fn test_plan_json_keeps_v2_source_audio_summary_without_selected_audio() {
 
     let cache_file = home.path().join("mkvanimebatch").join("inspect_cache.json");
     let cache = PersistentInspectCache::new(Some(cache_file), true);
+    let audio = |id, codec: &str, lang: &str, channels| MkvTrack {
+        id: Some(id),
+        track_type: "audio".into(),
+        codec: None,
+        properties: TrackProperties {
+            codec_id: Some(codec.into()),
+            language: Some(lang.into()),
+            audio_channels: Some(channels),
+            ..Default::default()
+        },
+    };
     cache.put_path(
         &episode,
         MkvmergeMetadata {
             tracks: vec![
                 MkvTrack {
                     id: Some(0),
-                    track_type: "video".to_string(),
+                    track_type: "video".into(),
                     codec: None,
                     properties: TrackProperties {
-                        codec_id: Some("V_MPEGH/ISO/HEVC".to_string()),
-                        pixel_dimensions: Some("1920x1080".to_string()),
+                        codec_id: Some("V_MPEGH/ISO/HEVC".into()),
                         ..Default::default()
                     },
                 },
-                MkvTrack {
-                    id: Some(1),
-                    track_type: "audio".to_string(),
-                    codec: None,
-                    properties: TrackProperties {
-                        codec_id: Some("A_FLAC".to_string()),
-                        language: Some("eng".to_string()),
-                        audio_channels: Some(1),
-                        ..Default::default()
-                    },
-                },
-                MkvTrack {
-                    id: Some(2),
-                    track_type: "audio".to_string(),
-                    codec: None,
-                    properties: TrackProperties {
-                        codec_id: Some("A_AAC".to_string()),
-                        language: Some("jpn".to_string()),
-                        audio_channels: Some(2),
-                        ..Default::default()
-                    },
-                },
+                // v2 preserves an explicit zero in the source layout.
+                audio(1, "A_FLAC", "eng", 0),
+                audio(2, "A_AAC", "jpn", 2),
             ],
             ..Default::default()
         },
@@ -151,7 +142,7 @@ fn test_plan_json_keeps_v2_source_audio_summary_without_selected_audio() {
     assert!(items[0]["inspection_error"].is_null(), "{items:?}");
 
     let metadata = items[0]["metadata"].as_object().unwrap();
-    assert_eq!(metadata["audio_summary"], "FLAC 1.0 / AAC 2.0");
+    assert_eq!(metadata["audio_summary"], "FLAC 0.0 / AAC 2.0");
     assert_eq!(metadata["has_flac"], true);
     assert!(
         !metadata.contains_key("selected_audio"),
