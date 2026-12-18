@@ -14,6 +14,7 @@ Native desktop GUI over `mkv-core`: presents the episode queue, drives preflight
 | **Job Snapshot & Item Settlement** | In-memory projection of participating batch items; on termination, the bridge supervisor authors `ItemComplete` for every item left open (`cancelled` on stop, `error` otherwise). |
 | **Queue & Selection** | Per-mode manifest items with user-marked subset, execution order, and 1:1 Track Assignments; rows overlay the active `JobSnapshot`. |
 | **Library & Episode Inspector** | Sidebar release list (scroll navigation) and right-hand episode detail pane showing output path, subtitle precedence ladder, Track Assignment controls, and fonts. |
+| **Remux Audio Preview** | The queue row and Episode Inspector’s description of the Selected Audio Track under the current Settings Draft. It shows passthrough for copied audio or the Effective Opus Bitrate for FLAC. |
 | **Settings Draft** | Per-mode user-typed form values (not persisted across launches); parsed and converted into a `BatchRequest` solely by Desktop Core. |
 | **Run Log** | Per-mode 2000-line ring of typed `LogLine`s cleared when a Run's request resolves. |
 | **System Telemetry Provider** | Samples host CPU/RAM and app+child disk write rate (1 s busy — also advancing row elapsed times and the batch clock — / 30 s idle; paused while the window is occluded, which only X11 reports). |
