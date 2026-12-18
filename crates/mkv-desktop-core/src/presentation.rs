@@ -143,7 +143,7 @@ pub fn inspected_meta(
         format!(
             "{} · {} · {fonts} fonts",
             remux_audio_text(Some(meta), bitrate),
-            subtitle_source_text(&ladder)
+            subtitle_source_text(&ladder, subs.unnumbered)
         )
     } else {
         let sub = meta
@@ -279,7 +279,13 @@ pub fn subtitle_ladder(
         subs.ancestor.clone().unwrap_or_default(),
         assets_dir.to_string(),
     ];
-    let winner = details[..4].iter().position(|detail| !detail.is_empty());
+    // Unnumbered videos can only use a manual assignment (ADR-0004).
+    let eligible = if subs.unnumbered {
+        &details[..1]
+    } else {
+        &details[..4]
+    };
+    let winner = eligible.iter().position(|detail| !detail.is_empty());
     RUNGS
         .iter()
         .zip(details)
@@ -291,6 +297,7 @@ pub fn subtitle_ladder(
                 (true, "manual") => "Used",
                 (true, _) => "Auto",
                 _ if !found => "None",
+                _ if subs.unnumbered => "Skipped",
                 (_, "assets") => "Fallback",
                 _ => "Found",
             };
@@ -307,15 +314,16 @@ pub fn subtitle_ladder(
         .collect()
 }
 
-pub fn subtitle_source_text(ladder: &[Rung]) -> &'static str {
+pub fn subtitle_source_text(ladder: &[Rung], unnumbered: bool) -> &'static str {
+    if let Some(chosen) = ladder.iter().find(|rung| rung.chosen) {
+        return chosen.short;
+    }
+    if unnumbered {
+        return "Needs assignment";
+    }
     ladder
         .iter()
-        .find(|rung| rung.chosen)
-        .or_else(|| {
-            ladder
-                .iter()
-                .find(|rung| rung.key == "assets" && rung.found)
-        })
+        .find(|rung| rung.key == "assets" && rung.found)
         .map_or("No subs", |rung| rung.short)
 }
 
@@ -628,6 +636,7 @@ mod tests {
     #[test]
     fn test_subtitle_ladder_precedence_and_source_text() {
         let subs = MatchedSubtitles {
+            unnumbered: false,
             same: Some("Season 1/Show - 01.ass".into()),
             ancestor: Some("Show - 01.ass".into()),
         };
@@ -635,21 +644,30 @@ mod tests {
 
         // Manual beats everything.
         let ladder = subtitle_ladder(&subs, Some("ASS"), Some("/custom.ass"), "/assets");
-        assert_eq!(subtitle_source_text(&ladder), "Manual subs");
+        assert_eq!(
+            subtitle_source_text(&ladder, subs.unnumbered),
+            "Manual subs"
+        );
         assert_eq!((ladder[0].chosen, ladder[0].tag), (true, "Used"));
         assert_eq!(ladder[1].tag, "Found");
         assert_eq!(ladder[3].tag, "Found");
 
         // Same-folder beats embedded; assets falls back only when nothing else found.
         let ladder = subtitle_ladder(&subs, Some("ASS"), None, "/assets");
-        assert_eq!(subtitle_source_text(&ladder), "Same folder subs");
+        assert_eq!(
+            subtitle_source_text(&ladder, subs.unnumbered),
+            "Same folder subs"
+        );
         assert_eq!((ladder[1].chosen, ladder[1].tag), (true, "Auto"));
         assert_eq!(ladder[4].tag, "Fallback");
 
         let fallback = subtitle_ladder(&none, None, None, "/assets");
-        assert_eq!(subtitle_source_text(&fallback), "Assets dir fallback");
         assert_eq!(
-            subtitle_source_text(&subtitle_ladder(&none, None, None, "")),
+            subtitle_source_text(&fallback, none.unnumbered),
+            "Assets dir fallback"
+        );
+        assert_eq!(
+            subtitle_source_text(&subtitle_ladder(&none, None, None, ""), none.unnumbered),
             "No subs"
         );
     }

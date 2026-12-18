@@ -236,7 +236,12 @@ fn subtitle_section(
         value: value.into(),
         label,
     };
-    let mut options = vec![choice("", "Automatic (follow the ladder)".into())];
+    let automatic = if matched_subs.unnumbered {
+        "Automatic (skipped — no episode #)"
+    } else {
+        "Automatic (follow the ladder)"
+    };
+    let mut options = vec![choice("", automatic.into())];
     for path in candidates {
         let tier = match candidate_tier(path, &row.release) {
             Tier::Same => "Same folder",
@@ -282,6 +287,7 @@ mod tests {
         };
         let candidates = vec!["Season 1/Show - 01.ass".into(), "Show - 01.ass".into()];
         let matched = MatchedSubtitles {
+            unnumbered: false,
             same: Some("Season 1/Show - 01.ass".into()),
             ancestor: Some("Show - 01.ass".into()),
         };

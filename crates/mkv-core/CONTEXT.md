@@ -11,6 +11,7 @@ Parses, indexes, scores, probes, and executes anime fansub batch remuxing and ex
 | **Asset Resolver** | Discovers, indexes, and matches external/embedded subtitles, chapters, and covers across a release and its ancestors. |
 | **Release Preparer** | Per-batch preparer (`assets.rs`) that resolves each Release Directory's fonts directory and caches directory scans and asset indices across shared ancestors. |
 | **Episode Info** | Parsed episode identity: optional season, `EpisodeType` (`Episode`, `Part`, `Ova`, `Special`), and episode number (with 1–2 digit fractional suffixes preserved). |
+| **Unnumbered Video** | A discovered video whose filename carries no Episode Info (such as a movie, bonus, or creditless opening). _Avoid_: unparsed episode, unparseable video. |
 | **Item ID** | Canonical relative POSIX path of a discovered video inside `--input-dir` (backslashes → `/`, `.` dropped, repeated separators collapsed, significant whitespace preserved). |
 | **Subtitle Source** | Precedence tier for subtitles: manual Track Assignment → adjacent external → embedded → ancestor external → `--assets-dir` fallback. |
 | **Episode / Directory Cover** | Episode covers (`<stem>_cover`, `<stem>.cover`, adjacent `<stem>.<ext>`) vs. directory covers (`cover.<ext>`, `folder.<ext>`). Nearest directory wins, then exact season before open, then kind. |

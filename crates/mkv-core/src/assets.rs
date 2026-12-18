@@ -92,10 +92,10 @@ struct SubEntry {
     is_dialogue: bool,
 }
 
-/// Winning external subtitle candidates for one episode, split by tier: same directory and
-/// nearest matching ancestor directory.
+/// Subtitle preview for one video, including whether Remux requires a manual assignment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MatchedSubtitles {
+    pub unnumbered: bool,
     pub same: Option<String>,
     pub ancestor: Option<String>,
 }
@@ -135,22 +135,26 @@ impl SubIndex {
     /// `video_name` inside `release` (`"."` for the input root, `""` for no release, or a
     /// root-relative POSIX directory path such as `"Season 1"`).
     pub fn match_episode(&self, video_name: &str, release: &str) -> MatchedSubtitles {
-        if release.is_empty() {
-            return MatchedSubtitles::default();
-        }
         let stem = Path::new(video_name)
             .file_stem()
             .map(|s| s.to_string_lossy())
             .unwrap_or_default();
         let Some(parsed) = parse_episode(&stem) else {
-            return MatchedSubtitles::default();
+            return MatchedSubtitles {
+                unnumbered: true,
+                ..Default::default()
+            };
         };
+        if release.is_empty() {
+            return MatchedSubtitles::default();
+        }
         let dir = if release == "." {
             Path::new("")
         } else {
             Path::new(release)
         };
         MatchedSubtitles {
+            unnumbered: false,
             same: self
                 .lookup_same_dir(&parsed, dir)
                 .map(|(path, _)| path.to_string_lossy().into_owned()),
@@ -702,7 +706,7 @@ impl AssetResolver {
         } else {
             let sub = match assigned_subtitle {
                 Some(assigned) => SubResolution::from_assigned(assigned),
-                None => SubResolution::unmatched("unparsed episode"),
+                None => SubResolution::unmatched("unnumbered video"),
             };
             (sub, None)
         };
