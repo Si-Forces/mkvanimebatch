@@ -25,6 +25,7 @@ Replacing the WebKitGTK/Tauri host eliminates WebKitGTK rendering workarounds, r
 
 3. **Window Chrome, Theme & Dialogs**:
    - Frameless window (`no-frame`, `WindowMoveArea`) preferring native Wayland; `unstable-winit-030` handles minimize/maximize edge cases on Wayland and X11.
+   - Window corner rounding is composited-only: Windows keeps an opaque window and requests DWM rounded corners and shadow via `with_winit_window_attributes_hook` (`rounded = false`); Linux enables Slint's transparent `rounded` corners on native Wayland (outside WSL) and on X11 only when a startup pure-Rust `x11rb` query finds an owner for EWMH `_NET_WM_CM_S<screen>` (falling back to square, opaque corners on uncomposited X11 or probe error). Slint's default X11 window visual is left untouched (no `with_transparent(false)` on X11) so Skia OpenGL's 32-bit EGL config selection continues to match cleanly.
    - Follows Slint's `Palette.color-scheme` with a user light/dark toggle persisted under `dirs::config_dir()/com.mkvanimebatch.desktop/appearance` (no `zbus`/`winreg` dependencies).
    - Native folder/subtitle pickers run off the UI thread via `rfd` (XDG portal on Linux) and return results as `Intent`s.
 

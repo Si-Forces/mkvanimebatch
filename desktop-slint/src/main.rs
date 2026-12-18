@@ -15,6 +15,7 @@ mod settings;
 mod telemetry;
 #[cfg(test)]
 mod ui_tests;
+mod window_rounding;
 
 use mkv_anime_batch_ui::{App, Surface, Theme};
 use mkv_desktop_core::actor::{Core, Intent, Ports};
@@ -61,7 +62,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         .backend_name("winit".into())
         .renderer_name(renderer.slint_name().into());
     // Windows 11 rounds and shadows a frameless window only when asked. The window is opaque
-    // there (`rounded` is Linux-only), though Slint creates every window transparent.
+    // there (`rounded` is only enabled on composited Linux sessions), though Slint creates every
+    // window transparent.
     #[cfg(target_os = "windows")]
     let selector = selector.with_winit_window_attributes_hook(|attributes| {
         use slint::winit_030::winit::platform::windows::{
@@ -72,6 +74,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             .with_corner_preference(CornerPreference::Round)
             .with_undecorated_shadow(true)
     });
+    let should_round = window_rounding::capture_session();
     selector.select()?;
     if let Err(error) = slint::set_xdg_app_id(APP_ID) {
         tracing::warn!("Cannot set the XDG app id: {error}");
@@ -127,7 +130,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     if let Some(text) = log_failed.filter(|_| cfg!(target_os = "windows")) {
         app.invoke_notice(diagnostics::LOG_FAILED_TITLE.into(), text.into());
     }
-    app.set_rounded(cfg!(target_os = "linux"));
+    app.set_rounded(should_round());
 
     let boot = core.state();
     let boot_pub = publisher.clone();
