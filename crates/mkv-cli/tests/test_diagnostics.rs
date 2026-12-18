@@ -86,6 +86,70 @@ fn test_refused_plan_exits_1_with_the_error_on_stderr() {
     assert!(output.stdout.is_empty(), "{output:?}");
 }
 
+#[test]
+fn test_plan_json_keeps_v2_source_audio_summary_without_selected_audio() {
+    use mkv_core::domain::{MkvTrack, TrackProperties};
+    use mkv_core::scan::{MkvmergeMetadata, PersistentInspectCache};
+
+    let input = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let episode = input.path().join("Show - 01.mkv");
+    std::fs::write(&episode, b"seeded matroska fixture").unwrap();
+
+    let cache_file = home.path().join("mkvanimebatch").join("inspect_cache.json");
+    let cache = PersistentInspectCache::new(Some(cache_file), true);
+    let audio = |id, codec: &str, lang: &str, channels| MkvTrack {
+        id: Some(id),
+        track_type: "audio".into(),
+        codec: None,
+        properties: TrackProperties {
+            codec_id: Some(codec.into()),
+            language: Some(lang.into()),
+            audio_channels: Some(channels),
+            ..Default::default()
+        },
+    };
+    cache.put_path(
+        &episode,
+        MkvmergeMetadata {
+            tracks: vec![
+                MkvTrack {
+                    id: Some(0),
+                    track_type: "video".into(),
+                    codec: None,
+                    properties: TrackProperties {
+                        codec_id: Some("V_MPEGH/ISO/HEVC".into()),
+                        ..Default::default()
+                    },
+                },
+                // v2 preserves an explicit zero in the source layout.
+                audio(1, "A_FLAC", "eng", 0),
+                audio(2, "A_AAC", "jpn", 2),
+            ],
+            ..Default::default()
+        },
+    );
+    cache.save();
+
+    let output = run_plan(input.path(), home.path(), None);
+    assert!(output.status.success(), "{output:?}");
+
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("stdout is manifest JSON");
+    assert_eq!(manifest["version"], 2);
+    let items = manifest["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(items[0]["inspection_error"].is_null(), "{items:?}");
+
+    let metadata = items[0]["metadata"].as_object().unwrap();
+    assert_eq!(metadata["audio_summary"], "FLAC 0.0 / AAC 2.0");
+    assert_eq!(metadata["has_flac"], true);
+    assert!(
+        !metadata.contains_key("selected_audio"),
+        "v2 --plan JSON must not expose selected_audio: {metadata:?}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn test_unreadable_folder_is_skipped_as_a_child_but_fails_as_input() {

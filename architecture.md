@@ -61,6 +61,7 @@ Toolkit-agnostic actor managing all desktop state and presentation values (ADR-0
 - **Queue, Drafts, Logs & Presentation (`queue.rs`, `draft.rs`, `log.rs`, `presentation.rs`, `inspector.rs`)**:
   - Per-mode `Queue` (manifest, selection, reorder, 1:1 Track Assignments), `SettingsDraft` (in-memory only, validated exclusively by Desktop Core), and 2000-line `RunLog` ring (cleared when a Run's request resolves).
   - Derives every displayed label, typed `PillTone`, single-line `meta`, filter counts, progress segments, batch clock, and Episode Inspector `Rung` ladder.
+  - Shared queue/inspector Remux audio preview is derived from in-process `InspectionMetadata::selected_audio` (populated by `mkv-core` via Remux track selection and omitted from `--plan` v2 JSON) and `mkv_core::remux::capped_opus_bitrate` without rescanning.
 - **Engine Bridge & Coordination (`job.rs`, `snapshot.rs`, `control.rs`, `coordinator.rs`, `inspection.rs`)**:
   - Single global `JobSlot` across Remux and Extract; two-phase stop (2 s cooperative cancel, then task abort, synchronized via `Condvar`) running off the UI and Tokio worker threads.
   - Supervisor maintains a private `JobSnapshot` to perform Item Settlement (authoring `ItemComplete` for any participant left open when a job ends) independent of the actor (ADR-0008).
