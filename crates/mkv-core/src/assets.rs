@@ -92,7 +92,8 @@ struct SubEntry {
     is_dialogue: bool,
 }
 
-/// Subtitle preview for one video, including whether Remux requires a manual assignment.
+/// External subtitle matches and whether the video is an Unnumbered Video.
+/// Remux bypasses all automatic subtitle tiers for Unnumbered Videos.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MatchedSubtitles {
     pub unnumbered: bool,
@@ -145,7 +146,7 @@ impl SubIndex {
                 ..Default::default()
             };
         };
-        if release.is_empty() {
+        if release.is_empty() || self.index.is_empty() {
             return MatchedSubtitles::default();
         }
         let dir = if release == "." {
