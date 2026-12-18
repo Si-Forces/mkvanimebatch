@@ -3,22 +3,26 @@
 //! Rounded, transparent window corners require a compositing manager so alpha-0 corners blend
 //! against the desktop behind the window instead of rendering solid black on uncomposited X11.
 
-/// Returns whether the host window should paint rounded transparent corners.
-///
-/// Non-Linux targets return `false` (Windows uses DWM corner rounding on an opaque window).
-pub(crate) fn should_round() -> bool {
+/// Capture the session before winit consumes and unsets WAYLAND_SOCKET.
+/// Defer the X11 connection until Slint has successfully initialized the display.
+pub(crate) fn capture_session() -> impl FnOnce() -> bool {
     #[cfg(target_os = "linux")]
     {
-        should_round_linux(
-            std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
-            std::env::var("WAYLAND_SOCKET").ok().as_deref(),
-            is_wsl(),
-            probe_x11_compositor,
-        )
+        let display = std::env::var("WAYLAND_DISPLAY").ok();
+        let socket = std::env::var("WAYLAND_SOCKET").ok();
+        let wsl = is_wsl();
+        move || {
+            should_round_linux(
+                display.as_deref(),
+                socket.as_deref(),
+                wsl,
+                probe_x11_compositor,
+            )
+        }
     }
     #[cfg(not(target_os = "linux"))]
     {
-        false
+        || false
     }
 }
 

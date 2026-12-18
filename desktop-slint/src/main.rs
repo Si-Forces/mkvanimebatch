@@ -74,6 +74,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             .with_corner_preference(CornerPreference::Round)
             .with_undecorated_shadow(true)
     });
+    let should_round = window_rounding::capture_session();
     selector.select()?;
     if let Err(error) = slint::set_xdg_app_id(APP_ID) {
         tracing::warn!("Cannot set the XDG app id: {error}");
@@ -129,7 +130,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     if let Some(text) = log_failed.filter(|_| cfg!(target_os = "windows")) {
         app.invoke_notice(diagnostics::LOG_FAILED_TITLE.into(), text.into());
     }
-    app.set_rounded(window_rounding::should_round());
+    app.set_rounded(should_round());
 
     let boot = core.state();
     let boot_pub = publisher.clone();
