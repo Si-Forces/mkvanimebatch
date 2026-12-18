@@ -8,7 +8,7 @@ use crate::snapshot::{BatchStatus, ItemStatus, JobSnapshot};
 use mkv_core::assets::MatchedSubtitles;
 use mkv_core::manifest::{AudioSelection, InspectionMetadata};
 use mkv_core::pipeline::PipelineMode;
-use mkv_core::remux::capped_opus_bitrate;
+use mkv_core::remux::{capped_opus_bitrate, is_flac_audio_codec};
 use mkv_core::request::EffectiveSettings;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -223,7 +223,7 @@ pub fn remux_audio_text(meta: Option<&InspectionMetadata>, bitrate: &str) -> Str
         AudioSelection::Unknown => "Unknown".into(),
         AudioSelection::NoAudio => "No audio".into(),
         AudioSelection::Track(sel) => {
-            if !sel.codec.eq_ignore_ascii_case("A_FLAC") {
+            if !is_flac_audio_codec(&sel.codec) {
                 return format!("{} · passthrough", sel.label);
             }
             let bitrate = bitrate.trim();

@@ -82,6 +82,11 @@ pub fn select_tracks(inspected: &InspectedVideo) -> TrackSelection {
     }
 }
 
+/// Whether a Matroska audio codec ID is FLAC (transcoded to Opus during Remux).
+pub fn is_flac_audio_codec(codec: &str) -> bool {
+    codec.eq_ignore_ascii_case("A_FLAC")
+}
+
 /// libopus's ceiling per channel, in bits per second: ffmpeg refuses a higher `-b:a`
 /// ("between 500 and 256000" for mono).
 const OPUS_MAX_BPS_PER_CHANNEL: u64 = 256_000;
@@ -331,7 +336,7 @@ pub async fn execute_remux_job(
         .map_err(|e| format!("Failed to create temporary remux directory: {e}"))?;
 
     let mut temp_opus_file: Option<PathBuf> = None;
-    if selection.audio_id.is_some() && selection.audio_codec == "A_FLAC" {
+    if selection.audio_id.is_some() && is_flac_audio_codec(&selection.audio_codec) {
         let temp_opus = scratch_dir.path().join("audio.opus");
         let capped = capped_opus_bitrate(options.opus_bitrate, selection.audio_channels);
         if let Some(capped) = &capped {

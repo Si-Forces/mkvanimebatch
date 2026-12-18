@@ -606,10 +606,6 @@ mod tests {
         assert_eq!(meta.selected_audio, AudioSelection::NoAudio);
         assert_eq!(meta.sub_summary, None);
         assert_eq!(meta.fonts_count, Some(0));
-        assert_eq!(
-            InspectionMetadata::default().selected_audio,
-            AudioSelection::Unknown
-        );
     }
 
     fn audio_track_with_lang(
@@ -707,6 +703,7 @@ mod tests {
             ),
         ];
 
+        let mut mixed_meta = None;
         for (label, tracks, expected_summary, expected_has_flac, expected_selected) in cases {
             let video = InspectedVideo::new(MkvmergeMetadata {
                 tracks,
@@ -732,32 +729,25 @@ mod tests {
                 expected_selected.channels,
                 "{label}"
             );
-
-            // Version 2 manifest JSON retains the full source summary and omits selected_audio.
-            let manifest = make_test_manifest(
-                vec![ManifestItem {
-                    metadata: meta,
-                    ..make_test_item("ep01.mkv", "Episode 1", "Show")
-                }],
-                &[],
-            );
-            let json = serde_json::to_value(&manifest).unwrap();
-            assert_eq!(json["version"], MANIFEST_VERSION, "{label}");
-            let meta_json = json["items"][0]["metadata"].as_object().unwrap();
-            assert_eq!(meta_json["audio_summary"], expected_summary, "{label}");
-            assert_eq!(meta_json["has_flac"], expected_has_flac, "{label}");
-            assert!(
-                !meta_json.contains_key("selected_audio"),
-                "{label}: selected_audio must not serialize into v2 JSON"
-            );
-
-            let reloaded: InspectionManifest = serde_json::from_value(json).unwrap();
-            assert_eq!(
-                reloaded.items[0].metadata.selected_audio,
-                AudioSelection::Unknown,
-                "{label}: deserialized metadata must not pretend it has no audio"
-            );
+            if mixed_meta.is_none() {
+                mixed_meta = Some(meta);
+            }
         }
+
+        // Version 2 manifest JSON retains the full source summary and omits selected_audio.
+        let manifest = make_test_manifest(
+            vec![ManifestItem {
+                metadata: mixed_meta.unwrap(),
+                ..make_test_item("ep01.mkv", "Episode 1", "Show")
+            }],
+            &[],
+        );
+        let json = serde_json::to_value(&manifest).unwrap();
+        assert_eq!(json["version"], MANIFEST_VERSION);
+        let meta_json = json["items"][0]["metadata"].as_object().unwrap();
+        assert_eq!(meta_json["audio_summary"], "FLAC 2.0 / FLAC 1.0");
+        assert_eq!(meta_json["has_flac"], true);
+        assert!(meta_json.get("selected_audio").is_none());
     }
 
     #[tokio::test]

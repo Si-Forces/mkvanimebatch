@@ -61,18 +61,12 @@ Toolkit-agnostic actor managing all desktop state and presentation values (ADR-0
 - **Queue, Drafts, Logs & Presentation (`queue.rs`, `draft.rs`, `log.rs`, `presentation.rs`, `inspector.rs`)**:
   - Per-mode `Queue` (manifest, selection, reorder, 1:1 Track Assignments), `SettingsDraft` (in-memory only, validated exclusively by Desktop Core), and 2000-line `RunLog` ring (cleared when a Run's request resolves).
   - Derives every displayed label, typed `PillTone`, single-line `meta`, filter counts, progress segments, batch clock, and Episode Inspector `Rung` ladder.
+  - Shared queue/inspector Remux audio preview is derived from in-process `InspectionMetadata::selected_audio` (populated by `mkv-core` via Remux track selection and omitted from `--plan` v2 JSON) and `mkv_core::remux::capped_opus_bitrate` without rescanning.
 - **Engine Bridge & Coordination (`job.rs`, `snapshot.rs`, `control.rs`, `coordinator.rs`, `inspection.rs`)**:
   - Single global `JobSlot` across Remux and Extract; two-phase stop (2 s cooperative cancel, then task abort, synchronized via `Condvar`) running off the UI and Tokio worker threads.
   - Supervisor maintains a private `JobSnapshot` to perform Item Settlement (authoring `ItemComplete` for any participant left open when a job ends) independent of the actor (ADR-0008).
   - `ScanState` serializes directory scans behind one `Mutex<ScanInner>` + `Condvar`; `DirectoryIdentity` canonical paths are compared byte-for-byte.
 - **Telemetry (`telemetry.rs`)**: polls host CPU/RAM and app+child process disk write rate every 1 s while busy (also advancing row elapsed labels and the batch clock) and every 30 s while idle; paused while the window is occluded, which only X11 reports.
-
-### Remux audio preview
-
-- During in-process inspection, `mkv-core` reuses Remux track selection (`remux::select_remux_audio`) to populate `InspectionMetadata::selected_audio` (skipped from CLI `--plan` v2 JSON, which retains the all-track `audio_summary` and `has_flac`).
-- Desktop Core derives both the queue row meta line and Episode Inspector audio preview from `selected_audio`, applying `mkv_core::remux::capped_opus_bitrate` to the current draft for `A_FLAC` tracks (leaving unknown-channel tracks at the requested bitrate without a layout) and showing passthrough for non-FLAC codecs.
-- Settings and presets retain the requested bitrate; draft edits refresh previews without rescanning, including for completed rows, while the Run Log retains execution-time cap notices.
-- Inspection states stay distinct: `No audio` only when inspection succeeds with no audio tracks, `Inspection failed` in the inspector (preserving the detailed error on the queue row), and `Unknown` when inspection data is unavailable.
 
 ## 5. Native Slint Host (`desktop-slint`) & CLI (`crates/mkv-cli`)
 
