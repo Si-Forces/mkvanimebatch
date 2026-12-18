@@ -140,11 +140,10 @@ pub fn inspected_meta(
 ) -> String {
     let fonts = meta.fonts_count.unwrap_or(0);
     if remux {
-        let ladder = subtitle_ladder(subs, meta.sub_summary.as_deref(), assignment, assets_dir);
         format!(
             "{} · {} · {fonts} fonts",
             remux_audio_text(Some(meta), bitrate),
-            subtitle_source_text(&ladder)
+            subtitle_source_text(subs, meta.sub_summary.as_deref(), assignment, assets_dir)
         )
     } else {
         let sub = meta
@@ -257,7 +256,6 @@ pub fn candidate_tier(path: &str, release: &str) -> Tier {
 pub struct Rung {
     pub key: &'static str,
     pub label: &'static str,
-    pub short: &'static str,
     pub detail: String,
     pub chosen: bool,
     pub found: bool,
@@ -271,6 +269,32 @@ const RUNGS: [(&str, &str, &str); 5] = [
     ("ancestor", "Parent folder", "Parent folder subs"),
     ("assets", "Assets directory", "Assets dir fallback"),
 ];
+const ASSETS_RUNG: usize = 4;
+
+/// Borrow the details in ladder order so queue rows can resolve the winner without
+/// allocating the inspector's rungs. The assets directory is only a fallback.
+fn subtitle_priority<'a>(
+    subs: &'a MatchedSubtitles,
+    embedded: Option<&'a str>,
+    assignment: Option<&'a str>,
+    assets_dir: &'a str,
+) -> ([&'a str; 5], Option<usize>) {
+    let details = [
+        assignment.unwrap_or_default(),
+        subs.same.as_deref().unwrap_or_default(),
+        embedded.unwrap_or_default(),
+        subs.ancestor.as_deref().unwrap_or_default(),
+        assets_dir,
+    ];
+    // Unnumbered videos can only use a manual assignment (ADR-0004).
+    let eligible = if subs.unnumbered {
+        &details[..1]
+    } else {
+        &details[..ASSETS_RUNG]
+    };
+    let winner = eligible.iter().position(|detail| !detail.is_empty());
+    (details, winner)
+}
 
 /// Subtitle precedence ladder: manual > same folder > embedded > parent folder > assets dir.
 pub fn subtitle_ladder(
@@ -279,33 +303,26 @@ pub fn subtitle_ladder(
     assignment: Option<&str>,
     assets_dir: &str,
 ) -> Vec<Rung> {
-    let details = [
-        assignment.unwrap_or_default().to_string(),
-        subs.same.clone().unwrap_or_default(),
-        embedded.unwrap_or_default().to_string(),
-        subs.ancestor.clone().unwrap_or_default(),
-        assets_dir.to_string(),
-    ];
-    let winner = details[..4].iter().position(|detail| !detail.is_empty());
+    let (details, winner) = subtitle_priority(subs, embedded, assignment, assets_dir);
     RUNGS
         .iter()
         .zip(details)
         .enumerate()
-        .map(|(at, (&(key, label, short), detail))| {
+        .map(|(at, (&(key, label, _), detail))| {
             let chosen = winner == Some(at);
             let found = !detail.is_empty();
             let tag = match (chosen, key) {
                 (true, "manual") => "Used",
                 (true, _) => "Auto",
                 _ if !found => "None",
+                _ if subs.unnumbered => "Skipped",
                 (_, "assets") => "Fallback",
                 _ => "Found",
             };
             Rung {
                 key,
                 label,
-                short,
-                detail,
+                detail: detail.to_owned(),
                 chosen,
                 found,
                 tag,
@@ -314,16 +331,19 @@ pub fn subtitle_ladder(
         .collect()
 }
 
-pub fn subtitle_source_text(ladder: &[Rung]) -> &'static str {
-    ladder
-        .iter()
-        .find(|rung| rung.chosen)
-        .or_else(|| {
-            ladder
-                .iter()
-                .find(|rung| rung.key == "assets" && rung.found)
-        })
-        .map_or("No subs", |rung| rung.short)
+fn subtitle_source_text(
+    subs: &MatchedSubtitles,
+    embedded: Option<&str>,
+    assignment: Option<&str>,
+    assets_dir: &str,
+) -> &'static str {
+    let (_, winner) = subtitle_priority(subs, embedded, assignment, assets_dir);
+    match winner {
+        Some(at) => RUNGS[at].2,
+        None if subs.unnumbered => "Needs assignment",
+        None if !assets_dir.is_empty() => RUNGS[ASSETS_RUNG].2,
+        None => "No subs",
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -635,6 +655,7 @@ mod tests {
     #[test]
     fn test_subtitle_ladder_precedence_and_source_text() {
         let subs = MatchedSubtitles {
+            unnumbered: false,
             same: Some("Season 1/Show - 01.ass".into()),
             ancestor: Some("Show - 01.ass".into()),
         };
@@ -642,23 +663,28 @@ mod tests {
 
         // Manual beats everything.
         let ladder = subtitle_ladder(&subs, Some("ASS"), Some("/custom.ass"), "/assets");
-        assert_eq!(subtitle_source_text(&ladder), "Manual subs");
+        assert_eq!(
+            subtitle_source_text(&subs, Some("ASS"), Some("/custom.ass"), "/assets"),
+            "Manual subs"
+        );
         assert_eq!((ladder[0].chosen, ladder[0].tag), (true, "Used"));
         assert_eq!(ladder[1].tag, "Found");
         assert_eq!(ladder[3].tag, "Found");
 
         // Same-folder beats embedded; assets falls back only when nothing else found.
         let ladder = subtitle_ladder(&subs, Some("ASS"), None, "/assets");
-        assert_eq!(subtitle_source_text(&ladder), "Same folder subs");
+        assert_eq!(
+            subtitle_source_text(&subs, Some("ASS"), None, "/assets"),
+            "Same folder subs"
+        );
         assert_eq!((ladder[1].chosen, ladder[1].tag), (true, "Auto"));
         assert_eq!(ladder[4].tag, "Fallback");
 
-        let fallback = subtitle_ladder(&none, None, None, "/assets");
-        assert_eq!(subtitle_source_text(&fallback), "Assets dir fallback");
         assert_eq!(
-            subtitle_source_text(&subtitle_ladder(&none, None, None, "")),
-            "No subs"
+            subtitle_source_text(&none, None, None, "/assets"),
+            "Assets dir fallback"
         );
+        assert_eq!(subtitle_source_text(&none, None, None, ""), "No subs");
     }
 
     #[test]

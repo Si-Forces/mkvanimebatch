@@ -158,14 +158,16 @@ impl Queue {
             .filter(|(release, candidates)| !release.is_empty() && !candidates.is_empty())
             .map(|(release, candidates)| (release.as_str(), SubIndex::from_candidates(candidates)))
             .collect();
+        // Even releases without external subtitles need the video's episode classification.
+        let empty_index = SubIndex::new();
         self.matched_subs = manifest
             .items
             .iter()
             .map(|item| {
                 sub_indices
                     .get(item.release.as_str())
-                    .map(|idx| idx.match_episode(&item.name, &item.release))
-                    .unwrap_or_default()
+                    .unwrap_or(&empty_index)
+                    .match_episode(&item.name, &item.release)
             })
             .collect();
         self.manifest = Some(manifest);

@@ -453,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unparsed_video_with_an_assignment_is_planned_under_its_own_name() {
+    fn an_unnumbered_video_with_an_assignment_is_planned_under_its_own_name() {
         let dir = tempdir().unwrap();
         let video = create_parsed_file(dir.path().join("unknown.mkv"));
         assert!(video.parsed.is_none());
@@ -472,20 +472,35 @@ mod tests {
     }
 
     #[test]
-    fn an_unparsed_video_without_an_assignment_is_skipped() {
+    fn an_unnumbered_video_without_an_assignment_is_skipped_even_with_embedded_subtitles() {
         let dir = tempdir().unwrap();
-        let video = create_parsed_file(dir.path().join("unknown.mkv"));
+        let video = create_parsed_file(dir.path().join("Movie.mkv"));
         let config = PipelineConfig {
             input_dir: dir.path().to_path_buf(),
             ..Default::default()
         };
 
-        assert_eq!(
-            plan_video(&config, &inspections_of(&video), &video),
-            RemuxPlan::Skip {
-                reason: "Could not extract episode number from filename".into()
-            }
-        );
+        let mut with_subs = video_metadata();
+        with_subs.tracks.push(MkvTrack {
+            id: Some(2),
+            track_type: "subtitles".into(),
+            codec: Some("SubStationAlpha".into()),
+            properties: TrackProperties {
+                codec_id: Some("S_TEXT/ASS".into()),
+                language: Some("eng".into()),
+                ..Default::default()
+            },
+        });
+        for metadata in [video_metadata(), with_subs] {
+            let inspections =
+                HashMap::from([(video.path.clone(), Ok(InspectedVideo::new(metadata)))]);
+            assert_eq!(
+                plan_video(&config, &inspections, &video),
+                RemuxPlan::Skip {
+                    reason: "Could not extract episode number from filename".into()
+                }
+            );
+        }
     }
 
     #[test]
@@ -565,7 +580,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_assigned_subtitle_aborts_the_batch_for_parsed_and_unparsed_videos() {
+    fn a_missing_assigned_subtitle_aborts_the_batch_for_numbered_and_unnumbered_videos() {
         let dir = tempdir().unwrap();
         write_subtitle(&dir.path().join("Show - 01.ass"));
         let stale = dir.path().join("deleted.ass");

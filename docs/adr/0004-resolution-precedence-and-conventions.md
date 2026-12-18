@@ -13,6 +13,7 @@ Asset resolution, episode numbering, and track/cover/chapter/font conventions en
 1. **Subtitle source precedence**: manual Track Assignment → adjacent external → embedded → nearest ancestor external → explicit `--assets-dir` fallback.
    - Source tier beats language: an adjacent English `.ass` beats an embedded Indonesian track, while an embedded track beats a parent-directory external subtitle.
    - A missing explicit Track Assignment fails fast at preflight and resolution; it never falls back to automatic matching (ADR-0008).
+   - **Unnumbered Videos** (videos whose filename carries no parseable `Episode Info`, such as `Movie.mkv`, `Bonus.mkv`, or `NCOP.mkv`) bypass all automatic subtitle tiers—including embedded tracks and `--assets-dir`—and are skipped by Remux unless targeted by an explicit manual Track Assignment. This prevents mixed TV release folders from remuxing unnumbered extras automatically; Desktop Core's Queue metadata and Episode Inspector ladder mirror this rule.
    - Within one directory, an **exact** season match (both seasons known and equal) ranks above an **open** match (either season unknown), then ASS over other formats, then language (`ind` > `und` > `eng` > other), dialogue keywords, shorter filename, and scan order.
 
 2. **Episode numbering & fractional suffixes**:
