@@ -525,6 +525,137 @@ fn rung(insp: &InspectorView, at: usize) -> (bool, &'static str, &str) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn unnumbered_movie_with_only_embedded_subtitles_needs_assignment_for_remux() {
+    let manifest = InspectionManifest {
+        version: 2,
+        items: vec![manifest_item(
+            "Movie.mkv",
+            "Movie.mkv",
+            ".",
+            Some("ASS (ENG)"),
+        )],
+        subtitle_candidates: Default::default(),
+    };
+    let inspector = FakeInspector::default().with("/anime", manifest);
+    let (core, _) = spawn_core(inspector, FakeLauncher::default(), FakeSampler::default());
+    let scan = |mode| {
+        core.dispatch(Intent::ScanDirectory {
+            mode,
+            path: "/anime".into(),
+            no_cache: false,
+        })
+    };
+    scan(REMUX).await.unwrap();
+    let view = core.state().await.unwrap().remux;
+    let row = &view.rows[0];
+    assert!(row.selected);
+    assert_eq!(row.status, ItemStatus::Queued);
+    assert!(row.meta.contains("Needs assignment"), "{}", row.meta);
+    let insp = view.inspector.unwrap();
+    assert!(insp.ladder[2].found);
+    assert_eq!(rung(&insp, 2), (false, "Skipped", "ASS (ENG)"));
+    assert_eq!(insp.options[0].label, "Automatic (skipped — no episode #)");
+
+    scan(EXTRACT).await.unwrap();
+    let extract = core.state().await.unwrap().extract;
+    assert_eq!(extract.rows[0].meta, "ASS (ENG) · 2 fonts");
+    let insp = extract.inspector.unwrap();
+    assert_eq!(insp.audio, "ASS (ENG)");
+    assert!(insp.ladder.is_empty() && insp.options.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn unnumbered_video_skips_automatic_sources_even_with_a_manual_assignment() {
+    let mut bonus = manifest_item("Bonus.mkv", "Bonus.mkv", ".", None);
+    bonus.metadata = Default::default();
+    bonus.inspection_error = Some("Failed to probe video".into());
+    let manifest = InspectionManifest {
+        version: 2,
+        items: vec![
+            manifest_item("NCOP.mkv", "NCOP.mkv", ".", Some("ASS (ENG)")),
+            bonus,
+        ],
+        subtitle_candidates: std::collections::BTreeMap::from([(
+            ".".into(),
+            vec!["Opening.ass".into()],
+        )]),
+    };
+    let inspector = FakeInspector::default().with("/anime", manifest);
+    let (core, _) = spawn_core(inspector, FakeLauncher::default(), FakeSampler::default());
+    core.dispatch(Intent::EditDraft {
+        mode: REMUX,
+        changes: DraftChanges {
+            assets_dir: Some("/shared/assets".into()),
+            ..Default::default()
+        },
+    })
+    .await
+    .unwrap();
+    core.dispatch(Intent::ScanDirectory {
+        mode: REMUX,
+        path: "/anime".into(),
+        no_cache: false,
+    })
+    .await
+    .unwrap();
+    let view = core.state().await.unwrap().remux;
+    assert!(view.rows[0].meta.contains("Needs assignment"));
+    let initial = view.inspector.unwrap();
+    assert!(initial.options[0].value.is_empty());
+    assert_eq!(
+        initial.options[0].label,
+        "Automatic (skipped — no episode #)"
+    );
+    assert_eq!(initial.options[1].value, "Opening.ass");
+    assert_eq!(rung(&initial, 0), (false, "None", ""));
+    assert_eq!(rung(&initial, 2), (false, "Skipped", "ASS (ENG)"));
+    assert_eq!(rung(&initial, 4), (false, "Skipped", "shared › assets"));
+
+    core.dispatch(Intent::AssignSubtitle {
+        mode: REMUX,
+        id: "NCOP.mkv".into(),
+        path: "Opening.ass".into(),
+        language: "eng".into(),
+        custom_language: String::new(),
+        title: String::new(),
+        offset: String::new(),
+    })
+    .await
+    .unwrap();
+    let assigned = core.state().await.unwrap().remux;
+    assert!(assigned.rows[0].meta.contains("Manual subs"));
+    let insp = assigned.inspector.unwrap();
+    assert_eq!(rung(&insp, 0), (true, "Used", "Opening.ass"));
+    assert_eq!(rung(&insp, 2), (false, "Skipped", "ASS (ENG)"));
+    assert_eq!(rung(&insp, 4), (false, "Skipped", "shared › assets"));
+
+    core.dispatch(Intent::ClearTrack {
+        mode: REMUX,
+        id: "NCOP.mkv".into(),
+    })
+    .await
+    .unwrap();
+    let cleared = core.state().await.unwrap().remux;
+    assert!(cleared.rows[0].meta.contains("Needs assignment"));
+    assert_eq!(cleared.inspector.unwrap(), initial);
+
+    core.dispatch(Intent::Inspect {
+        mode: REMUX,
+        id: Some("Bonus.mkv".into()),
+    })
+    .await
+    .unwrap();
+    let failed = core.state().await.unwrap().remux;
+    assert_eq!(
+        failed.rows[1].meta,
+        "Inspection failed: Failed to probe video"
+    );
+    let insp = failed.inspector.unwrap();
+    assert_eq!(insp.options[0].label, "Automatic (skipped — no episode #)");
+    assert_eq!(rung(&insp, 4), (false, "Skipped", "shared › assets"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn test_remux_subtitle_preview_matches_per_episode_not_release_wide() {
     let manifest = InspectionManifest {
         version: 2,
@@ -649,9 +780,10 @@ async fn test_remux_subtitle_preview_multi_match_ancestors_manual_override_and_f
     assert!(state.remux.rows[0].meta.contains("Same folder subs"));
     assert!(state.remux.rows[1].meta.contains("Parent folder subs"));
     assert!(state.remux.rows[2].meta.contains("No subs"));
-    assert!(state.remux.rows[3].meta.contains("No subs"));
+    assert!(state.remux.rows[3].meta.contains("Needs assignment"));
 
     let insp1 = state.remux.inspector.unwrap();
+    assert_eq!(insp1.options[0].label, "Automatic (follow the ladder)");
     assert_eq!(
         rung(&insp1, 1),
         (true, "Auto", "Show › Season 1 › Show - 01.ind.ass")
@@ -731,24 +863,46 @@ async fn test_remux_subtitle_preview_multi_match_ancestors_manual_override_and_f
         "Fallback"
     );
 
-    // Unparsed video: None on same/ancestor rungs, but dropdown still lists all release files.
+    // An Unnumbered Video can still use any release candidate manually.
     core.dispatch(Intent::Inspect {
         mode: REMUX,
         id: Some("Show/Season 1/Movie.mkv".into()),
     })
     .await
     .unwrap();
-    let insp_unparsed = core.state().await.unwrap().remux.inspector.unwrap();
-    assert_eq!(insp_unparsed.ladder[1].tag, "None");
-    assert_eq!(insp_unparsed.ladder[3].tag, "None");
-    assert!(insp_unparsed
+    let view = core.state().await.unwrap().remux;
+    assert!(view.rows[3].meta.contains("Needs assignment"));
+    let movie = view.inspector.unwrap();
+    assert!(movie.ladder[4].found);
+    assert_eq!(rung(&movie, 4), (false, "Skipped", "shared › assets"));
+    assert!(movie
         .options
         .iter()
         .any(|c| c.value == "Show/Season 1/credits.ass"));
-    assert!(insp_unparsed
+    assert!(movie
         .options
         .iter()
         .any(|c| c.value == "Show - 02.ind.ass" && c.label == "Show - 02.ind.ass (Parent folder)"));
+
+    core.dispatch(Intent::EditDraft {
+        mode: REMUX,
+        changes: DraftChanges {
+            assets_dir: Some(String::new()),
+            ..Default::default()
+        },
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(PUBLISH_INTERVAL * 2).await;
+    let view = core.state().await.unwrap().remux;
+    assert!(view.rows[2].meta.contains("No subs"));
+    assert!(view.rows[3].meta.contains("Needs assignment"));
+    let movie = view.inspector.unwrap();
+    assert!(movie
+        .ladder
+        .iter()
+        .all(|r| !r.found && !r.chosen && r.tag == "None"));
+    assert_eq!(movie.options[0].label, "Automatic (skipped — no episode #)");
 }
 
 #[tokio::test(start_paused = true)]

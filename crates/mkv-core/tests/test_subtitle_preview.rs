@@ -36,6 +36,7 @@ fn test_sub_index_match_episode_root_release_matches_asset_resolver() {
     assert_eq!(
         index.match_episode("Show - 01.mkv", "."),
         MatchedSubtitles {
+            unnumbered: false,
             same: Some("Show - 01.ass".into()),
             ancestor: None,
         }
@@ -99,6 +100,7 @@ fn test_sub_index_match_episode_nested_release_and_ancestor_distance_parity() {
     assert_eq!(
         index.match_episode("Show - 01.mkv", "Show/Season 1"),
         MatchedSubtitles {
+            unnumbered: false,
             same: Some("Show/Season 1/Show - 01.eng.srt".into()),
             ancestor: Some("Show/Show - 01.eng.ass".into()),
         }
@@ -112,6 +114,7 @@ fn test_sub_index_match_episode_nested_release_and_ancestor_distance_parity() {
     assert_eq!(
         index.match_episode("Show - 02.mkv", "Show/Season 1"),
         MatchedSubtitles {
+            unnumbered: false,
             same: None,
             ancestor: Some("Show/Show - 02.eng.ass".into()),
         }
@@ -125,6 +128,7 @@ fn test_sub_index_match_episode_nested_release_and_ancestor_distance_parity() {
     assert_eq!(
         index.match_episode("Show - 03.mkv", "Show/Season 1"),
         MatchedSubtitles {
+            unnumbered: false,
             same: None,
             ancestor: Some("Show - 03.ass".into()),
         }
@@ -138,7 +142,7 @@ fn test_sub_index_match_episode_nested_release_and_ancestor_distance_parity() {
 }
 
 #[test]
-fn test_sub_index_match_episode_ranking_seasons_types_and_unparsed_parity() {
+fn test_sub_index_match_episode_ranking_seasons_types_and_unnumbered_parity() {
     let tmp = tempdir().unwrap();
     let root = tmp.path();
     let season = root.join("Season 1");
@@ -187,7 +191,7 @@ fn test_sub_index_match_episode_ranking_seasons_types_and_unparsed_parity() {
         ("Show OVA 01.mkv", Some("Show OVA 01.ass")),
         ("Show SP01.mkv", Some("Show SP01.ass")),
         ("Show S01P02.mkv", Some("Show S01P02.ass")),
-        // Unparsed video matches no external subtitle.
+        // An Unnumbered Video matches no external subtitle.
         ("Movie.mkv", None),
     ];
 
@@ -202,6 +206,7 @@ fn test_sub_index_match_episode_ranking_seasons_types_and_unparsed_parity() {
         assert_eq!(
             index.match_episode(video_name, "Season 1"),
             MatchedSubtitles {
+                unnumbered: video_name == "Movie.mkv",
                 same: expected_name.map(|name| format!("Season 1/{name}")),
                 ancestor: None,
             },
