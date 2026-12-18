@@ -16,10 +16,13 @@ Parses, indexes, scores, probes, and executes anime fansub batch remuxing and ex
 | **Episode / Directory Cover** | Episode covers (`<stem>_cover`, `<stem>.cover`, adjacent `<stem>.<ext>`) vs. directory covers (`cover.<ext>`, `folder.<ext>`). Nearest directory wins, then exact season before open, then kind. |
 | **Font Registry** | Transactional font deduplicator (`fonts.rs`) using lazy size-indexed BLAKE2b hashing and RAII `FontClaimsGuard` to avoid duplicate extraction and race conditions. |
 | **Sidecar** | Per-video extract output (subtitle, chapters, cover) placed beside the output video; distinct from shared Extracted Fonts. |
-| **Inspection Manifest** | Preflight JSON document (version 2) listing discovered media items, track metadata, probe errors, and release-level `subtitle_candidates` within `--input-dir`. |
+| **Inspection Manifest** | Preflight inventory of media items, track metadata, inspection errors, and release-level subtitle candidates within the Input Directory. Its audio summary describes all source audio tracks. |
+| **Selected Audio Track** | The single source audio track chosen for a Remux episode. The engine transcodes FLAC to Opus and copies other codecs unchanged. |
 | **Batch Request** | Canonical execution contract (`request.rs`) resolved via `BatchRequest::resolve` into `PipelineConfig` and `EffectiveSettings`. |
 | **Preset Profile** | Named audio encode bundle (`balanced`, `fast`, `hifi`, `custom` — bitrate + complexity), decoupled from hardware concurrency. |
-| **Effective Settings** | Resolved concurrency and audio values (`workers`, `io_jobs`, `ffmpeg_threads`, `bitrate`, `complexity`) a batch actually runs with. |
+| **Effective Settings** | The batch’s resolved worker count, I/O limit, decoder thread count, bitrate, and encoder complexity. The bitrate is the Requested Opus Bitrate before any per-track cap. |
+| **Requested Opus Bitrate** | The batch-wide Opus target set by the preset or a manual override. |
+| **Effective Opus Bitrate** | The encoder target for a selected FLAC track, capped at 256k per channel. When the channel count is unknown, the requested bitrate applies. |
 | **Track Assignment** | 1:1 human subtitle override targeting one `ItemId` with optional language, title, and `offset_ms` (`Some(0)` suppresses the batch default). |
 | **Selected Items** | Ordered subset of discovered videos (`ItemId`s) restricting and sequencing execution and `--plan` output. |
 | **Batch Pipeline** | Bounded Tokio execution engine (`pipeline.rs`) with global `workers` concurrency and an `io_jobs` semaphore gating mux/extract/promotion. |

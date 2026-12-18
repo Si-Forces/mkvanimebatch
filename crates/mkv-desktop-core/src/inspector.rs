@@ -133,18 +133,22 @@ pub fn inspector_view(
         None if inspection_error.is_some() => "Inspection failed".into(),
         None => "Unknown".into(),
     };
-    let audio = match meta {
-        None => "Unknown".into(),
-        Some(meta) if remux => remux_audio_text(
-            Some(meta),
-            draft.bitrate.as_deref().unwrap_or_default().trim(),
-        ),
-        Some(meta) => meta
-            .sub_summary
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("None")
-            .to_string(),
+    let audio = if remux {
+        if inspection_error.is_some() {
+            "Inspection failed".into()
+        } else {
+            remux_audio_text(meta, draft.bitrate.as_deref().unwrap_or_default().trim())
+        }
+    } else {
+        match meta {
+            None => "Unknown".into(),
+            Some(meta) => meta
+                .sub_summary
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("None")
+                .to_string(),
+        }
     };
     let fonts_count = meta.and_then(|meta| meta.fonts_count);
     let fonts_dir = draft.fonts_dir.trim();
@@ -259,6 +263,7 @@ fn subtitle_section(
 mod tests {
     use super::*;
     use crate::queue::test_support::manifest_of;
+    use mkv_core::manifest::{AudioSelection, SelectedAudio};
     use mkv_core::pipeline::PipelineMode;
 
     #[test]
@@ -272,6 +277,11 @@ mod tests {
         entry.metadata.video_tag = Some("HEVC 1080p".into());
         entry.metadata.audio_summary = Some("FLAC 2.0".into());
         entry.metadata.has_flac = Some(true);
+        entry.metadata.selected_audio = AudioSelection::Track(SelectedAudio {
+            label: "FLAC 2.0".into(),
+            codec: "A_FLAC".into(),
+            channels: Some(2),
+        });
         entry.metadata.sub_summary = Some("ASS (eng)".into());
         entry.metadata.fonts_count = Some(2);
 
