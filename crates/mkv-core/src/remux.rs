@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use tokio::sync::Semaphore;
 
-use crate::domain::{cover_mime, promote_file, select_audio_track, SUBPROCESS_TIMEOUT};
+use crate::domain::{cover_mime, promote_file, select_audio_track, AudioTrack, SUBPROCESS_TIMEOUT};
 use crate::fonts::FontInfo;
 use crate::log_line::{LogKind, LogLine};
 use crate::media_tool::{self, MediaTool, MediaToolRunner};
@@ -45,6 +45,12 @@ pub struct TrackSelection {
     pub source_font_ids: Vec<u32>,
 }
 
+/// Selects the audio track Remux will keep for `inspected`.
+pub(crate) fn select_remux_audio(inspected: &InspectedVideo) -> Option<AudioTrack> {
+    let video_pos = u32::try_from(inspected.video_track_pos()).unwrap_or(0);
+    select_audio_track(&inspected.audio_tracks(), video_pos)
+}
+
 /// Selects the video and audio tracks and the source cover and font attachments of an MKV.
 pub fn select_tracks(inspected: &InspectedVideo) -> TrackSelection {
     let source_cover_id = inspected.cover_attachment().and_then(|c| c.id);
@@ -55,8 +61,7 @@ pub fn select_tracks(inspected: &InspectedVideo) -> TrackSelection {
         .collect();
 
     let video_id = inspected.video_track().and_then(|v| v.id);
-    let video_pos = u32::try_from(inspected.video_track_pos()).unwrap_or(0);
-    let audio = select_audio_track(&inspected.audio_tracks(), video_pos);
+    let audio = select_remux_audio(inspected);
 
     let audio_id = audio.as_ref().map(|a| a.id);
     let (audio_index, audio_codec, audio_lang, audio_name, audio_channels) = match audio {

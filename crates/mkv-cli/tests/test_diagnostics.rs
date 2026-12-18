@@ -86,6 +86,79 @@ fn test_refused_plan_exits_1_with_the_error_on_stderr() {
     assert!(output.stdout.is_empty(), "{output:?}");
 }
 
+#[test]
+fn test_plan_json_keeps_v2_source_audio_summary_without_selected_audio() {
+    use mkv_core::domain::{MkvTrack, TrackProperties};
+    use mkv_core::scan::{MkvmergeMetadata, PersistentInspectCache};
+
+    let input = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let episode = input.path().join("Show - 01.mkv");
+    std::fs::write(&episode, b"seeded matroska fixture").unwrap();
+
+    let cache_file = home.path().join("mkvanimebatch").join("inspect_cache.json");
+    let cache = PersistentInspectCache::new(Some(cache_file), true);
+    cache.put_path(
+        &episode,
+        MkvmergeMetadata {
+            tracks: vec![
+                MkvTrack {
+                    id: Some(0),
+                    track_type: "video".to_string(),
+                    codec: None,
+                    properties: TrackProperties {
+                        codec_id: Some("V_MPEGH/ISO/HEVC".to_string()),
+                        pixel_dimensions: Some("1920x1080".to_string()),
+                        ..Default::default()
+                    },
+                },
+                MkvTrack {
+                    id: Some(1),
+                    track_type: "audio".to_string(),
+                    codec: None,
+                    properties: TrackProperties {
+                        codec_id: Some("A_FLAC".to_string()),
+                        language: Some("eng".to_string()),
+                        audio_channels: Some(1),
+                        ..Default::default()
+                    },
+                },
+                MkvTrack {
+                    id: Some(2),
+                    track_type: "audio".to_string(),
+                    codec: None,
+                    properties: TrackProperties {
+                        codec_id: Some("A_AAC".to_string()),
+                        language: Some("jpn".to_string()),
+                        audio_channels: Some(2),
+                        ..Default::default()
+                    },
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    cache.save();
+
+    let output = run_plan(input.path(), home.path(), None);
+    assert!(output.status.success(), "{output:?}");
+
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("stdout is manifest JSON");
+    assert_eq!(manifest["version"], 2);
+    let items = manifest["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(items[0]["inspection_error"].is_null(), "{items:?}");
+
+    let metadata = items[0]["metadata"].as_object().unwrap();
+    assert_eq!(metadata["audio_summary"], "FLAC 1.0 / AAC 2.0");
+    assert_eq!(metadata["has_flac"], true);
+    assert!(
+        !metadata.contains_key("selected_audio"),
+        "v2 --plan JSON must not expose selected_audio: {metadata:?}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn test_unreadable_folder_is_skipped_as_a_child_but_fails_as_input() {
