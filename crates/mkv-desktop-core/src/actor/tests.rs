@@ -6,10 +6,14 @@ use crate::snapshot::test_support::{
     batch_complete, batch_start, effective_settings, item_complete, item_start,
 };
 use crate::snapshot::ItemStatus;
+use mkv_core::log_line::LogLine;
+use mkv_core::manifest::{AudioSelection, SelectedAudio};
 use mkv_core::request::BatchRequest;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+
+mod audio;
 
 const REMUX: PipelineMode = PipelineMode::Remux;
 const EXTRACT: PipelineMode = PipelineMode::Extract;
@@ -38,9 +42,14 @@ struct FakeInspector {
     manifests: Arc<Mutex<HashMap<String, Result<InspectionManifest, String>>>>,
     delay: Duration,
     cleared: Arc<AtomicUsize>,
+    inspect_calls: Arc<AtomicUsize>,
 }
 
 impl FakeInspector {
+    fn inspect_calls(&self) -> usize {
+        self.inspect_calls.load(Ordering::SeqCst)
+    }
+
     fn with(self, path: &str, manifest: InspectionManifest) -> Self {
         self.set(path, manifest);
         self
@@ -71,8 +80,10 @@ impl Inspector for FakeInspector {
     ) -> impl Future<Output = Result<(InspectionManifest, DirectoryIdentity), String>> + Send + use<>
     {
         let manifests = Arc::clone(&self.manifests);
+        let inspect_calls = Arc::clone(&self.inspect_calls);
         let delay = self.delay;
         async move {
+            inspect_calls.fetch_add(1, Ordering::SeqCst);
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
@@ -115,6 +126,12 @@ impl FakeLauncher {
     fn send_event(&self, event: JobEvent) {
         if let Some((_, _, sink)) = self.0.lock().unwrap().sink.as_ref() {
             sink.event(&event);
+        }
+    }
+
+    fn send_logs(&self, lines: &[LogLine]) {
+        if let Some((_, _, sink)) = self.0.lock().unwrap().sink.as_ref() {
+            sink.logs(lines);
         }
     }
 
@@ -472,6 +489,14 @@ async fn test_telemetry_cadence_visibility_and_busy_clock_ticks() {
     launcher.end_job(0);
 }
 
+fn track(label: &str, codec: &str, channels: Option<u32>) -> AudioSelection {
+    AudioSelection::Track(SelectedAudio {
+        label: label.into(),
+        codec: codec.into(),
+        channels,
+    })
+}
+
 fn manifest_item(
     id: &str,
     name: &str,
@@ -487,6 +512,7 @@ fn manifest_item(
             has_flac: Some(true),
             sub_summary: embedded_sub.map(str::to_string),
             fonts_count: Some(2),
+            selected_audio: track("FLAC 2.0", "A_FLAC", Some(2)),
             ..Default::default()
         },
         inspection_error: None,

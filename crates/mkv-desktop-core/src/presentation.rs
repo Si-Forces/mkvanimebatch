@@ -6,8 +6,9 @@ use crate::control::mode_name;
 use crate::queue::Row;
 use crate::snapshot::{BatchStatus, ItemStatus, JobSnapshot};
 use mkv_core::assets::MatchedSubtitles;
-use mkv_core::manifest::InspectionMetadata;
+use mkv_core::manifest::{AudioSelection, InspectionMetadata};
 use mkv_core::pipeline::PipelineMode;
+use mkv_core::remux::{capped_opus_bitrate, is_flac_audio_codec};
 use mkv_core::request::EffectiveSettings;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -214,18 +215,24 @@ pub fn inspector_crumbs(id: &str) -> Vec<&str> {
 }
 
 pub fn remux_audio_text(meta: Option<&InspectionMetadata>, bitrate: &str) -> String {
-    let Some(audio) = meta
-        .and_then(|m| m.audio_summary.as_deref())
-        .filter(|s| !s.is_empty())
-    else {
-        return "No audio".into();
+    let Some(meta) = meta else {
+        return "Unknown".into();
     };
-    if meta.and_then(|m| m.has_flac) != Some(true) {
-        format!("{audio} · passthrough")
-    } else if bitrate.is_empty() {
-        format!("{audio} → Opus")
-    } else {
-        format!("{audio} → Opus {bitrate}")
+    match &meta.selected_audio {
+        AudioSelection::Unknown => "Unknown".into(),
+        AudioSelection::NoAudio => "No audio".into(),
+        AudioSelection::Track(sel) => {
+            if !is_flac_audio_codec(&sel.codec) {
+                return format!("{} · passthrough", sel.label);
+            }
+            let bitrate = bitrate.trim();
+            if bitrate.is_empty() {
+                return format!("{} → Opus", sel.label);
+            }
+            let capped = capped_opus_bitrate(bitrate, sel.channels.unwrap_or(0));
+            let target = capped.as_deref().unwrap_or(bitrate);
+            format!("{} → Opus {target}", sel.label)
+        }
     }
 }
 
