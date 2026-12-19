@@ -3,9 +3,12 @@
 
 use crate::appearance;
 use crate::intents;
+use crate::preferences::LanguageFile;
 use crate::publisher::{install_models, SlintPublisher};
 use crate::run_log;
-use mkv_anime_batch_ui::{App, Mode, QueueFilter, Sheet, StatusTone, Theme};
+use mkv_anime_batch_ui::{
+    App, LanguageField, Languages, Mode, QueueFilter, Sheet, StatusTone, Theme,
+};
 use mkv_core::item_id::ItemId;
 use mkv_core::manifest::{InspectionManifest, InspectionMetadata, ManifestItem};
 use mkv_core::pipeline::PipelineMode;
@@ -15,6 +18,7 @@ use mkv_desktop_core::control::{Launcher, StopTarget};
 use mkv_desktop_core::inspection::Inspector;
 use mkv_desktop_core::job::{DirectoryIdentity, JobDone, JobSink, JobStarted};
 use mkv_desktop_core::telemetry::{Sampler, TelemetryData};
+use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model};
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -66,6 +70,14 @@ impl Inspector for FakeInspector {
         }
     }
 
+    async fn inspect_assets_subtitles(
+        &self,
+        _assets_dir: std::path::PathBuf,
+        _releases: Vec<String>,
+    ) -> mkv_core::assets::AssetsSubtitles {
+        Default::default()
+    }
+
     async fn clear_cache(&self) -> Result<(), String> {
         Ok(())
     }
@@ -114,14 +126,14 @@ impl Sampler for NoSamples {
 
 fn harness(
     inspector: FakeInspector,
-    launcher: FakeLauncher,
+    languages: LanguageFile,
 ) -> (tokio::runtime::Runtime, App, CoreHandle, SlintPublisher) {
-    i_slint_backend_testing::init_no_event_loop();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap();
     let app = App::new().unwrap();
+    appearance::wire(&app, languages.0.clone());
     install_models(&app);
     let publisher = SlintPublisher::new(&app);
     let core = Core::spawn(
@@ -129,19 +141,44 @@ fn harness(
         publisher.clone(),
         Ports {
             inspector,
-            launcher,
+            launcher: FakeLauncher::default(),
+            languages: Box::new(languages),
             sampler: NoSamples,
         },
     );
     let _ = intents::wire(&app, core.clone(), rt.handle().clone(), publisher.clone());
+    publisher.push_state(&rt.block_on(core.state()).unwrap());
+    publisher.flush();
     (rt, app, core, publisher)
+}
+
+fn press(app: &App, keys: &[Key]) {
+    for key in keys {
+        let text: slint::SharedString = (*key).into();
+        app.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+}
+
+fn saved_defaults() -> tempfile::TempDir {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("languages"),
+        "video=original\naudio=auto\nsubtitle=auto\n",
+    )
+    .unwrap();
+    dir
 }
 
 #[test]
 fn queue_scan_selection_filter_and_inspector_flow() {
+    let dir = saved_defaults();
     let (rt, app, core, publisher) = harness(
         FakeInspector::default().with("/anime", &["ep1", "ep2", "ep3"]),
-        FakeLauncher::default(),
+        LanguageFile(Some(dir.path().to_owned())),
     );
 
     rt.block_on(core.dispatch(Intent::ScanDirectory {
@@ -201,13 +238,11 @@ fn queue_scan_selection_filter_and_inspector_flow() {
 
 #[test]
 fn presets_steppers_and_run_stop_lifecycle() {
+    let dir = saved_defaults();
     let (rt, app, core, publisher) = harness(
         FakeInspector::default().with("/anime", &["ep1", "ep2"]),
-        FakeLauncher::default(),
+        LanguageFile(Some(dir.path().to_owned())),
     );
-    let state = rt.block_on(core.state()).unwrap();
-    publisher.push_state(&state);
-    publisher.flush();
 
     // Picking a preset updates the remux form draft.
     app.global::<Sheet>().invoke_pick_preset("hifi".into());
@@ -245,6 +280,10 @@ fn presets_steppers_and_run_stop_lifecycle() {
     assert!(app.get_busy());
     assert!(app.get_remux_controls().owns);
     assert_eq!(app.get_remux_controls().tone, StatusTone::Running);
+    app.global::<Languages>().invoke_open_dialog();
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    assert!(!app.global::<Languages>().get_open());
 
     rt.block_on(core.dispatch(Intent::Stop {
         mode: PipelineMode::Remux,
@@ -257,7 +296,11 @@ fn presets_steppers_and_run_stop_lifecycle() {
 
 #[test]
 fn confirm_dialog_and_log_copy_work_end_to_end() {
-    let (rt, app, core, publisher) = harness(FakeInspector::default(), FakeLauncher::default());
+    let dir = saved_defaults();
+    let (rt, app, core, publisher) = harness(
+        FakeInspector::default(),
+        LanguageFile(Some(dir.path().to_owned())),
+    );
     let copied = Arc::new(Mutex::new(String::new()));
     let copied_ref = Arc::clone(&copied);
     run_log::wire(
@@ -271,23 +314,14 @@ fn confirm_dialog_and_log_copy_work_end_to_end() {
 
     // Clear cache opens confirm dialog with the keyboard in it: Enter on the focused Cancel
     // closes it; Tab then Enter confirms, which clears cache and writes a log line.
-    let press = |keys: &[slint::platform::Key]| {
-        for key in keys {
-            let text: slint::SharedString = (*key).into();
-            app.window()
-                .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
-            app.window()
-                .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
-        }
-    };
     app.set_mode(Mode::Extract);
     app.show().unwrap();
     app.global::<Sheet>().invoke_clear_cache();
     assert!(app.get_dialog_open());
-    press(&[slint::platform::Key::Return]);
+    press(&app, &[Key::Return]);
     assert!(!app.get_dialog_open());
     app.global::<Sheet>().invoke_clear_cache();
-    press(&[slint::platform::Key::Tab, slint::platform::Key::Return]);
+    press(&app, &[Key::Tab, Key::Return]);
     assert!(!app.get_dialog_open());
     rt.block_on(async {
         for _ in 0..100 {
@@ -324,4 +358,378 @@ fn theme_toggle_flips_dark_and_persists_choice() {
     app.global::<Theme>().invoke_toggle();
     assert!(app.global::<Theme>().get_dark());
     assert_eq!(appearance::load_dark(dir.path()), Some(true));
+}
+
+#[test]
+fn closing_the_window_leaves_setup_for_next_launch_but_escape_remembers_defaults() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = tempfile::tempdir().unwrap();
+    let launch = || {
+        harness(
+            FakeInspector::default(),
+            LanguageFile(Some(dir.path().to_owned())),
+        )
+    };
+    {
+        let (_rt, app, _, _) = launch();
+        app.show().unwrap();
+        assert!(app.global::<Languages>().get_setup());
+        app.window().dispatch_event(WindowEvent::CloseRequested);
+    }
+    assert!(!dir.path().join("languages").exists());
+
+    let (rt, app, core, publisher) = launch();
+    app.show().unwrap();
+    let languages = app.global::<Languages>();
+    assert!(languages.get_open());
+    languages.invoke_choose(LanguageField::Audio, "eng".into());
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    assert_eq!(languages.get_fields().audio, "eng");
+    press(&app, &[Key::Escape]);
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    assert!(!languages.get_open());
+    let (_rt, next, _, _) = launch();
+    assert!(!next.global::<Languages>().get_open());
+    assert!(next.global::<Languages>().get_fields().audio.is_empty());
+}
+
+#[test]
+fn language_choices_are_searchable_staged_and_shared_across_settings() {
+    let dir = saved_defaults();
+    let (rt, app, core, publisher) = harness(
+        FakeInspector::default(),
+        LanguageFile(Some(dir.path().to_owned())),
+    );
+    let flush = || {
+        rt.block_on(core.state()).unwrap();
+        publisher.flush();
+    };
+    app.show().unwrap();
+    app.set_sheet_open(true);
+    let languages = app.global::<Languages>();
+    languages.invoke_open_dialog();
+    flush();
+    assert!(!languages.get_setup());
+    assert!(languages.get_open());
+    let original = languages.get_summary();
+    for (field, query, label) in [
+        (LanguageField::Video, "Japanese", "Japanese (jpn)"),
+        (LanguageField::Audio, "fre", "French (fra)"),
+        (LanguageField::Subtitle, "fi", "Finnish (fin)"),
+    ] {
+        let matches = languages.invoke_search(field, query.into());
+        assert_eq!(matches.items.row_data(0).unwrap().text, label);
+        languages.invoke_choose(field, matches.codes.row_data(0).unwrap());
+    }
+    languages.invoke_save();
+    flush();
+    assert!(!languages.get_open());
+    assert!(app.get_sheet_open());
+    let saved = languages.get_summary();
+    assert!(saved.contains("Japanese") && saved.contains("French") && saved.contains("Finnish"));
+
+    app.invoke_close_sheet();
+    app.set_mode(Mode::Extract);
+    app.set_sheet_open(true);
+    languages.invoke_open_dialog();
+    flush();
+    assert_eq!(languages.get_fields().subtitle, "fin");
+    languages.invoke_restore_defaults();
+    languages.invoke_cancel();
+    flush();
+    assert_eq!(languages.get_summary(), saved);
+    languages.invoke_open_dialog();
+    flush();
+    languages.invoke_restore_defaults();
+    languages.invoke_save();
+    flush();
+    assert_eq!(languages.get_summary(), original);
+    assert!(app.get_sheet_open());
+}
+
+#[test]
+fn setup_buttons_remember_the_saved_choices_or_defaults_on_upgrade() {
+    i_slint_backend_testing::init_no_event_loop();
+    // Focus starts on Use defaults, followed by Save preferences and ×.
+    for (keys, save) in [
+        (&[Key::Return][..], false),
+        (&[Key::Tab, Key::Return], true),
+        (&[Key::Tab, Key::Tab, Key::Return], false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("appearance"), "theme=dark\n").unwrap();
+        let launch = || {
+            harness(
+                FakeInspector::default(),
+                LanguageFile(Some(dir.path().to_owned())),
+            )
+        };
+        let (rt, app, core, publisher) = launch();
+        app.show().unwrap();
+        let languages = app.global::<Languages>();
+        assert!(languages.get_setup());
+        assert!(app.global::<Theme>().get_dark());
+        languages.invoke_choose(LanguageField::Video, "jpn".into());
+        languages.invoke_choose(LanguageField::Audio, "eng".into());
+        languages.invoke_choose(LanguageField::Subtitle, "ind".into());
+        let expected = if save {
+            languages.get_fields()
+        } else {
+            Default::default()
+        };
+        press(&app, keys);
+        rt.block_on(core.state()).unwrap();
+        publisher.flush();
+        assert!(!languages.get_open());
+        assert_eq!(languages.get_fields(), expected);
+        let (_rt, next, _, _) = launch();
+        let restored = next.global::<Languages>();
+        assert!(!restored.get_open());
+        assert!(restored.get_warning().is_empty());
+        assert_eq!(restored.get_fields(), expected);
+    }
+}
+
+#[test]
+fn corrupt_preferences_warn_until_dismissed_or_explicitly_replaced() {
+    let dir = saved_defaults();
+    let path = dir.path().join("languages");
+    let invalid = "video=original\naudio=bad-code\nsubtitle=auto\n";
+    std::fs::write(&path, invalid).unwrap();
+    let launch = || {
+        harness(
+            FakeInspector::default(),
+            LanguageFile(Some(dir.path().to_owned())),
+        )
+    };
+    {
+        let (rt, app, core, publisher) = launch();
+        let languages = app.global::<Languages>();
+        assert!(!languages.get_open());
+        assert!(languages.get_fields().audio.is_empty());
+        assert!(languages.get_warning().contains("defaults"));
+        languages.invoke_dismiss();
+        rt.block_on(core.state()).unwrap();
+        publisher.flush();
+        assert!(languages.get_warning().is_empty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+    }
+    let (rt, app, core, publisher) = launch();
+    let languages = app.global::<Languages>();
+    assert!(!languages.get_warning().is_empty());
+    app.set_sheet_open(true);
+    languages.invoke_open_dialog();
+    languages.invoke_choose(LanguageField::Audio, "eng".into());
+    languages.invoke_save();
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    assert!(languages.get_warning().is_empty());
+    let (_rt, next, _, _) = launch();
+    assert_eq!(next.global::<Languages>().get_fields().audio, "eng");
+}
+
+#[test]
+fn unavailable_config_keeps_choices_for_the_session_and_shows_a_dismissible_warning() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (rt, app, core, publisher) = harness(FakeInspector::default(), LanguageFile(None));
+    let languages = app.global::<Languages>();
+    app.show().unwrap();
+    // From Use defaults, tab past Save, × and Video to search Audio by code.
+    press(&app, &[Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Return]);
+    for key in ["f", "r", "e"] {
+        app.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    }
+    press(&app, &[Key::Return]);
+    assert_eq!(languages.get_fields().audio, "fra");
+    languages.invoke_save();
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    assert!(!languages.get_open());
+    assert!(languages.get_summary().contains("French"));
+    assert!(languages.get_warning().contains("session only"));
+    languages.invoke_dismiss();
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    assert!(languages.get_warning().is_empty());
+    assert_eq!(languages.get_fields().audio, "fra");
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_save_keeps_the_previous_preferences_on_disk() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = saved_defaults();
+    let file = dir.path().join("languages");
+    let saved = fs::read(&file).unwrap();
+    let launch = || {
+        harness(
+            FakeInspector::default(),
+            LanguageFile(Some(dir.path().to_owned())),
+        )
+    };
+    let (rt, app, core, publisher) = launch();
+    let languages = app.global::<Languages>();
+    languages.invoke_open_dialog();
+    languages.invoke_choose(LanguageField::Audio, "fra".into());
+    let original = fs::metadata(dir.path()).unwrap().permissions();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    // Privileged test runners can still write to a read-only directory.
+    if tempfile::NamedTempFile::new_in(dir.path()).is_ok() {
+        fs::set_permissions(dir.path(), original).unwrap();
+        return;
+    }
+    languages.invoke_save();
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    fs::set_permissions(dir.path(), original).unwrap();
+    assert_eq!(languages.get_fields().audio, "fra");
+    assert!(languages.get_warning().contains("session only"));
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    let (_rt, next, _, _) = launch();
+    assert!(next.global::<Languages>().get_fields().audio.is_empty());
+}
+
+#[test]
+fn inspector_retags_replacement_files_and_keeps_custom_tags_on_preference_changes() {
+    let dir = saved_defaults();
+    let inspector = FakeInspector::default().with("/anime", &["Show 01"]);
+    inspector
+        .manifests
+        .lock()
+        .unwrap()
+        .get_mut("/anime")
+        .unwrap()
+        .subtitle_candidates
+        .insert(
+            ".".into(),
+            vec!["Show 01.eng.ass".into(), "Show 01.ass".into()],
+        );
+    let (rt, app, core, publisher) = harness(inspector, LanguageFile(Some(dir.path().to_owned())));
+    rt.block_on(core.dispatch(Intent::ScanDirectory {
+        mode: PipelineMode::Remux,
+        path: "/anime".into(),
+        no_cache: false,
+    }))
+    .unwrap();
+    let flush = || {
+        rt.block_on(core.state()).unwrap();
+        publisher.flush();
+    };
+    flush();
+    app.invoke_choose_subtitle(1);
+    flush();
+    assert_eq!(app.get_sub_language(), "eng");
+    let languages = app.global::<Languages>();
+    let matches = languages.invoke_search(LanguageField::Manual, "Hindi".into());
+    app.set_sub_language(matches.codes.row_data(0).unwrap());
+    app.invoke_subtitle_options_changed();
+    flush();
+    assert_eq!(app.get_remux_inspector().language, "hin");
+
+    app.invoke_choose_subtitle(2);
+    flush();
+    assert_eq!(app.get_sub_language(), "und");
+    app.set_sub_language("custom".into());
+    for partial in ["f", "fi", "fil", "fil-", "fil-PH"] {
+        app.set_sub_custom(partial.into());
+        app.invoke_subtitle_options_changed();
+        flush();
+        assert_eq!(app.get_sub_language(), "custom");
+    }
+    languages.invoke_open_dialog();
+    languages.invoke_choose(LanguageField::Subtitle, "ind".into());
+    languages.invoke_save();
+    flush();
+    assert_eq!(app.get_remux_inspector().custom_language, "fil-PH");
+    assert!(app.get_remux_inspector().subtitle_warning.is_empty());
+    app.invoke_choose_subtitle(1);
+    flush();
+    assert_eq!(app.get_sub_language(), "eng");
+    app.invoke_choose_subtitle(2);
+    flush();
+    assert_eq!(app.get_sub_language(), "ind");
+}
+
+#[test]
+fn inspector_and_queue_show_the_selected_tracks_and_format_specific_fallbacks() {
+    use mkv_core::domain::{AudioTrack, MkvTrack, TrackProperties};
+    let dir = saved_defaults();
+    let inspector = FakeInspector::default().with("/anime", &["Show 01"]);
+    let sub = |id, codec: &str, language: &str| MkvTrack {
+        id: Some(id),
+        track_type: "subtitles".into(),
+        codec: None,
+        properties: TrackProperties {
+            codec_id: Some(codec.into()),
+            language: Some(language.into()),
+            ..Default::default()
+        },
+    };
+    inspector
+        .manifests
+        .lock()
+        .unwrap()
+        .get_mut("/anime")
+        .unwrap()
+        .items[0]
+        .metadata = InspectionMetadata {
+        video_tag: Some("1080p HEVC".into()),
+        video_language: Some("en-GB".into()),
+        audio_tracks: vec![AudioTrack {
+            id: 1,
+            pos: 1,
+            audio_idx: 0,
+            lang: "und".into(),
+            commentary: false,
+            visual_impaired: false,
+            channels: 2,
+            name: String::new(),
+            codec: "A_AAC".into(),
+        }],
+        subtitle_tracks: vec![sub(2, "S_TEXT/UTF8", "eng"), sub(3, "S_TEXT/ASS", "ind")],
+        ..Default::default()
+    };
+    let (rt, app, core, publisher) = harness(inspector, LanguageFile(Some(dir.path().to_owned())));
+    for mode in [PipelineMode::Remux, PipelineMode::Extract] {
+        rt.block_on(core.dispatch(Intent::ScanDirectory {
+            mode,
+            path: "/anime".into(),
+            no_cache: false,
+        }))
+        .unwrap();
+    }
+    publisher.flush();
+    assert!(app.get_remux_inspector().video.contains("en-GB"));
+    let languages = app.global::<Languages>();
+    languages.invoke_open_dialog();
+    languages.invoke_choose(LanguageField::Video, "jpn".into());
+    languages.invoke_choose(LanguageField::Audio, "eng".into());
+    languages.invoke_choose(LanguageField::Subtitle, "eng".into());
+    languages.invoke_save();
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    let remux = app.get_remux_inspector();
+    assert!(remux.video.contains("Japanese"));
+    assert_eq!(
+        remux.audio_warning,
+        "English audio unavailable. Using Undetermined."
+    );
+    assert!(remux.subtitle_warning.is_empty());
+    let extract = app.get_extract_inspector();
+    assert!(extract.audio.contains("ASS") && extract.audio.contains("Indonesian"));
+    let row = app.get_extract_rows().row_data(0).unwrap();
+    assert_eq!(row.meta_tone, mkv_anime_batch_ui::RowTone::Warn);
+    assert!(row.meta.contains("ASS · Indonesian"));
+    assert!(row.meta.contains(extract.subtitle_warning.as_str()));
+    assert_eq!(
+        extract.subtitle_warning,
+        "No English ASS/SSA subtitle. Using Indonesian."
+    );
 }

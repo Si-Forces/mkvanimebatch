@@ -16,8 +16,8 @@ use tempfile::NamedTempFile;
 use tracing::warn;
 
 use crate::domain::{
-    natural_sort_key, parse_episode, AudioTrack, EpisodeInfo, MkvTrack, COVER_EXTENSIONS,
-    FONT_EXTENSIONS,
+    natural_sort_key, parse_episode, subtitle_parts, AudioTrack, EpisodeInfo, MkvTrack,
+    COVER_EXTENSIONS, FONT_EXTENSIONS,
 };
 use crate::fonts::FONT_DIR_NAMES;
 use crate::media_tool::{self, MediaTool, MediaToolRunner, SubprocessRunner};
@@ -55,6 +55,8 @@ pub struct MkvmergeMetadata {
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Probes MKV metadata by running `mkvmerge -J` as a Media Tool.
+/// The JSON reports RFC 9559 §5.1.4.1.19's default `eng` for omitted language elements,
+/// so this fallback cannot distinguish untagged tracks from explicit English.
 pub async fn probe_video_mkvmerge(path: &Path) -> Result<MkvmergeMetadata, String> {
     probe_video_mkvmerge_with(&SubprocessRunner, path).await
 }
@@ -291,7 +293,12 @@ impl InspectedVideo {
             let id = track.id.unwrap_or(0);
             let pos = position as u32;
             let audio_idx = normalized.len();
-            let lang = track.properties.language.clone().unwrap_or_default();
+            // Automatic ranks an explicit und above stereo, but an absent tag below it.
+            let lang = track
+                .properties
+                .language_tag()
+                .unwrap_or_default()
+                .to_owned();
             let name = track.properties.track_name.clone().unwrap_or_default();
             let channels = track.properties.audio_channels.unwrap_or(0);
             let codec = track
@@ -306,6 +313,8 @@ impl InspectedVideo {
                 pos,
                 audio_idx,
                 lang,
+                commentary: track.properties.flag_commentary,
+                visual_impaired: track.properties.flag_visual_impaired,
                 channels,
                 name,
                 codec,
@@ -372,7 +381,11 @@ pub fn create_parsed_file(path: impl Into<PathBuf>) -> ParsedFile {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let parsed = parse_episode(&stem);
+    let parsed = if is_subtitle_ext(&path_ext_lower(&path)) {
+        parse_episode(&subtitle_parts(&stem).0)
+    } else {
+        parse_episode(&stem)
+    };
     ParsedFile {
         path,
         name,
@@ -606,6 +619,17 @@ pub fn scan_mkv_files(
 
 // ─── PERSISTENT INSPECT CACHE ────────────────────────────────────────────────
 
+// Unversioned caches predate LanguageIETF and Matroska accessibility flags.
+const CACHE_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct CacheFile<T> {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    entries: T,
+}
+
 /// On-disk cache record.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct InspectCacheEntry {
@@ -707,12 +731,11 @@ impl PersistentInspectCache {
         let Ok(bytes) = std::fs::read(&self.cache_file) else {
             return;
         };
-        match serde_json::from_slice::<HashMap<String, InspectCacheEntry>>(&bytes) {
-            Ok(loaded) => {
-                let mut state = self.state.lock();
-                state.data = Arc::new(loaded);
-                state.dirty = false;
+        match serde_json::from_slice::<CacheFile<HashMap<String, InspectCacheEntry>>>(&bytes) {
+            Ok(loaded) if loaded.version == CACHE_VERSION => {
+                self.state.lock().data = Arc::new(loaded.entries);
             }
+            Ok(_) => {}
             Err(e) => {
                 warn!(
                     "Failed to parse inspect cache from {}: {e}",
@@ -839,7 +862,11 @@ impl PersistentInspectCache {
             }
         };
         let mut writer = std::io::BufWriter::new(&mut temp_file);
-        if let Err(e) = serde_json::to_writer(&mut writer, &*data_snapshot) {
+        let cache = CacheFile {
+            version: CACHE_VERSION,
+            entries: &*data_snapshot,
+        };
+        if let Err(e) = serde_json::to_writer(&mut writer, &cache) {
             warn!(
                 "Failed to stream serialize inspect cache to {}: {e}",
                 parent.display()

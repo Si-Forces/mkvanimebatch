@@ -4,6 +4,7 @@ use mkv_core::domain::{
     select_audio_track, select_best_subtitle_track, unique_file_token, AudioTrack, EpisodeInfo,
     EpisodeType, MkvTrack, TrackProperties,
 };
+use mkv_core::language::{canonical, languages};
 use std::collections::HashSet;
 use std::path::Path;
 use tempfile::tempdir;
@@ -40,6 +41,8 @@ fn audio(lang: &str, channels: u32, name: &str, pos: u32, codec: &str) -> AudioT
         pos,
         audio_idx: (pos - 1) as usize,
         lang: lang.to_string(),
+        commentary: false,
+        visual_impaired: false,
         channels,
         name: name.to_string(),
         codec: codec.to_string(),
@@ -405,6 +408,30 @@ fn test_parse_episode_without_number_returns_none() {
 // ─── SUBTITLE LANGUAGE DETECTION TESTS ───────────────────────────────────────
 
 #[test]
+fn language_picker_search_and_track_tags_share_the_iso_catalog() {
+    assert_eq!(languages().count(), 482);
+    for (code, name, alias, tag) in [
+        ("zho", "Chinese", "chi", "zh-Hant"),
+        ("msa", "Malay", "may", "ms-MY"),
+        ("nld", "Dutch", "dut", "nl"),
+        ("fra", "French", "fre", "fr-CA"),
+        ("deu", "German", "ger", "DE"),
+        ("tso", "Tsonga", "ts", "ts-ZA"),
+    ] {
+        let language = languages().find(|l| l.code == code).unwrap();
+        assert_eq!(language.name, name);
+        for query in [name, code, alias] {
+            assert!(language.matches(query), "{query}");
+        }
+        assert_eq!(canonical(alias), Some(code));
+        assert_eq!(canonical(tag), Some(code));
+    }
+    for tag in ["und", "mul", "mis", "zxx", "qaa", "xyz", ""] {
+        assert_eq!(canonical(tag), None);
+    }
+}
+
+#[test]
 fn test_detect_sub_lang_brackets() {
     assert_eq!(detect_sub_lang("EP01[ID]"), "ind");
     assert_eq!(detect_sub_lang("EP01[Indonesian]"), "ind");
@@ -420,6 +447,38 @@ fn test_detect_sub_lang_track_patterns() {
     assert_eq!(detect_sub_lang("Show_01_track2.ind"), "ind");
     assert_eq!(detect_sub_lang("Show_01_tso_track2"), "tso");
     assert_eq!(detect_sub_lang("Show_01_track2.ts"), "ts");
+}
+
+#[test]
+fn test_detect_sub_lang_structured_tags_and_release_word_collisions() {
+    for (stem, expected) in [
+        ("Show 01.hi", "und"),
+        ("Show 01 [Hi-Res Audio]", "und"),
+        ("Show 01 [Hi-Res]", "und"),
+        ("Show 01 [CR-WEB]", "und"),
+        ("Show 01 [zh-Hant-TW]", "zh-Hant-TW"),
+        ("Show 01_track2.hin.signs", "hin"),
+        ("Show 01_pt-BR_track3_full", "pt-BR"),
+        ("Show 01.fin", "und"),
+        ("Show 01.new", "und"),
+        ("Show 01.pro", "und"),
+        ("Show 01.fan", "und"),
+        ("Show 01.fi", "fi"),
+        ("Show 01.hin", "hin"),
+        ("[CR] Show 01 [Finnish]", "fin"),
+        ("[CR] Show 01", "und"),
+        ("Show 01 [cr]", "cre"),
+        ("Show 01 (hi)", "hi"),
+        ("Show 01 [French]", "fra"),
+        ("Show 01 [Hindi]", "hin"),
+        ("Show 01.pt-BR", "pt-BR"),
+        ("Show 01.zh-Hans", "zh-Hans"),
+        ("Show 01_en-GB_track3", "en-GB"),
+        ("Show 01_track3_hi-IN", "hi-IN"),
+        ("Show 01_track3.xyz", "und"),
+    ] {
+        assert_eq!(detect_sub_lang(stem), expected, "{stem}");
+    }
 }
 
 #[test]
@@ -497,9 +556,9 @@ fn test_is_dialogue_track() {
 
 #[test]
 fn test_select_best_subtitle_track_ignores_non_subtitles() {
-    assert_eq!(select_best_subtitle_track(&[], None), None);
+    assert_eq!(select_best_subtitle_track(&[], None, None), None);
     assert_eq!(
-        select_best_subtitle_track(&[non_sub_track(1, "jpn")], None),
+        select_best_subtitle_track(&[non_sub_track(1, "jpn")], None, None),
         None
     );
 }
@@ -522,7 +581,7 @@ fn test_select_best_subtitle_track_language_precedence() {
             track(2, second, "s_text/ass", ""),
         ];
         assert_eq!(
-            select_best_subtitle_track(&tracks, None),
+            select_best_subtitle_track(&tracks, None, None),
             Some((tid, lang.to_string())),
             "{first} vs {second}"
         );
@@ -537,7 +596,7 @@ fn test_select_best_subtitle_track_prefers_dialogue_within_category() {
             track(2, lang, "s_text/ass", "Full Dialogue"),
         ];
         assert_eq!(
-            select_best_subtitle_track(&tracks, None),
+            select_best_subtitle_track(&tracks, None, None),
             Some((2, lang.to_string()))
         );
     }
@@ -550,21 +609,40 @@ fn test_select_best_subtitle_track_prefers_ass_over_language() {
         track(2, "tso", "s_text/ass", ""),
     ];
     assert_eq!(
-        select_best_subtitle_track(&tracks, None),
+        select_best_subtitle_track(&tracks, None, None),
         Some((2, "tso".to_string()))
     );
 }
 
 #[test]
+fn preferred_embedded_subtitle_preserves_the_matching_tag_and_breaks_ties_by_dialogue() {
+    let mut tracks = [
+        track(1, "ind", "S_TEXT/ASS", ""),
+        track(2, "eng", "S_TEXT/SSA", "Signs"),
+        track(3, "und", "S_TEXT/SSA", "Dialogue"),
+    ];
+    tracks[2].properties.language_ietf = Some("en-GB".into());
+    for (preference, id, tag) in [("eng", 3, "en-GB"), ("spa", 1, "ind")] {
+        assert_eq!(
+            select_best_subtitle_track(&tracks, None, Some(preference)),
+            Some((id, tag.into()))
+        );
+    }
+}
+
+#[test]
 fn test_select_best_subtitle_track_codec_filter() {
-    let filter = HashSet::from(["s_text/ass".to_string()]);
+    let filter = ["s_text/ass"];
 
     let tracks = [track(1, "ind", "s_text/utf8", "")];
-    assert_eq!(select_best_subtitle_track(&tracks, Some(&filter)), None);
+    assert_eq!(
+        select_best_subtitle_track(&tracks, Some(&filter), None),
+        None
+    );
 
     let tracks = [track(1, "ind", "S_TEXT/ASS", "")];
     assert_eq!(
-        select_best_subtitle_track(&tracks, Some(&filter)),
+        select_best_subtitle_track(&tracks, Some(&filter), None),
         Some((1, "ind".to_string()))
     );
 }
@@ -598,14 +676,14 @@ fn test_score_subtitle_category_ranking() {
 // ─── AUDIO PICKER TESTS ──────────────────────────────────────────────────────
 
 fn selected_pos(tracks: &[AudioTrack], video_pos: u32) -> u32 {
-    select_audio_track(tracks, video_pos)
+    select_audio_track(tracks, video_pos, None)
         .expect("a track must be selected")
         .pos
 }
 
 #[test]
 fn test_audio_empty_tracks_returns_none() {
-    assert!(select_audio_track(&[], 0).is_none());
+    assert!(select_audio_track(&[], 0, None).is_none());
 }
 
 #[test]
@@ -688,6 +766,28 @@ fn test_audio_first_track_after_video_as_last_resort() {
         audio("xyz", 6, "Some Audio", 3, "A_AAC"),
     ];
     assert_eq!(selected_pos(&tracks, 2), 3);
+}
+
+#[test]
+fn preferred_audio_uses_stereo_dialogue_then_position_within_its_language() {
+    let tracks = [
+        audio("en-GB", 6, "", 1, "A_AAC"),
+        audio("eng", 6, "Main", 3, "A_AAC"),
+        audio("jpn", 2, "Main", 4, "A_AAC"),
+        audio("eng", 2, "", 5, "A_AAC"),
+        audio("en", 2, "Dialogue", 6, "A_AAC"),
+        audio("en", 2, "Commentary", 7, "A_AAC"),
+    ];
+    for (length, requested, expected) in
+        [(3, "eng", 1), (4, "eng", 5), (6, "eng", 6), (6, "deu", 4)]
+    {
+        assert_eq!(
+            select_audio_track(&tracks[..length], 2, Some(requested))
+                .unwrap()
+                .pos,
+            expected
+        );
+    }
 }
 
 #[test]

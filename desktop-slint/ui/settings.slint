@@ -1,6 +1,7 @@
 // Settings sheet, sidebar presets, and gear button using Slint std-widgets.
 import { Button, CheckBox, ComboBox, LineEdit, ScrollView, Slider } from "std-widgets.slint";
 import { Caption, ClickArea, GlassPane, Surface, Theme } from "theme.slint";
+import { Languages } from "languages.slint";
 import { CapButton, PillButton } from "jobs.slint";
 
 export struct DraftForm {
@@ -388,6 +389,28 @@ export component SettingsSheet inherits GlassPane {
                                 color: Theme.warn;
                                 wrap: word-wrap;
                             }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-top: 14px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text { text: "Language Preferences"; color: Theme.fg; font-weight: 600; }
+                            Caption {
+                                text: Languages.summary;
+                                color: Theme.mute;
+                                wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
+                                min-width: 0px;
+                            }
+                        }
+                        Button {
+                            text: "Edit…";
+                            accessible-label: "Edit Language Preferences";
+                            enabled: !root.busy;
+                            clicked => { Languages.open-dialog(); }
                         }
                     }
 

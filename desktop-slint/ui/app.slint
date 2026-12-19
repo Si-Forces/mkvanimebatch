@@ -4,15 +4,16 @@ import "fonts/Onest-wght.ttf";
 import "fonts/Unbounded-wght.ttf";
 import "fonts/JetBrainsMono-wght.ttf";
 import { Caption, ClickArea, Surface, Theme } from "theme.slint";
+import { LanguageDialog, LanguageField, LanguageFields, LanguageOptions, Languages } from "languages.slint";
 import { TitleBar } from "title-bar.slint";
-import { ScrollView } from "std-widgets.slint";
+import { Button, ScrollView } from "std-widgets.slint";
 import { Mode, QueueCounts, QueueFilter, QueueHead, QueuePane, QueueRow, RowMark, RowTone } from "queue.slint";
 import { Inspector, InspectorPane, LibraryEntry, LibraryItem, Rung } from "inspector.slint";
 import { ChipTexts, DraftForm, GearButton, PresetItem, PresetRow, SettingsSheet, Sheet, SheetLimits } from "settings.slint";
 import { BottomBar, ConfirmDialog, DialogTexts, JobControls, JobProgress, StatusDot, StatusTone, Telemetry } from "jobs.slint";
 import { LogBadge, LogDrawer, LogRow, LogTone, LogToggle } from "log.slint";
 
-export { Theme, Surface, Inspector, LibraryItem, Mode, QueueCounts, QueueFilter, QueueHead, QueueRow, RowMark, RowTone, Rung, ChipTexts, DraftForm, PresetItem, Sheet, SheetLimits, DialogTexts, JobControls, JobProgress, StatusTone, Telemetry, LogBadge, LogRow, LogTone }
+export { Languages, LanguageField, LanguageFields, LanguageOptions, Theme, Surface, Inspector, LibraryItem, Mode, QueueCounts, QueueFilter, QueueHead, QueueRow, RowMark, RowTone, Rung, ChipTexts, DraftForm, PresetItem, Sheet, SheetLimits, DialogTexts, JobControls, JobProgress, StatusTone, Telemetry, LogBadge, LogRow, LogTone }
 
 component ModeTab inherits Rectangle {
     in property <string> title;
@@ -171,8 +172,9 @@ export component App inherits Window {
     in-out property <bool> dialog-open;
     // A closed dialog takes the focus with it: the window's key scope gets it back, unless the
     // settings sheet is open (it takes the focus itself).
-    changed dialog-open => {
-        if !self.dialog-open && !self.sheet-open {
+    property <bool> modal-open: root.dialog-open || Languages.open;
+    changed modal-open => {
+        if !self.modal-open && !self.sheet-open {
             keys.focus();
         }
     }
@@ -184,9 +186,8 @@ export component App inherits Window {
     in property <[Rung]> sub-ladder;
     in property <[string]> sub-options;
     in property <[string]> sub-values;
-    in property <[string]> sub-languages;
     in-out property <int> sub-choice;
-    in-out property <int> sub-language;
+    in-out property <string> sub-language;
     in-out property <string> sub-custom;
     in-out property <string> sub-title;
     in-out property <string> sub-offset;
@@ -230,7 +231,6 @@ export component App inherits Window {
     callback choose-subtitle(index: int);
     callback reset-subtitle();
     callback subtitle-options-changed();
-    callback choose-language(index: int);
     callback run();
     callback stop();
     callback copy-log();
@@ -275,6 +275,10 @@ export component App inherits Window {
                         root.dialog-answered(false);
                         return accept;
                     }
+                    if Languages.open {
+                        Languages.cancel();
+                        return accept;
+                    }
                     if root.sheet-open {
                         root.close-sheet();
                         return accept;
@@ -299,9 +303,35 @@ export component App inherits Window {
                 toggle-maximize => { root.toggle-maximize-window(); }
             }
 
-            panes := Rectangle {
+            warning := Rectangle {
                 x: 0;
                 y: title-bar.height;
+                width: parent.width;
+                visible: Languages.warning != "";
+                height: self.visible ? warning-body.preferred-height + 12px : 0px;
+                background: Theme.warn.transparentize(86%);
+                warning-body := HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 12px;
+                    Caption {
+                        text: Languages.warning;
+                        color: Theme.warn;
+                        wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    Button {
+                        text: "Dismiss";
+                        accessible-label: "Dismiss language preferences warning";
+                        clicked => { Languages.dismiss(); }
+                    }
+                }
+            }
+
+            panes := Rectangle {
+                x: 0;
+                y: title-bar.height + warning.height;
                 width: root.width;
                 height: max(0px, root.height - self.y - bottom-bar.height);
 
@@ -444,7 +474,6 @@ export component App inherits Window {
                     insp: root.mode == Mode.remux ? root.remux-inspector : root.extract-inspector;
                     ladder: root.sub-ladder;
                     options: root.sub-options;
-                    languages: root.sub-languages;
                     busy: root.busy;
                     choice <=> root.sub-choice;
                     language <=> root.sub-language;
@@ -452,7 +481,6 @@ export component App inherits Window {
                     track-title <=> root.sub-title;
                     offset <=> root.sub-offset;
                     choose(index) => { root.choose-subtitle(index); }
-                    choose-language(index) => { root.choose-language(index); }
                     reset => { root.reset-subtitle(); }
                     options-changed => { root.subtitle-options-changed(); }
                 }
@@ -495,6 +523,8 @@ export component App inherits Window {
             }
 
             if root.sheet-open: Rectangle {
+                y: warning.visible ? panes.y : 0px;
+                height: parent.height - self.y;
                 background: Theme.dim;
                 TouchArea {
                     clicked => { root.close-sheet(); }
@@ -512,7 +542,7 @@ export component App inherits Window {
                     chips: root.chips;
                     limits: root.sheet-limits;
                     busy: root.busy;
-                    dialog-open: root.dialog-open;
+                    dialog-open: root.modal-open;
                     done => { root.close-sheet(); }
                 }
                 if root.mode == Mode.extract: SettingsSheet {
@@ -527,9 +557,16 @@ export component App inherits Window {
                     chips: root.chips;
                     limits: root.sheet-limits;
                     busy: root.busy;
-                    dialog-open: root.dialog-open;
+                    dialog-open: root.modal-open;
                     done => { root.close-sheet(); }
                 }
+            }
+
+            // Leave the window close button independent from dismissing setup.
+            if Languages.open && !root.dialog-open: LanguageDialog {
+                y: title-bar.height;
+                height: parent.height - self.y;
+                busy: root.busy;
             }
 
             if root.dialog-open: ConfirmDialog {

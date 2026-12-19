@@ -264,6 +264,7 @@ impl SettingsDraft {
         };
         let path = |value: Option<&str>| text(value).map(PathBuf::from);
         Ok(BatchRequest {
+            languages: Default::default(),
             mode,
             input_dir: input_dir.into(),
             out_dir: path(Some(&self.out_dir)),

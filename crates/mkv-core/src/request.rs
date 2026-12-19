@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::cpu::{cpu_count, default_workers_for, transcode_governor_threads};
 use crate::item_id::ItemId;
+use crate::language::LanguagePreferences;
 use crate::pipeline::{PipelineConfig, PipelineMode};
 use crate::preset::{require_preset, PresetProfile};
 use crate::scan::input_dir_error;
@@ -49,7 +50,7 @@ pub struct TrackAssignment {
     /// Track kind; defaults to subtitle when absent.
     #[serde(default)]
     pub track_type: AssignmentKind,
-    /// ISO 639-2 language tag (e.g. "ind", "eng", "jpn").
+    /// ISO 639-2 or BCP-47 language tag (e.g. "ind", "en-GB").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     /// Track title.
@@ -228,6 +229,9 @@ impl TrackAssignment {
 pub struct BatchRequest {
     /// Pipeline execution mode (Extract or Remux)
     pub mode: PipelineMode,
+    /// One language selection for the entire batch. The CLI keeps Automatic defaults.
+    #[serde(default)]
+    pub languages: LanguagePreferences,
     /// Root directory containing MKV media files
     pub input_dir: PathBuf,
     /// Optional output directory for remuxed / extracted outputs
@@ -332,6 +336,7 @@ impl BatchRequest {
 
         Ok(PipelineConfig {
             mode: self.mode,
+            languages: self.languages,
             input_dir: self.input_dir,
             out_dir: self.out_dir,
             fonts_dir: self.fonts_dir,

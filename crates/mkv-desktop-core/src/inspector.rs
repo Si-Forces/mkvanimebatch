@@ -2,13 +2,15 @@
 
 use crate::draft::SettingsDraft;
 use crate::presentation::{
-    candidate_tier, inspector_crumbs, path_segments, pretty_path, remux_audio_text, row_error,
-    status_tone, subtitle_ladder, Rung, Tier, Tone, NOT_IN_BATCH,
+    candidate_tier, extract_subtitle_text, extract_warning, fallback_warning, inspector_crumbs,
+    language_text, path_segments, pretty_path, remux_audio_text, row_error, status_tone,
+    subtitle_ladder, Rung, Tier, Tone, NOT_IN_BATCH,
 };
 use crate::queue::Row;
 use crate::snapshot::ItemStatus;
 use mkv_core::assets::MatchedSubtitles;
-use mkv_core::manifest::{InspectionMetadata, ManifestItem};
+use mkv_core::language::{canonical, LanguagePreferences};
+use mkv_core::manifest::{AudioSelection, InspectionMetadata, ManifestItem};
 use mkv_core::request::{AssignmentKind, TrackAssignment};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +24,8 @@ pub struct InspectorView {
     pub video: String,
     pub audio_label: &'static str,
     pub audio: String,
+    pub audio_warning: String,
+    pub subtitle_warning: String,
     pub out_crumbs: Option<Vec<String>>,
     pub fonts_head: String,
     pub fonts: String,
@@ -32,19 +36,17 @@ pub struct InspectorView {
     pub custom_language: String,
 }
 
-pub const PRESET_SUBTITLE_LANGUAGES: [&str; 3] = ["ind", "eng", "jpn"];
-
 fn language_choice(assignment: Option<&TrackAssignment>) -> (&'static str, String) {
-    let language = match assignment {
-        None => Some("ind"),
-        Some(assignment) => assignment.language.as_deref(),
+    let Some(assignment) = assignment else {
+        return ("und", String::new());
     };
-    match PRESET_SUBTITLE_LANGUAGES
-        .into_iter()
-        .find(|preset| Some(*preset) == language)
-    {
-        Some(preset) => (preset, String::new()),
-        None => ("custom", language.unwrap_or_default().to_string()),
+    let tag = assignment.language.as_deref().unwrap_or_default();
+    if tag == "und" {
+        return ("und", String::new());
+    }
+    match canonical(tag) {
+        Some(code) if code == tag => (code, String::new()),
+        _ => ("custom", tag.into()),
     }
 }
 
@@ -63,7 +65,7 @@ pub fn subtitle_assignment(id: &str, path: &str, fields: SubtitleFields<'_>) -> 
         (!t.is_empty()).then(|| t.to_string())
     };
     let language = match fields.language {
-        "" => Some("ind".into()),
+        "" => Some("und".into()),
         "custom" => trimmed(fields.custom_language),
         language => Some(language.into()),
     };
@@ -114,6 +116,7 @@ pub fn inspector_view(
     assignment: Option<TrackAssignment>,
     matched_subs: &MatchedSubtitles,
     candidates: &[String],
+    languages: &LanguagePreferences,
 ) -> InspectorView {
     let meta = entry.map(|entry| &entry.metadata);
     let inspection_error = entry
@@ -127,28 +130,46 @@ pub fn inspector_view(
     let video_tag = meta
         .and_then(|meta| meta.video_tag.as_deref())
         .filter(|tag| !tag.is_empty());
-    let video = match video_tag {
+    let mut video = match video_tag {
         Some(tag) if remux => format!("{tag} · copied"),
         Some(tag) => tag.to_string(),
         None if inspection_error.is_some() => "Inspection failed".into(),
         None => "Unknown".into(),
     };
+    let mut audio_warning = String::new();
     let audio = if remux {
+        let source_language = meta.and_then(|m| m.video_language.as_deref());
+        if video_tag.is_some() || source_language.is_some() {
+            if let Some(tag) = languages.video.as_deref().or(source_language) {
+                video.push_str(" · ");
+                video.push_str(&language_text(tag));
+            }
+        }
+        if let Some(AudioSelection::Track(audio)) = meta.map(|m| &m.selected_audio) {
+            audio_warning =
+                fallback_warning(languages.audio.as_deref(), Some(&audio.language), |lang| {
+                    format!("{lang} audio unavailable")
+                });
+        }
         if inspection_error.is_some() {
             "Inspection failed".into()
         } else {
             remux_audio_text(meta, draft.bitrate.as_deref().unwrap_or_default().trim())
         }
     } else {
-        match meta {
-            None => "Unknown".into(),
-            Some(meta) => meta
-                .sub_summary
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("None")
-                .to_string(),
-        }
+        meta.map(extract_subtitle_text)
+            .unwrap_or_else(|| "Unknown".into())
+    };
+    let subtitle_warning = if remux {
+        let selected = matched_subs.selected().filter(|_| assignment.is_none());
+        fallback_warning(
+            languages.subtitle.as_deref(),
+            selected.map(|m| m.language.as_str()),
+            |lang| format!("{lang} subtitle unavailable"),
+        )
+    } else {
+        meta.map(|m| extract_warning(m, languages.subtitle.as_deref()))
+            .unwrap_or_default()
     };
     let fonts_count = meta.and_then(|meta| meta.fonts_count);
     let fonts_dir = draft.fonts_dir.trim();
@@ -198,6 +219,8 @@ pub fn inspector_view(
         video,
         audio_label: if remux { "Audio" } else { "Subtitles" },
         audio,
+        audio_warning,
+        subtitle_warning,
         out_crumbs: Some(draft.out_dir.trim())
             .filter(|out_dir| !out_dir.is_empty())
             .map(|out_dir| strings(path_segments(out_dir))),
@@ -221,20 +244,15 @@ fn subtitle_section(
 ) -> (Vec<Rung>, Vec<Choice>) {
     let assigned = assignment.map(|assignment| assignment.asset_path.to_string_lossy());
     let assets_dir = draft.assets_dir.as_deref().unwrap_or_default().trim();
-    let ladder = subtitle_ladder(
-        matched_subs,
-        meta.and_then(|meta| meta.sub_summary.as_deref()),
-        assigned.as_deref(),
-        assets_dir,
-    )
-    .into_iter()
-    .map(|mut rung| {
-        if rung.key != "embedded" {
-            rung.detail = pretty_path(&rung.detail);
-        }
-        rung
-    })
-    .collect();
+    let ladder = subtitle_ladder(matched_subs, meta, assigned.as_deref(), assets_dir)
+        .into_iter()
+        .map(|mut rung| {
+            if rung.key != "embedded" {
+                rung.detail = pretty_path(&rung.detail);
+            }
+            rung
+        })
+        .collect();
 
     let choice = |value: &str, label: String| Choice {
         value: value.into(),
@@ -267,9 +285,12 @@ fn subtitle_section(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::job::DirectoryIdentity;
     use crate::queue::test_support::manifest_of;
-    use mkv_core::manifest::{AudioSelection, SelectedAudio};
+    use crate::queue::{MetaInputs, Queue};
+    use mkv_core::domain::{AudioTrack, MkvTrack, TrackProperties};
     use mkv_core::pipeline::PipelineMode;
+    use std::time::Instant;
 
     #[test]
     fn test_inspector_view_remux_and_extract_details() {
@@ -277,69 +298,116 @@ mod tests {
         draft.out_dir = "/out/Show".into();
         draft.fonts_dir = "/fonts".into();
 
-        let mut entry = manifest_of(&["Season 1/ep1.mkv"]).items.remove(0);
+        let mut manifest = manifest_of(&["Season 1/ep1.mkv"]);
+        let entry = &mut manifest.items[0];
+        entry.name = "Show - 01.mkv".into();
         entry.release = "Season 1".into();
         entry.metadata.video_tag = Some("HEVC 1080p".into());
         entry.metadata.audio_summary = Some("FLAC 2.0".into());
         entry.metadata.has_flac = Some(true);
-        entry.metadata.selected_audio = AudioSelection::Track(SelectedAudio {
-            label: "FLAC 2.0".into(),
+        entry.metadata.audio_tracks.push(AudioTrack {
+            id: 1,
+            pos: 1,
+            audio_idx: 0,
             codec: "A_FLAC".into(),
-            channels: Some(2),
+            lang: "und".into(),
+            channels: 2,
+            name: String::new(),
+            commentary: false,
+            visual_impaired: false,
         });
-        entry.metadata.sub_summary = Some("ASS (eng)".into());
+        entry.metadata.video_language = Some("en-GB".into());
+        let subtitle = |id, codec: &str, language: &str| MkvTrack {
+            id: Some(id),
+            track_type: "subtitles".into(),
+            codec: None,
+            properties: TrackProperties {
+                codec_id: Some(codec.into()),
+                language: Some(language.into()),
+                ..Default::default()
+            },
+        };
+        entry.metadata.subtitle_tracks = vec![
+            subtitle(2, "S_TEXT/ASS", "ind"),
+            subtitle(3, "S_TEXT/UTF8", "eng"),
+        ];
         entry.metadata.fonts_count = Some(2);
 
-        let row = Row {
-            release: "Season 1".into(),
-            name: "ep1.mkv".into(),
-            ..Row::test("Season 1/ep1.mkv")
-        };
         let candidates = vec!["Season 1/Show - 01.ass".into(), "Show - 01.ass".into()];
-        let matched = MatchedSubtitles {
-            unnumbered: false,
-            same: Some("Season 1/Show - 01.ass".into()),
-            ancestor: Some("Show - 01.ass".into()),
+        manifest
+            .subtitle_candidates
+            .insert("Season 1".into(), candidates.clone());
+        let mut queue = Queue::default();
+        queue.accept(
+            manifest,
+            DirectoryIdentity::from_display_canonical("/anime"),
+        );
+        let languages = LanguagePreferences {
+            video: Some("jpn".into()),
+            audio: Some("eng".into()),
+            subtitle: Some("eng".into()),
         };
+        queue.set_languages(&languages);
+        let row = &queue.rows(None, &MetaInputs::default(), Instant::now())[0];
+        assert_eq!(row.meta_tone, Tone::Warn);
+        assert_eq!(
+            row.meta,
+            "ASS · Indonesian (ind) · No English ASS/SSA subtitle. Using Indonesian. · 2 fonts"
+        );
+        let (entry, matched) = queue.entry_with_subtitles(&row.id).unwrap();
         let view = inspector_view(
             true,
             &draft,
             2,
-            &row,
-            Some(&entry),
+            row,
+            Some(entry),
             None,
             None,
-            &matched,
+            matched,
             &candidates,
+            &languages,
         );
         assert_eq!(view.number, "03");
         assert_eq!(view.crumbs, ["Season 1"]);
-        assert_eq!(view.video, "HEVC 1080p · copied");
-        assert_eq!(view.audio, "FLAC 2.0 → Opus 192k");
+        assert_eq!(view.video, "HEVC 1080p · copied · Japanese (jpn)");
+        assert_eq!(view.audio, "FLAC 2.0 → Opus 192k · Undetermined");
+        assert_eq!(
+            view.audio_warning,
+            "English audio unavailable. Using Undetermined."
+        );
+        assert!(view.ladder[2].chosen);
+        assert_eq!(view.ladder[2].detail, "SRT · English (eng)");
+        assert!(view.subtitle_warning.is_empty());
         assert_eq!(view.out_crumbs, Some(vec!["out".into(), "Show".into()]));
         assert_eq!(view.fonts, "2 attached fonts · folder: fonts");
         assert_eq!(view.options.len(), 3);
         assert_eq!(view.ladder[1].detail, "Season 1 › Show - 01.ass");
         assert_eq!(view.ladder[3].detail, "Show - 01.ass");
 
-        // Extract inspector omits ladder/options and shows subtitle summary under Subtitles.
+        // English SRT is ineligible for Extract. The remaining ASS track still gets extracted.
         let extract_draft = SettingsDraft::new(PipelineMode::Extract);
         let no_subs = MatchedSubtitles::default();
         let ext = inspector_view(
             false,
             &extract_draft,
             0,
-            &row,
-            Some(&entry),
+            row,
+            Some(entry),
             None,
             None,
             &no_subs,
             &[],
+            &languages,
         );
         assert_eq!(
             (ext.audio_label, ext.audio.as_str()),
-            ("Subtitles", "ASS (eng)")
+            ("Subtitles", "ASS · Indonesian (ind)")
         );
+        assert_eq!(
+            ext.subtitle_warning,
+            "No English ASS/SSA subtitle. Using Indonesian."
+        );
+        assert!(ext.audio_warning.is_empty());
         assert!(ext.ladder.is_empty() && ext.options.is_empty());
     }
 
@@ -350,16 +418,16 @@ mod tests {
             "/subs/ep1.ass",
             SubtitleFields {
                 language: "custom",
-                custom_language: " may ",
+                custom_language: " pt-BR ",
                 title: " Signs ",
                 offset: " -250.9 ",
             },
         );
-        assert_eq!(a.language.as_deref(), Some("may"));
+        assert_eq!(a.language.as_deref(), Some("pt-BR"));
         assert_eq!(a.title.as_deref(), Some("Signs"));
         assert_eq!(a.offset_ms, Some(-250));
-        assert_eq!(language_choice(Some(&a)), ("custom", "may".into()));
-        assert_eq!(language_choice(None), ("ind", String::new()));
+        assert_eq!(language_choice(Some(&a)), ("custom", "pt-BR".into()));
+        assert_eq!(language_choice(None), ("und", String::new()));
 
         let bad = subtitle_assignment(
             "ep1",
@@ -371,7 +439,7 @@ mod tests {
                 offset: "abc",
             },
         );
-        assert_eq!(bad.language.as_deref(), Some("ind"));
+        assert_eq!(bad.language.as_deref(), Some("und"));
         assert_eq!(bad.title, None);
         assert_eq!(bad.offset_ms, None);
     }

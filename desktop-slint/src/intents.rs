@@ -230,16 +230,6 @@ pub(crate) fn wire(
     });
 
     let (s, shown) = (intents.clone(), app.as_weak());
-    app.on_choose_language(move |_| {
-        if let Some(app) = shown.upgrade() {
-            let insp = app.get_remux_inspector();
-            if insp.assigned {
-                assign_subtitle(&s, &app, &insp.asset_path);
-            }
-        }
-    });
-
-    let (s, shown) = (intents.clone(), app.as_weak());
     app.on_subtitle_options_changed(move || {
         if let Some(app) = shown.upgrade() {
             let insp = app.get_remux_inspector();
@@ -251,5 +241,6 @@ pub(crate) fn wire(
 
     settings::wire(app, intents.clone(), dialog_open);
     jobs::wire(app, intents.clone());
+    crate::languages::wire(app, intents.clone());
     intents
 }

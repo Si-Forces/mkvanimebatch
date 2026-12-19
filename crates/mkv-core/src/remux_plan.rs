@@ -9,6 +9,7 @@ use crate::assets::AssetResolver;
 use crate::domain::{output_stem, resolve_output_dir};
 use crate::fonts::FontInfo;
 use crate::item_id::ItemId;
+use crate::language::LanguagePreferences;
 use crate::remux::{select_tracks, PlannedJob, TrackSelection};
 use crate::request::TrackAssignment;
 use crate::scan::{InspectionResult, ParsedFile};
@@ -53,6 +54,7 @@ pub(crate) struct RemuxPlanner<'a> {
     input_dir: &'a Path,
     out_dir: Option<&'a Path>,
     assets_dir: Option<&'a Path>,
+    languages: &'a LanguagePreferences,
     /// Keyed by the target's [`ItemId`]. Every target was already proven to match exactly one
     /// discovered item.
     assignments: HashMap<ItemId, &'a TrackAssignment>,
@@ -66,6 +68,7 @@ impl<'a> RemuxPlanner<'a> {
         out_dir: Option<&'a Path>,
         assets_dir: Option<&'a Path>,
         assignments: &'a [TrackAssignment],
+        languages: &'a LanguagePreferences,
         prepared_dirs: &'a HashMap<&'a Path, PreparedDir>,
         inspections: &'a HashMap<PathBuf, InspectionResult>,
     ) -> Self {
@@ -73,6 +76,7 @@ impl<'a> RemuxPlanner<'a> {
             input_dir,
             out_dir,
             assets_dir,
+            languages,
             assignments: assignments
                 .iter()
                 .map(|assignment| (assignment.target_id(), assignment))
@@ -129,10 +133,13 @@ impl<'a> RemuxPlanner<'a> {
             .chapter_claims
             .get(&file.path)
             .map(PathBuf::as_path);
-        let res_assets =
-            dir_prep
-                .resolver
-                .resolve_for(file, Some(inspected), claimed_chapter, assigned_sub);
+        let res_assets = dir_prep.resolver.resolve_for(
+            file,
+            Some(inspected),
+            claimed_chapter,
+            assigned_sub,
+            self.languages.subtitle.as_deref(),
+        );
 
         if !res_assets.matched_subtitle {
             return RemuxPlan::Skip {
@@ -159,7 +166,7 @@ impl<'a> RemuxPlanner<'a> {
                 custom_language: assignment.and_then(|a| a.language.clone()),
                 custom_title: assignment.and_then(|a| a.title.clone()),
             },
-            selection: select_tracks(inspected),
+            selection: select_tracks(inspected, self.languages),
             font_info: Arc::clone(&dir_prep.font_info),
         }))
     }
@@ -278,6 +285,7 @@ mod tests {
             config.out_dir.as_deref(),
             config.assets_dir.as_deref(),
             config.track_assignments.as_deref().unwrap_or_default(),
+            &config.languages,
             &prepared_dirs,
             inspections,
         );
@@ -522,7 +530,7 @@ mod tests {
                     let inspected = inspections[&video.path].as_ref().ok();
                     let resolved = dirs[dir.path()]
                         .resolver
-                        .resolve_for(&video, inspected, None, None);
+                        .resolve_for(&video, inspected, None, None, None);
                     assert!(!resolved.matched_subtitle);
                     (
                         planner.plan(&video),

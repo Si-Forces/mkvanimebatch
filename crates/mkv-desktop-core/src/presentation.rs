@@ -5,8 +5,10 @@ use crate::actor::{ModeView, Outcome, ScanView};
 use crate::control::mode_name;
 use crate::queue::Row;
 use crate::snapshot::{BatchStatus, ItemStatus, JobSnapshot};
-use mkv_core::assets::MatchedSubtitles;
-use mkv_core::manifest::{AudioSelection, InspectionMetadata};
+use mkv_core::assets::{MatchedSubtitles, SubtitleSource};
+use mkv_core::domain::lang_label;
+use mkv_core::language::canonical;
+use mkv_core::manifest::{subtitle_format, AudioSelection, InspectionMetadata};
 use mkv_core::pipeline::PipelineMode;
 use mkv_core::remux::{capped_opus_bitrate, is_flac_audio_codec};
 use mkv_core::request::EffectiveSettings;
@@ -49,6 +51,7 @@ pub fn format_elapsed(elapsed: Duration) -> String {
 pub enum Tone {
     Info,
     Ok,
+    Warn,
     Err,
     Mute,
 }
@@ -130,28 +133,83 @@ pub fn job_only_meta(
     }
 }
 
-pub fn inspected_meta(
+pub(crate) fn fallback_warning(
+    requested: Option<&str>,
+    selected: Option<&str>,
+    reason: impl FnOnce(&str) -> String,
+) -> String {
+    let Some((requested, selected)) = requested.zip(selected) else {
+        return String::new();
+    };
+    if canonical(selected) == canonical(requested) {
+        return String::new();
+    }
+    format!(
+        "{}. Using {}.",
+        reason(lang_label(requested)),
+        lang_label(selected)
+    )
+}
+
+pub(crate) fn extract_warning(meta: &InspectionMetadata, preferred: Option<&str>) -> String {
+    fallback_warning(
+        preferred,
+        meta.selected_extract
+            .as_ref()
+            .map(|(_, lang)| lang.as_str()),
+        |lang| format!("No {lang} ASS/SSA subtitle"),
+    )
+}
+
+pub(crate) fn inspected_meta(
     remux: bool,
     meta: &InspectionMetadata,
     subs: &MatchedSubtitles,
-    assignment: Option<&str>,
+    assigned: bool,
     bitrate: &str,
-    assets_dir: &str,
-) -> String {
+    preferred_subtitle: Option<&str>,
+) -> (String, Tone) {
     let fonts = meta.fonts_count.unwrap_or(0);
     if remux {
-        format!(
-            "{} · {} · {fonts} fonts",
-            remux_audio_text(Some(meta), bitrate),
-            subtitle_source_text(subs, meta.sub_summary.as_deref(), assignment, assets_dir)
-        )
+        let audio = remux_audio_text(Some(meta), bitrate);
+        let source = subtitle_source_text(subs, assigned);
+        return (format!("{audio} · {source} · {fonts} fonts"), Tone::Mute);
+    }
+    let subtitle = extract_subtitle_text(meta);
+    let warning = extract_warning(meta, preferred_subtitle);
+    if warning.is_empty() {
+        (format!("{subtitle} · {fonts} fonts"), Tone::Mute)
     } else {
-        let sub = meta
-            .sub_summary
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("No subs");
-        format!("{sub} · {fonts} fonts")
+        (
+            format!("{subtitle} · {warning} · {fonts} fonts"),
+            Tone::Warn,
+        )
+    }
+}
+
+pub(crate) fn language_text(code: &str) -> String {
+    let label = lang_label(code);
+    if label == code || code.eq_ignore_ascii_case("und") || code.is_empty() {
+        label.to_owned()
+    } else {
+        format!("{label} ({code})")
+    }
+}
+
+fn embedded_subtitle_text(meta: &InspectionMetadata, id: u32, language: &str) -> String {
+    let format = meta
+        .subtitle_tracks
+        .iter()
+        .find(|track| track.id == Some(id))
+        .map(subtitle_format)
+        .unwrap_or("Subtitles");
+    format!("{format} · {}", language_text(language))
+}
+
+pub(crate) fn extract_subtitle_text(meta: &InspectionMetadata) -> String {
+    match &meta.selected_extract {
+        Some((id, language)) => embedded_subtitle_text(meta, *id, language),
+        None => "None".into(),
     }
 }
 
@@ -222,16 +280,17 @@ pub fn remux_audio_text(meta: Option<&InspectionMetadata>, bitrate: &str) -> Str
         AudioSelection::Unknown => "Unknown".into(),
         AudioSelection::NoAudio => "No audio".into(),
         AudioSelection::Track(sel) => {
+            let language = language_text(&sel.language);
             if !is_flac_audio_codec(&sel.codec) {
-                return format!("{} · passthrough", sel.label);
+                return format!("{} · passthrough · {language}", sel.label);
             }
             let bitrate = bitrate.trim();
             if bitrate.is_empty() {
-                return format!("{} → Opus", sel.label);
+                return format!("{} → Opus · {language}", sel.label);
             }
             let capped = capped_opus_bitrate(bitrate, sel.channels.unwrap_or(0));
             let target = capped.as_deref().unwrap_or(bitrate);
-            format!("{} → Opus {target}", sel.label)
+            format!("{} → Opus {target} · {language}", sel.label)
         }
     }
 }
@@ -269,41 +328,42 @@ const RUNGS: [(&str, &str, &str); 5] = [
     ("ancestor", "Parent folder", "Parent folder subs"),
     ("assets", "Assets directory", "Assets dir fallback"),
 ];
-const ASSETS_RUNG: usize = 4;
 
-/// Borrow the details in ladder order so queue rows can resolve the winner without
-/// allocating the inspector's rungs. The assets directory is only a fallback.
-fn subtitle_priority<'a>(
-    subs: &'a MatchedSubtitles,
-    embedded: Option<&'a str>,
-    assignment: Option<&'a str>,
-    assets_dir: &'a str,
-) -> ([&'a str; 5], Option<usize>) {
-    let details = [
-        assignment.unwrap_or_default(),
-        subs.same.as_deref().unwrap_or_default(),
-        embedded.unwrap_or_default(),
-        subs.ancestor.as_deref().unwrap_or_default(),
-        assets_dir,
-    ];
-    // Unnumbered videos can only use a manual assignment (ADR-0004).
-    let eligible = if subs.unnumbered {
-        &details[..1]
-    } else {
-        &details[..ASSETS_RUNG]
-    };
-    let winner = eligible.iter().position(|detail| !detail.is_empty());
-    (details, winner)
+fn source_rung(source: &SubtitleSource) -> usize {
+    match source {
+        SubtitleSource::Same(_) => 1,
+        SubtitleSource::Embedded(_) => 2,
+        SubtitleSource::Ancestor(_) => 3,
+        SubtitleSource::Assets(_) => 4,
+    }
 }
 
-/// Subtitle precedence ladder: manual > same folder > embedded > parent folder > assets dir.
+/// Keep the ladder in source order while highlighting the engine's selection.
 pub fn subtitle_ladder(
     subs: &MatchedSubtitles,
-    embedded: Option<&str>,
+    meta: Option<&InspectionMetadata>,
     assignment: Option<&str>,
     assets_dir: &str,
 ) -> Vec<Rung> {
-    let (details, winner) = subtitle_priority(subs, embedded, assignment, assets_dir);
+    let mut details: [String; 5] = Default::default();
+    details[0] = assignment.unwrap_or_default().into();
+    details[4] = assets_dir.into();
+    for candidate in &subs.candidates {
+        details[source_rung(&candidate.source)] = match &candidate.source {
+            SubtitleSource::Embedded(id) => meta
+                .map(|meta| embedded_subtitle_text(meta, *id, &candidate.language))
+                .unwrap_or_default(),
+            SubtitleSource::Same(path)
+            | SubtitleSource::Ancestor(path)
+            | SubtitleSource::Assets(path) => path.to_string_lossy().into_owned(),
+        };
+    }
+    let winner = if assignment.is_some() {
+        Some(0)
+    } else {
+        subs.selected()
+            .map(|selected| source_rung(&selected.source))
+    };
     RUNGS
         .iter()
         .zip(details)
@@ -322,7 +382,7 @@ pub fn subtitle_ladder(
             Rung {
                 key,
                 label,
-                detail: detail.to_owned(),
+                detail,
                 chosen,
                 found,
                 tag,
@@ -331,19 +391,18 @@ pub fn subtitle_ladder(
         .collect()
 }
 
-fn subtitle_source_text(
-    subs: &MatchedSubtitles,
-    embedded: Option<&str>,
-    assignment: Option<&str>,
-    assets_dir: &str,
-) -> &'static str {
-    let (_, winner) = subtitle_priority(subs, embedded, assignment, assets_dir);
-    match winner {
-        Some(at) => RUNGS[at].2,
-        None if subs.unnumbered => "Needs assignment",
-        None if !assets_dir.is_empty() => RUNGS[ASSETS_RUNG].2,
-        None => "No subs",
+fn subtitle_source_text(subs: &MatchedSubtitles, assigned: bool) -> String {
+    if assigned {
+        return RUNGS[0].2.into();
     }
+    if subs.unnumbered {
+        return "Needs assignment".into();
+    }
+    let Some(selected) = subs.selected() else {
+        return "No subs".into();
+    };
+    let source = RUNGS[source_rung(&selected.source)].2;
+    format!("{source} · {}", language_text(&selected.language))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -654,37 +713,35 @@ mod tests {
 
     #[test]
     fn test_subtitle_ladder_precedence_and_source_text() {
-        let subs = MatchedSubtitles {
-            unnumbered: false,
-            same: Some("Season 1/Show - 01.ass".into()),
-            ancestor: Some("Show - 01.ass".into()),
-        };
-        let none = MatchedSubtitles::default();
+        use mkv_core::assets::SubIndex;
 
-        // Manual beats everything.
-        let ladder = subtitle_ladder(&subs, Some("ASS"), Some("/custom.ass"), "/assets");
-        assert_eq!(
-            subtitle_source_text(&subs, Some("ASS"), Some("/custom.ass"), "/assets"),
-            "Manual subs"
-        );
+        let index = SubIndex::from_candidates(["Season 1/Show - 01.ass", "Show - 01.ass"]);
+        let assets = SubIndex::from_candidates(["/assets/Show - 01.eng.ass"]);
+        let subs = index.match_episode("Show - 01.mkv", "Season 1", &[], Some(&assets), None);
+        let ladder = subtitle_ladder(&subs, None, Some("/custom.ass"), "/assets");
+        assert_eq!(subtitle_source_text(&subs, true), "Manual subs");
         assert_eq!((ladder[0].chosen, ladder[0].tag), (true, "Used"));
         assert_eq!(ladder[1].tag, "Found");
         assert_eq!(ladder[3].tag, "Found");
 
-        // Same-folder beats embedded; assets falls back only when nothing else found.
-        let ladder = subtitle_ladder(&subs, Some("ASS"), None, "/assets");
-        assert_eq!(
-            subtitle_source_text(&subs, Some("ASS"), None, "/assets"),
-            "Same folder subs"
-        );
+        let ladder = subtitle_ladder(&subs, None, None, "/assets");
+        assert!(subtitle_source_text(&subs, false).starts_with("Same folder subs"));
         assert_eq!((ladder[1].chosen, ladder[1].tag), (true, "Auto"));
         assert_eq!(ladder[4].tag, "Fallback");
 
+        let preferred =
+            index.match_episode("Show - 01.mkv", "Season 1", &[], Some(&assets), Some("eng"));
         assert_eq!(
-            subtitle_source_text(&none, None, None, "/assets"),
-            "Assets dir fallback"
+            subtitle_source_text(&preferred, false),
+            "Assets dir fallback · English (eng)"
         );
-        assert_eq!(subtitle_source_text(&none, None, None, ""), "No subs");
+        let ladder = subtitle_ladder(&preferred, None, None, "/assets");
+        assert!(ladder[4].chosen);
+        assert_eq!(ladder[4].detail, "/assets/Show - 01.eng.ass");
+        assert_eq!(
+            subtitle_source_text(&MatchedSubtitles::default(), false),
+            "No subs"
+        );
     }
 
     #[test]

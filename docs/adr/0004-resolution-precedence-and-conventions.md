@@ -11,17 +11,22 @@ Asset resolution, episode numbering, and track/cover/chapter/font conventions en
 ## Decision
 
 1. **Subtitle source precedence**: manual Track Assignment → adjacent external → embedded → nearest ancestor external → explicit `--assets-dir` fallback.
-   - Source tier beats language: an adjacent English `.ass` beats an embedded Indonesian track, while an embedded track beats a parent-directory external subtitle.
+   - With Automatic, source tier beats language. An adjacent English `.ass` beats an embedded Indonesian track, which beats an ancestor file.
+   - With an explicit desktop preference, matching language wins across eligible automatic tiers before distance, season exactness or format. Keep episode and season eligibility, manual precedence, and the same ranking for ties and fallback. Extract applies the language preference only within embedded ASS and SSA.
    - A missing explicit Track Assignment fails fast at preflight and resolution; it never falls back to automatic matching (ADR-0008).
    - **Unnumbered Videos** (videos whose filename carries no parseable `Episode Info`, such as `Movie.mkv`, `Bonus.mkv`, or `NCOP.mkv`) bypass all automatic subtitle tiers—including embedded tracks and `--assets-dir`—and are skipped by Remux unless targeted by an explicit manual Track Assignment. This prevents mixed TV release folders from remuxing unnumbered extras automatically; Desktop Core's Queue metadata and Episode Inspector ladder mirror this rule.
    - Within one directory, an **exact** season match (both seasons known and equal) ranks above an **open** match (either season unknown), then ASS over other formats, then language (`ind` > `und` > `eng` > other), dialogue keywords, shorter filename, and scan order.
 
 2. **Episode numbering & fractional suffixes**:
+   - Strip recognized subtitle language suffixes before episode parsing so a numeric region such as `es-419` cannot become an episode.
    - `domain::format_ep` zero-pads the integer part and keeps numeric fractional suffixes (1–2 digits, e.g., `01.5`, `02.25`) verbatim.
    - `parse_episode` rejects audio-channel layout numbers (`1.0`, or `2`/`4`/`5`/`6`/`7` with `.0`/`.1`) in bracketed, bare, compact-dash, or qualifier positions unless zero-padded (`04.1`) or preceded by a spaced dash (`Show - 5.1`), and strips technical tails (`10-bit`, `1080p`).
 
-3. **Commentary detection**:
-   - `domain::COMMENTARY_RE` (audio selection only) is case-insensitive and word-bounded, including `\bad\b` for audio-description tracks. Commentary tracks are chosen only when every audio track looks like commentary.
+3. **Tracks and language tags**
+   - Remux keeps the first video stream and its flags. Keep original leaves its language alone. An explicit video language overrides only that output track's tag.
+   - Exclude audio identified by `FlagCommentary`, `FlagVisualImpaired` or the commentary/audio description name heuristic whenever regular audio exists. Prefer the requested audio language within the eligible pool, falling back to Automatic. For matches, prefer stereo dialogue, then stereo, then original order.
+   - Match ISO 639 aliases and BCP-47 primary subtags. Preserve the effective audio and subtitle tags including region or script, even during FLAC conversion. Write known unknowns as `und`.
+   - `LanguageIETF` overrides `Language` in both probes. Native EBML treats missing elements as unknown. Under RFC 9559 §5.1.4.1.19 the `mkvmerge -J` fallback reports omitted language as `eng`, indistinguishable from explicit English in JSON.
 
 4. **Cover precedence**:
    - Episode covers: `<video-stem>_cover.<ext>`, `<video-stem>.cover.<ext>`, or an adjacent `<video-stem>.<ext>`.

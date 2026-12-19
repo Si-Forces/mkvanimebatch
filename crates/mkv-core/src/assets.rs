@@ -7,12 +7,14 @@ use std::path::{Path, PathBuf};
 use crate::domain::{
     ancestor_dirs, detect_sub_lang, is_dialogue_track, lang_label, lang_mkv_tag, natural_sort_key,
     parse_episode, score_subtitle_category, season_is_exact, seasons_match,
-    select_best_subtitle_track, EpisodeInfo, NaturalSortToken, COVER_EXTENSIONS,
+    select_best_subtitle_track, EpisodeInfo, MkvTrack, NaturalSortToken, COVER_EXTENSIONS,
 };
 use crate::fonts::{find_fonts_dir, scan_fonts, FontInfo};
+use crate::language::canonical;
+use crate::pipeline::release_assets_dir;
 use crate::scan::{
-    create_parsed_file, path_ext_lower, scan_assets, InspectedVideo, InspectionResult, ParsedFile,
-    ScanCache,
+    create_parsed_file, list_subtitle_files, path_ext_lower, scan_assets, InspectedVideo,
+    InspectionResult, ParsedFile, ScanCache,
 };
 
 fn ep_key(info: &EpisodeInfo) -> String {
@@ -88,17 +90,69 @@ impl ReleasePreparer {
 struct SubEntry {
     file: ParsedFile,
     lang: String,
-    category_score: i32,
+    is_ass: bool,
     is_dialogue: bool,
 }
 
-/// External subtitle matches and whether the video is an Unnumbered Video.
-/// Remux bypasses all automatic subtitle tiers for Unnumbered Videos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubtitleSource {
+    Same(PathBuf),
+    Embedded(u32),
+    Ancestor(PathBuf),
+    Assets(PathBuf),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleMatch {
+    pub source: SubtitleSource,
+    pub language: String,
+}
+
+/// Best candidate from each automatic tier, in selection order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MatchedSubtitles {
     pub unnumbered: bool,
-    pub same: Option<String>,
-    pub ancestor: Option<String>,
+    pub candidates: Vec<SubtitleMatch>,
+}
+
+impl MatchedSubtitles {
+    /// Embedded tracks on an unnumbered video are visible but ineligible for Remux.
+    pub fn selected(&self) -> Option<&SubtitleMatch> {
+        self.candidates.first().filter(|_| !self.unnumbered)
+    }
+}
+
+pub type AssetsSubtitles = HashMap<String, SubIndex>;
+
+fn fallback_dirs(assets: &Path) -> impl Iterator<Item = &Path> {
+    std::iter::once(assets).chain(assets.parent().filter(|dir| dir.is_dir()))
+}
+
+/// Inspect only filenames in each release's assets folder and immediate parent.
+pub async fn inspect_assets_subtitles(
+    assets_dir: PathBuf,
+    releases: Vec<String>,
+) -> AssetsSubtitles {
+    tokio::task::spawn_blocking(move || {
+        let mut files = HashMap::new();
+        let mut result = HashMap::new();
+        for release in releases {
+            let dir = release_assets_dir(&assets_dir, Path::new(&release), Path::new(""));
+            let mut index = SubIndex::new();
+            for folder in fallback_dirs(&dir) {
+                let paths = files
+                    .entry(folder.to_owned())
+                    .or_insert_with(|| list_subtitle_files(folder));
+                for path in paths.iter() {
+                    index.add(create_parsed_file(path));
+                }
+            }
+            result.insert(release, index);
+        }
+        result
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -132,36 +186,68 @@ impl SubIndex {
         index
     }
 
-    /// Resolves the winning same-directory and nearest-ancestor subtitle candidates for
-    /// `video_name` inside `release` (`"."` for the input root, `""` for no release, or a
-    /// root-relative POSIX directory path such as `"Season 1"`).
-    pub fn match_episode(&self, video_name: &str, release: &str) -> MatchedSubtitles {
-        let stem = Path::new(video_name)
-            .file_stem()
-            .map(|s| s.to_string_lossy())
-            .unwrap_or_default();
-        let Some(parsed) = parse_episode(&stem) else {
-            return MatchedSubtitles {
-                unnumbered: true,
-                ..Default::default()
-            };
+    /// Preview automatic Remux from root-relative manifest paths and the assets lookup.
+    pub fn match_episode(
+        &self,
+        video_name: &str,
+        release: &str,
+        tracks: &[MkvTrack],
+        assets: Option<&SubIndex>,
+        preferred: Option<&str>,
+    ) -> MatchedSubtitles {
+        let video = create_parsed_file(video_name);
+        let dir = match release {
+            "" => None,
+            "." => Some(Path::new("")),
+            path => Some(Path::new(path)),
         };
-        if release.is_empty() || self.index.is_empty() {
-            return MatchedSubtitles::default();
+        self.matches(video.parsed.as_ref(), dir, tracks, assets, preferred)
+    }
+
+    fn matches(
+        &self,
+        parsed: Option<&EpisodeInfo>,
+        dir: Option<&Path>,
+        tracks: &[MkvTrack],
+        assets: Option<&SubIndex>,
+        preferred: Option<&str>,
+    ) -> MatchedSubtitles {
+        let preferred = preferred.and_then(canonical);
+        let location = parsed.zip(dir);
+        let same = location.and_then(|(episode, dir)| {
+            self.lookup_ranked(episode, preferred, SubtitleSource::Same, |candidate| {
+                (candidate == dir).then_some(0)
+            })
+        });
+        let embedded = select_best_subtitle_track(tracks, None, preferred).map(|(id, language)| {
+            SubtitleMatch {
+                source: SubtitleSource::Embedded(id),
+                language,
+            }
+        });
+        let ancestor = location.and_then(|(episode, dir)| {
+            self.lookup_ranked(episode, preferred, SubtitleSource::Ancestor, |candidate| {
+                dir.ancestors()
+                    .skip(1)
+                    .position(|ancestor| ancestor == candidate)
+            })
+        });
+        let fallback = parsed.zip(assets).and_then(|(episode, index)| {
+            index.lookup_ranked(episode, preferred, SubtitleSource::Assets, |candidate| {
+                index.directories.iter().position(|dir| dir == candidate)
+            })
+        });
+        let mut candidates: Vec<_> = [same, embedded, ancestor, fallback]
+            .into_iter()
+            .flatten()
+            .collect();
+        if preferred.is_some() {
+            // Stable so source order also decides ties and the Automatic fallback.
+            candidates.sort_by_key(|entry| canonical(&entry.language) != preferred);
         }
-        let dir = if release == "." {
-            Path::new("")
-        } else {
-            Path::new(release)
-        };
         MatchedSubtitles {
-            unnumbered: false,
-            same: self
-                .lookup_same_dir(&parsed, dir)
-                .map(|(path, _)| path.to_string_lossy().into_owned()),
-            ancestor: self
-                .lookup_ancestors(&parsed, dir)
-                .map(|(path, _)| path.to_string_lossy().into_owned()),
+            unnumbered: parsed.is_none(),
+            candidates,
         }
     }
 
@@ -190,12 +276,11 @@ impl SubIndex {
             .path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("ass"));
-        let category_score = score_subtitle_category(&lang, is_ass);
         let is_dialogue = is_dialogue_track(&sub_file.stem);
         self.index.entry(key).or_default().push(SubEntry {
             file: sub_file,
             lang,
-            category_score,
+            is_ass,
             is_dialogue,
         });
     }
@@ -203,8 +288,10 @@ impl SubIndex {
     fn lookup_ranked(
         &self,
         parsed: &EpisodeInfo,
+        preferred: Option<&str>,
+        source: fn(PathBuf) -> SubtitleSource,
         rank: impl Fn(&Path) -> Option<usize>,
-    ) -> Option<(PathBuf, String)> {
+    ) -> Option<SubtitleMatch> {
         let entries = self.index.get(&ep_key(parsed))?;
         entries
             .iter()
@@ -215,11 +302,13 @@ impl SubIndex {
                     return None;
                 }
                 let distance = rank(entry.file.path.parent()?)?;
+                let matching = preferred.filter(|&code| canonical(&entry.lang) == Some(code));
                 Some((
                     (
+                        matching.is_some(),
                         std::cmp::Reverse(distance),
                         season_is_exact(&parsed.season, &file_parsed.season),
-                        entry.category_score,
+                        score_subtitle_category(matching.unwrap_or(&entry.lang), entry.is_ass),
                         entry.is_dialogue,
                         std::cmp::Reverse(entry.file.name.len()),
                         std::cmp::Reverse(idx),
@@ -228,25 +317,10 @@ impl SubIndex {
                 ))
             })
             .max_by_key(|(priority, _)| *priority)
-            .map(|(_, best)| (best.file.path.clone(), best.lang.clone()))
-    }
-
-    fn lookup_same_dir(&self, parsed: &EpisodeInfo, dir: &Path) -> Option<(PathBuf, String)> {
-        self.lookup_ranked(parsed, |candidate| (candidate == dir).then_some(0))
-    }
-
-    fn lookup_ancestors(&self, parsed: &EpisodeInfo, dir: &Path) -> Option<(PathBuf, String)> {
-        self.lookup_ranked(parsed, |candidate| {
-            dir.ancestors()
-                .skip(1)
-                .position(|ancestor| ancestor == candidate)
-        })
-    }
-
-    fn lookup_fallback(&self, parsed: &EpisodeInfo) -> Option<(PathBuf, String)> {
-        self.lookup_ranked(parsed, |candidate| {
-            self.directories.iter().position(|dir| dir == candidate)
-        })
+            .map(|(_, best)| SubtitleMatch {
+                source: source(best.file.path.clone()),
+                language: best.lang.clone(),
+            })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -574,10 +648,7 @@ impl AssetResolver {
             let mut fb_chap = ChapterIndex::new();
             let mut fb_cov = CoverIndex::new();
 
-            let parent = assets
-                .parent()
-                .filter(|&parent| parent != assets && parent.is_dir());
-            for fb_dir in std::iter::once(assets).chain(parent) {
+            for fb_dir in fallback_dirs(assets) {
                 let found = scan_assets(fb_dir, Some(scan_cache));
                 for sub in &found.subs {
                     fb_sub.add(sub.clone());
@@ -611,39 +682,26 @@ impl AssetResolver {
         parsed: &EpisodeInfo,
         inspected: Option<&InspectedVideo>,
         assigned_subtitle: Option<&Path>,
+        preferred: Option<&str>,
     ) -> SubResolution {
         if let Some(assigned) = assigned_subtitle {
             return SubResolution::from_assigned(assigned);
         }
 
-        if let Some((sub_path, lang)) = video
-            .path
-            .parent()
-            .and_then(|dir| self.sub_index.lookup_same_dir(parsed, dir))
-        {
-            return SubResolution::external(sub_path, lang);
-        }
-
-        if let Some(insp) = inspected {
-            if let Some((track_id, lang)) =
-                select_best_subtitle_track(&insp.subtitle_tracks(), None)
-            {
-                return SubResolution::embedded(track_id, lang);
-            }
-        }
-
-        if let Some((sub_path, lang)) = video
-            .path
-            .parent()
-            .and_then(|dir| self.sub_index.lookup_ancestors(parsed, dir))
-        {
-            return SubResolution::external(sub_path, lang);
-        }
-
-        if let Some(fb_sub) = &self.fallback_sub_index {
-            if let Some((sub_path, lang)) = fb_sub.lookup_fallback(parsed) {
-                return SubResolution::external(sub_path, lang);
-            }
+        let matches = self.sub_index.matches(
+            Some(parsed),
+            video.path.parent(),
+            inspected.map_or(&[], InspectedVideo::tracks),
+            self.fallback_sub_index.as_ref(),
+            preferred,
+        );
+        if let Some(SubtitleMatch { source, language }) = matches.candidates.into_iter().next() {
+            return match source {
+                SubtitleSource::Embedded(id) => SubResolution::embedded(id, language),
+                SubtitleSource::Same(path)
+                | SubtitleSource::Ancestor(path)
+                | SubtitleSource::Assets(path) => SubResolution::external(path, language),
+            };
         }
 
         let skip_reason = if self.has_subtitles() {
@@ -696,12 +754,13 @@ impl AssetResolver {
         inspected: Option<&InspectedVideo>,
         claimed_chapter: Option<&Path>,
         assigned_subtitle: Option<&Path>,
+        preferred: Option<&str>,
     ) -> ResolvedAssets {
         let has_source_chapters = inspected.is_some_and(|i| i.has_chapters());
         let has_source_cover = inspected.is_some_and(|i| i.cover_attachment().is_some());
 
         let (sub_res, chapter) = if let Some(parsed) = &video.parsed {
-            let sub = self.resolve_sub(video, parsed, inspected, assigned_subtitle);
+            let sub = self.resolve_sub(video, parsed, inspected, assigned_subtitle, preferred);
             let chap = self.resolve_chap(parsed, has_source_chapters, claimed_chapter);
             (sub, chap)
         } else {

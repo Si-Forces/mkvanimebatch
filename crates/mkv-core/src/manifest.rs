@@ -7,10 +7,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use crate::domain::{ancestor_dirs, natural_sort_key};
+use crate::domain::{ancestor_dirs, natural_sort_key, select_audio_track, AudioTrack, MkvTrack};
 use crate::inspect::inspect_videos;
 use crate::item_id::{get_item_id, ItemId};
-use crate::remux::select_remux_audio;
 use crate::request::resolve_selected_items;
 use crate::scan::{
     list_subtitle_files, scan_mkv_files, InspectedVideo, ParsedFile, PersistentInspectCache,
@@ -104,6 +103,7 @@ fn parse_audio_track_info(codec_id: &str, channels: Option<u32>) -> (String, boo
 pub struct SelectedAudio {
     pub label: String,
     pub codec: String,
+    pub language: String,
     /// Channel count of the selected track, or `None` when the source did not report one.
     pub channels: Option<u32>,
 }
@@ -128,8 +128,36 @@ pub struct InspectionMetadata {
     pub has_flac: Option<bool>,
     pub sub_summary: Option<String>,
     pub fonts_count: Option<usize>,
+    // In-process track selection only. Keep the v2 plan limited to source summaries.
+    #[serde(skip)]
+    pub video_language: Option<String>,
+    #[serde(skip)]
+    pub video_pos: u32,
+    #[serde(skip)]
+    pub audio_tracks: Vec<AudioTrack>,
+    #[serde(skip)]
+    pub subtitle_tracks: Vec<MkvTrack>,
     #[serde(skip)]
     pub selected_audio: AudioSelection,
+    #[serde(skip)]
+    pub selected_extract: Option<(u32, String)>,
+}
+
+impl InspectionMetadata {
+    /// Re-evaluate the audio preview without probing the source again.
+    pub fn select_audio(&self, preferred: Option<&str>) -> AudioSelection {
+        let Some(audio) = select_audio_track(&self.audio_tracks, self.video_pos, preferred) else {
+            return AudioSelection::NoAudio;
+        };
+        let channels = (audio.channels > 0).then_some(audio.channels);
+        let (label, _) = parse_audio_track_info(&audio.codec, channels);
+        AudioSelection::Track(SelectedAudio {
+            label,
+            codec: audio.codec,
+            language: audio.lang,
+            channels,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -190,27 +218,49 @@ impl InspectionManifest {
     }
 }
 
+/// Display format shared by the aggregate plan and individual subtitle previews.
+pub fn subtitle_format(track: &MkvTrack) -> &'static str {
+    let codec = track
+        .properties
+        .codec_id
+        .as_deref()
+        .unwrap_or_default()
+        .to_lowercase();
+    if codec.contains("ass") || codec.contains("substation") {
+        "ASS"
+    } else if codec.contains("ssa") {
+        "SSA"
+    } else if codec.contains("srt") || codec.contains("subrip") || codec.contains("utf8") {
+        "SRT"
+    } else if codec.contains("pgs") || codec.contains("hdmv") {
+        "PGS"
+    } else if codec.contains("vob") {
+        "VobSub"
+    } else {
+        "Subtitles"
+    }
+}
+
 /// Summarizes an inspected video's tracks and attachments for the manifest.
 fn extract_mkv_metadata(inspected: &InspectedVideo) -> InspectionMetadata {
-    let mut resolution: Option<String> = None;
-    let mut video_codec: Option<String> = None;
+    let video = inspected.video_track();
+    let resolution = video
+        .and_then(|v| v.properties.pixel_dimensions.as_deref())
+        .and_then(parse_resolution)
+        .map(str::to_string);
+    let video_codec = video.and_then(|v| {
+        parse_video_codec(
+            v.codec.as_deref().unwrap_or_default(),
+            v.properties.codec_id.as_deref().unwrap_or_default(),
+        )
+    });
     let mut audio_parts: Vec<String> = Vec::new();
     let mut has_flac = false;
     let mut subtitle_languages: Vec<String> = Vec::new();
     let mut subtitle_formats: Vec<&str> = Vec::new();
 
     for track in inspected.tracks() {
-        if track.track_type == "video" {
-            let codec = track.codec.as_deref().unwrap_or("");
-            let cid = track.properties.codec_id.as_deref().unwrap_or("");
-            video_codec = parse_video_codec(codec, cid);
-            resolution = track
-                .properties
-                .pixel_dimensions
-                .as_deref()
-                .and_then(parse_resolution)
-                .map(str::to_string);
-        } else if track.track_type == "audio" {
+        if track.track_type == "audio" {
             // Preserve the source layout in --plan v2, including an explicit zero.
             let (audio, is_flac) = parse_audio_track_info(
                 track.properties.codec_id.as_deref().unwrap_or_default(),
@@ -219,42 +269,12 @@ fn extract_mkv_metadata(inspected: &InspectedVideo) -> InspectionMetadata {
             has_flac |= is_flac;
             audio_parts.push(audio);
         } else if track.track_type == "subtitles" {
-            let codec_lower = track
-                .properties
-                .codec_id
-                .as_deref()
-                .unwrap_or("")
-                .to_lowercase();
-            let format_name = if codec_lower.contains("ass") || codec_lower.contains("substation") {
-                "ASS"
-            } else if codec_lower.contains("srt")
-                || codec_lower.contains("subrip")
-                || codec_lower.contains("utf8")
-            {
-                "SRT"
-            } else if codec_lower.contains("pgs") || codec_lower.contains("hdmv") {
-                "PGS"
-            } else if codec_lower.contains("vob") {
-                "VobSub"
-            } else {
-                "Subtitles"
-            };
-
+            let format_name = subtitle_format(track);
             if !subtitle_formats.contains(&format_name) {
                 subtitle_formats.push(format_name);
             }
 
-            let lang = track
-                .properties
-                .language
-                .as_deref()
-                .unwrap_or("und")
-                .to_uppercase();
-            let lang = if lang.is_empty() {
-                "UND".to_string()
-            } else {
-                lang
-            };
+            let lang = track.properties.language().to_uppercase();
             if !subtitle_languages.contains(&lang) {
                 subtitle_languages.push(lang);
             }
@@ -278,20 +298,11 @@ fn extract_mkv_metadata(inspected: &InspectedVideo) -> InspectionMetadata {
         format!("{fmt} ({})", subtitle_languages.join(", "))
     });
 
-    let selected_audio = match select_remux_audio(inspected) {
-        Some(audio) => {
-            let channels = (audio.channels > 0).then_some(audio.channels);
-            let (label, _) = parse_audio_track_info(&audio.codec, channels);
-            AudioSelection::Track(SelectedAudio {
-                label,
-                codec: audio.codec,
-                channels,
-            })
-        }
-        None => AudioSelection::NoAudio,
-    };
-
-    InspectionMetadata {
+    let mut metadata = InspectionMetadata {
+        video_language: video.map(|v| v.properties.language().to_owned()),
+        video_pos: u32::try_from(inspected.video_track_pos()).unwrap_or(0),
+        audio_tracks: inspected.audio_tracks(),
+        subtitle_tracks: inspected.subtitle_tracks(),
         resolution,
         video_codec,
         video_tag,
@@ -299,8 +310,10 @@ fn extract_mkv_metadata(inspected: &InspectedVideo) -> InspectionMetadata {
         has_flac: has_audio.then_some(has_flac),
         sub_summary,
         fonts_count: Some(inspected.font_attachments().len()),
-        selected_audio,
-    }
+        ..Default::default()
+    };
+    metadata.selected_audio = metadata.select_audio(None);
+    metadata
 }
 
 fn is_cancelled(token: Option<&CancellationToken>) -> bool {
@@ -477,7 +490,7 @@ pub async fn generate_inspection_manifest_for(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{MkvTrack, TrackProperties};
+    use crate::domain::TrackProperties;
     use crate::scan::{MkvAttachment, MkvmergeMetadata};
 
     #[test]
@@ -556,6 +569,16 @@ mod tests {
                     TrackProperties {
                         codec_id: Some("V_MPEGH/ISO/HEVC".to_string()),
                         pixel_dimensions: Some("1920x1080".to_string()),
+                        language: Some("und".into()),
+                        language_ietf: Some("en-GB".into()),
+                        ..Default::default()
+                    },
+                ),
+                track(
+                    "video",
+                    TrackProperties {
+                        codec_id: Some("V_AV1".into()),
+                        pixel_dimensions: Some("1280x720".into()),
                         ..Default::default()
                     },
                 ),
@@ -582,6 +605,7 @@ mod tests {
         assert_eq!(meta.resolution.as_deref(), Some("1080p"));
         assert_eq!(meta.video_codec.as_deref(), Some("HEVC"));
         assert_eq!(meta.video_tag.as_deref(), Some("1080p HEVC"));
+        assert_eq!(meta.video_language.as_deref(), Some("en-GB"));
         assert_eq!(meta.audio_summary.as_deref(), Some("FLAC 2.0"));
         assert_eq!(meta.has_flac, Some(true));
         assert_eq!(
@@ -589,6 +613,7 @@ mod tests {
             AudioSelection::Track(SelectedAudio {
                 label: "FLAC 2.0".to_string(),
                 codec: "A_FLAC".to_string(),
+                language: "und".into(),
                 channels: Some(2),
             })
         );
@@ -623,16 +648,38 @@ mod tests {
                 ],
                 ..Default::default()
             });
-            let remux = crate::remux::select_tracks(&video);
+            let remux = crate::remux::select_tracks(&video, &Default::default());
             assert_eq!(remux.audio_index, 1);
+            let meta = extract_mkv_metadata(&video);
             assert_eq!(
-                extract_mkv_metadata(&video).selected_audio,
+                meta.selected_audio,
                 AudioSelection::Track(SelectedAudio {
                     label: label.into(),
+                    language: "jpn".into(),
                     codec: remux.audio_codec,
                     channels: Some(remux.audio_channels),
                 })
             );
+            assert!(
+                matches!(meta.select_audio(Some("eng")), AudioSelection::Track(audio)
+                if audio.language == "eng" && audio.channels == Some(english_channels))
+            );
+        }
+    }
+
+    #[test]
+    fn automatic_audio_distinguishes_omitted_language_from_explicit_und() {
+        for (tag, expected) in [(None, 1), (Some(""), 1), (Some("und"), 0)] {
+            let mut surround = audio_track("A_FLAC", Some(6));
+            surround.properties.language = tag.map(str::to_owned);
+            let mut stereo = audio_track("A_AAC", Some(2));
+            stereo.properties.language = Some("fra".into());
+            let video = InspectedVideo::new(MkvmergeMetadata {
+                tracks: vec![surround, stereo],
+                ..Default::default()
+            });
+            let selected = crate::remux::select_tracks(&video, &Default::default());
+            assert_eq!(selected.audio_index, expected, "{tag:?}");
         }
     }
 
@@ -648,6 +695,7 @@ mod tests {
                 AudioSelection::Track(SelectedAudio {
                     label: "FLAC".into(),
                     codec: "A_FLAC".into(),
+                    language: "und".into(),
                     channels: None,
                 })
             );
@@ -858,7 +906,9 @@ mod tests {
                 .iter()
                 .find(|v| v.path.ends_with(format!("Show - {episode}.mkv")))
                 .unwrap();
-            resolver.resolve_for(video, None, None, None).subtitle_file
+            resolver
+                .resolve_for(video, None, None, None, None)
+                .subtitle_file
         };
         assert_eq!(resolved_with(None, "02"), None);
         assert_eq!(resolved_with(None, "03"), None);

@@ -515,10 +515,9 @@ mod tests {
         assert!(!is_mkv_extract_exe("other-mkv-extract.exe"));
 
         let mode = |exe: &str, args: &[&str]| {
-            parse_args_with_exe(Some(exe), args.iter())
-                .unwrap()
-                .request
-                .mode
+            let request = parse_args_with_exe(Some(exe), args.iter()).unwrap().request;
+            assert_eq!(request.languages, Default::default());
+            request.mode
         };
         assert_eq!(mode("mkv-cli", &["--input-dir", "."]), PipelineMode::Remux);
         assert_eq!(

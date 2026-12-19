@@ -11,7 +11,7 @@ Duplicating queue reduction, preflight logic, settings parsing, and presentation
 
 ## Decision
 
-`crates/mkv-desktop-core` owns all desktop application state and behavior except toolkit rendering, theme persistence, native dialogs, and window chrome. It depends on `mkv-core` and has **zero GUI toolkit or IPC wire-serialization dependencies** (no `slint`, `winit`, `skia`, `tauri`, `serde`, or `serde_json`).
+`crates/mkv-desktop-core` owns all desktop application state and behavior except toolkit rendering, theme and language persistence, native dialogs, and window chrome. It depends on `mkv-core` and has **zero GUI toolkit or IPC wire-serialization dependencies** (no `slint`, `winit`, `skia`, `tauri`, `serde`, or `serde_json`).
 
 1. **Single Actor & Whole-State Publication**:
    - `Core` runs on one Tokio task with an unbounded inbox for `Intent`s, `JobEvent`s, `LogBatch`es, and timers.
@@ -20,6 +20,8 @@ Duplicating queue reduction, preflight logic, settings parsing, and presentation
 
 2. **Owned State & Presentation Derivation**:
    - **Queue & Inspector (`queue.rs`, `inspector.rs`, `presentation.rs`)**: per-mode manifest, selection, ordering, and 1:1 Track Assignments. `Queue::rows` lays the active `JobSnapshot` over the manifest order; `presentation.rs` and `inspector.rs` derive every display label, typed `PillTone`, single-line `meta` (`one_line`), status bucket, elapsed/batch clock, filter counts, and unified `Rung` subtitle ladder.
+   - **Language Preferences** are global to both modes. Desktop Core owns active and pending choices, first-launch setup, warnings and the batch lock. The Slint host loads and atomically saves per-user choices alongside `appearance` through the storage port. A missing file opens setup. An unreadable file remains intact until the user saves.
+   - Saving recomputes previews from the accepted manifests without changing selection, order, manual assignments or job snapshots. Incoming scans use the latest choices. A separate Inspector query for assets subtitles runs outside `ScanState` and discards stale results.
    - **Settings Drafts (`draft.rs`)**: per-mode user-typed strings plus dry-run/no-cache toggles (not persisted across launches); `step_draft` and complexity clamping live in the core, and `BatchRequest` construction + validation run exclusively here.
    - **Run Log (`log.rs`)**: per-mode 2000-line ring of typed `LogLine`s (`LogKind` set at the source in `mkv-core` and core, with no `[ERR]` prefix). Run clears its mode's log once its request resolves.
    - **Job & Inspection Lifecycle (`coordinator.rs`, `job.rs`, `control.rs`, `inspection.rs`)**: single global `JobSlot` with two-phase stop (`Condvar`-backed wait, 2 s cooperative cancel then abort), independent supervisor `JobSnapshot` for Item Settlement (ADR-0008), single-mutex `ScanState` (`Mutex<ScanInner>` + `Condvar`), and `DirectoryIdentity` canonical-path comparisons.

@@ -1,6 +1,6 @@
 //! Bridges `mkv-desktop-core`'s `Publisher` onto Slint's event loop with simple coalescing.
 
-use crate::inspector::{map_inspector, map_library, map_subtitles, write_form, LANGUAGES};
+use crate::inspector::{map_inspector, map_library, map_subtitles, write_form};
 use crate::jobs;
 use crate::queue::{map_counts, map_head, map_rows};
 use crate::run_log::{self, LogBuffer, LogPatch};
@@ -126,8 +126,6 @@ pub(crate) struct SlintPublisher {
 pub(crate) fn install_models(app: &App) {
     app.set_remux_rows(ModelRc::from(Rc::new(VecModel::<QueueRow>::default())));
     app.set_extract_rows(ModelRc::from(Rc::new(VecModel::<QueueRow>::default())));
-    let languages: Vec<slint::SharedString> = LANGUAGES.iter().map(|(_, l)| (*l).into()).collect();
-    app.set_sub_languages(ModelRc::from(Rc::new(VecModel::from(languages))));
     let bitrates: Vec<slint::SharedString> = BITRATES.iter().map(|&b| b.into()).collect();
     app.set_bitrates(ModelRc::from(Rc::new(VecModel::from(bitrates))));
     app.set_sheet_limits(settings::limits());
@@ -208,6 +206,7 @@ fn hop(pending: &Coalescer, window: &slint::Weak<App>) {
         app.set_extract_counts(map_counts(&state.extract));
         jobs::show(&app, state);
         settings::show(&app, state);
+        crate::languages::show(&app, &state.languages);
         telemetry::show(&app, state.telemetry.as_ref());
         apply_mode(&app, Mode::Remux, &state.remux, filters[0], remux_reveal);
         apply_mode(
@@ -286,9 +285,9 @@ fn apply_mode(app: &App, mode: Mode, view: &ModeView, filter: QueueFilter, revea
                     app.set_sub_values(ModelRc::new(VecModel::from(subs.values)));
                 }
             }
+            // Preserve in-progress Custom input even when a prefix is itself a code (fil-PH).
             let form_changed = prev.id != insp.id
                 || prev.choice != insp.choice
-                || prev.language != insp.language
                 || prev.asset_path != insp.asset_path;
             if form_changed {
                 write_form(app, &insp);

@@ -12,6 +12,8 @@ use crate::inspector::{
     inspected_row, inspector_view, subtitle_assignment, InspectorView, SubtitleFields,
 };
 use crate::job::{DirectoryIdentity, JobDone, JobSink, JobStarted, JobState};
+use crate::language::LanguageStore;
+pub use crate::language::LanguageView;
 use crate::log::{error_line, LogBatch, LogView, RunLog};
 use crate::presentation::{
     batch, batch_clock, chips, controls, count_text, empty_list, filter_counts, library,
@@ -21,7 +23,9 @@ use crate::presentation::{
 use crate::queue::{Direction, Queue, Row};
 use crate::snapshot::JobSnapshot;
 use crate::telemetry::{EngineSampler, Sampler, TelemetryData, TelemetryView};
-use mkv_core::assets::MatchedSubtitles;
+use mkv_core::assets::{AssetsSubtitles, MatchedSubtitles};
+use mkv_core::domain::{detect_sub_lang, lang_mkv_tag};
+use mkv_core::language::LanguagePreferences;
 use mkv_core::log_line::{LogKind, LogLine};
 use mkv_core::manifest::InspectionManifest;
 use mkv_core::pipeline::{JobEvent, PipelineMode};
@@ -48,6 +52,12 @@ pub trait Publisher: Send + 'static {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
+    OpenLanguages,
+    EditLanguages(LanguagePreferences),
+    SaveLanguages,
+    CancelLanguages,
+    DismissLanguageWarning,
+    RefreshAssets,
     ScanDirectory {
         mode: PipelineMode,
         path: String,
@@ -113,6 +123,7 @@ pub enum Intent {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewState {
+    pub languages: LanguageView,
     pub seq: u64,
     pub run: RunView,
     pub busy: bool,
@@ -170,6 +181,7 @@ pub struct ModeView {
 impl ViewState {
     pub fn new(defaults: EffectiveSettings) -> Self {
         let mut state = Self {
+            languages: LanguageView::default(),
             seq: 0,
             run: RunView::default(),
             busy: false,
@@ -217,6 +229,10 @@ enum Msg {
     GetState(oneshot::Sender<ViewState>),
     GetLog(PipelineMode, oneshot::Sender<LogView>),
     Dispatch(Intent, Reply),
+    AssetsInspected {
+        token: u64,
+        assets: AssetsSubtitles,
+    },
     Inspected {
         mode: PipelineMode,
         token: u64,
@@ -402,10 +418,16 @@ pub struct Ports<I, L, S> {
     pub inspector: I,
     pub launcher: L,
     pub sampler: S,
+    pub languages: Box<dyn LanguageStore>,
 }
 
 impl Ports<EngineInspector, EngineLauncher, EngineSampler> {
-    pub fn engine(scan: Arc<ScanState>, cache: InspectCacheState, job: JobState) -> Self {
+    pub fn engine(
+        scan: Arc<ScanState>,
+        cache: InspectCacheState,
+        job: JobState,
+        languages: impl LanguageStore,
+    ) -> Self {
         Self {
             inspector: EngineInspector {
                 scan: Arc::clone(&scan),
@@ -413,6 +435,7 @@ impl Ports<EngineInspector, EngineLauncher, EngineSampler> {
             },
             launcher: EngineLauncher { job, scan, cache },
             sampler: EngineSampler::default(),
+            languages: Box::new(languages),
         }
     }
 }
@@ -427,6 +450,8 @@ pub struct Core<P, I, L, S> {
     remux: ModeState,
     extract: ModeState,
     next_scan_id: u64,
+    assets_token: u64,
+    language_store: Box<dyn LanguageStore>,
     snapshot: Option<JobSnapshot>,
     job_started_at: Option<Instant>,
     active: bool,
@@ -449,6 +474,8 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
     pub fn spawn(runtime: Handle, publisher: P, ports: Ports<I, L, S>) -> CoreHandle {
         let defaults = EffectiveSettings::defaults();
         let (inbox_tx, inbox) = mpsc::unbounded_channel();
+        let mut last_published = ViewState::new(defaults.clone());
+        last_published.languages = LanguageView::load(ports.languages.as_ref());
         let core = Core {
             publisher,
             inspector: Arc::new(ports.inspector),
@@ -459,13 +486,15 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             remux: ModeState::new(PipelineMode::Remux),
             extract: ModeState::new(PipelineMode::Extract),
             next_scan_id: 0,
+            assets_token: 0,
+            language_store: ports.languages,
             snapshot: None,
             job_started_at: None,
             active: false,
             run: None,
             attempt: 0,
             stop_waiters: Vec::new(),
-            last_published: ViewState::new(defaults.clone()),
+            last_published,
             defaults,
             telemetry: Telemetry::default(),
             dirty: false,
@@ -528,6 +557,12 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 reply,
                 result,
             } => self.inspected(mode, token, reply, result),
+            Msg::AssetsInspected { token, assets } => {
+                if self.assets_token == token {
+                    self.remux.queue.set_assets(assets);
+                    self.touch(PipelineMode::Remux);
+                }
+            }
             Msg::JobStarted(job) => {
                 if let Some(run) = self.run.as_mut().filter(|r| r.step == Step::Launching) {
                     run.job_id = Some(job.job_id);
@@ -642,6 +677,46 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
 
     fn dispatch(&mut self, intent: Intent, reply: Reply) {
         match intent {
+            Intent::DismissLanguageWarning => {
+                self.last_published.languages.warning = None;
+                self.dirty = true;
+                self.answer(reply, Ok(true));
+            }
+            Intent::OpenLanguages
+            | Intent::EditLanguages(_)
+            | Intent::SaveLanguages
+            | Intent::CancelLanguages => {
+                if self.busy() {
+                    return self.answer(reply, Err(DRAFT_REFUSED.into()));
+                }
+                let view = &mut self.last_published.languages;
+                match intent {
+                    Intent::OpenLanguages if view.pending.is_none() => {
+                        view.pending = Some(view.active.clone());
+                    }
+                    Intent::EditLanguages(prefs) if view.pending.is_some() => {
+                        view.pending = Some(prefs);
+                    }
+                    Intent::SaveLanguages | Intent::CancelLanguages if view.pending.is_some() => {
+                        if view.close(
+                            intent == Intent::SaveLanguages,
+                            self.language_store.as_ref(),
+                        ) {
+                            self.remux.queue.set_languages(&view.active);
+                            self.extract.queue.set_languages(&view.active);
+                            self.remux.changed = true;
+                            self.extract.changed = true;
+                        }
+                    }
+                    _ => return self.answer(reply, Ok(false)),
+                }
+                self.dirty = true;
+                self.answer(reply, Ok(true));
+            }
+            Intent::RefreshAssets => {
+                self.refresh_assets();
+                self.answer(reply, Ok(true));
+            }
             Intent::ScanDirectory {
                 mode,
                 path,
@@ -707,11 +782,12 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 title,
                 offset,
             } => {
+                let preferred = self.last_published.languages.active.subtitle.clone();
                 let answer = self.edit_queue(mode, |q| {
                     if mode == PipelineMode::Extract {
                         return Err("Track Assignments are for remux only.".into());
                     }
-                    let assignment = subtitle_assignment(
+                    let mut assignment = subtitle_assignment(
                         &id,
                         &path,
                         SubtitleFields {
@@ -721,6 +797,22 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                             offset: &offset,
                         },
                     );
+                    if q.assignments()
+                        .get(&id)
+                        .is_none_or(|a| a.asset_path != assignment.asset_path)
+                    {
+                        let stem = assignment
+                            .asset_path
+                            .file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy();
+                        let detected = detect_sub_lang(&stem);
+                        assignment.language = Some(if detected == "und" {
+                            preferred.unwrap_or(detected)
+                        } else {
+                            lang_mkv_tag(&detected).to_owned()
+                        });
+                    }
                     Ok(q.assign(assignment))
                 });
                 self.answer(reply, answer);
@@ -771,11 +863,41 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         let draft = &mut self.mode(mode).draft;
         let inputs = draft.meta_inputs(mode);
         let changed = change(draft)?;
-        if self.mode(mode).draft.meta_inputs(mode) != inputs {
+        let next = draft.meta_inputs(mode);
+        if next.assets_dir != inputs.assets_dir {
+            self.assets_token += 1;
+            self.remux.queue.set_assets(AssetsSubtitles::default());
+        }
+        if next != inputs {
             self.touch(mode);
         }
         self.dirty |= changed;
         Ok(changed)
+    }
+
+    fn refresh_assets(&mut self) {
+        self.assets_token += 1;
+        let token = self.assets_token;
+        let Some(dir) = self
+            .remux
+            .draft
+            .assets_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        else {
+            return;
+        };
+        let releases = self.remux.queue.releases();
+        if releases.is_empty() {
+            return;
+        }
+        let inspector = Arc::clone(&self.inspector);
+        let path = dir.into();
+        self.spawn_msg(
+            async move { inspector.inspect_assets_subtitles(path, releases).await },
+            move |assets| Msg::AssetsInspected { token, assets },
+        );
     }
 
     fn inspect(&mut self, mode: PipelineMode, id: Option<String>) -> bool {
@@ -806,6 +928,9 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         if path.is_empty() {
             state.queue.reset();
             state.scan = ScanView::Idle;
+            if mode == PipelineMode::Remux {
+                self.assets_token += 1;
+            }
             self.touch(mode);
             self.clear_snapshot(mode);
             return self.reply_scan(reply, Ok(false));
@@ -865,7 +990,13 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 if mode == PipelineMode::Extract {
                     manifest.subtitle_candidates.clear();
                 }
-                self.mode(mode).queue.accept(manifest, dir);
+                let languages = self.last_published.languages.active.clone();
+                let queue = &mut self.mode(mode).queue;
+                queue.set_languages(&languages);
+                queue.accept(manifest, dir);
+                if mode == PipelineMode::Remux {
+                    self.refresh_assets();
+                }
                 self.clear_snapshot(mode);
                 Ok(true)
             }
@@ -1005,6 +1136,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             state.queue.assignments().get(&row.id).cloned(),
             matched_subs.unwrap_or(&MatchedSubtitles::default()),
             state.queue.release_candidates(&row.release),
+            &self.last_published.languages.active,
         ))
     }
 

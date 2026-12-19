@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::domain::{
-    parse_episode, promote_file, resolve_output_dir, safe_filename, select_best_subtitle_track,
-    EpisodeInfo, COVER_EXTENSIONS, SUBPROCESS_TIMEOUT,
+    lang_mkv_tag, parse_episode, promote_file, resolve_output_dir, safe_filename,
+    select_best_subtitle_track, EpisodeInfo, MkvTrack, COVER_EXTENSIONS, SUBPROCESS_TIMEOUT,
 };
 use crate::fonts::{FontClaimsGuard, FontPromotion, FontRegistry};
 use crate::log_line::LogLine;
@@ -67,21 +67,22 @@ fn sidecar_stem(file_stem: &str, parsed: Option<&EpisodeInfo>) -> String {
     }
 }
 
+/// The embedded track and effective language used by both Extract and its preview.
+pub fn selected_subtitle(tracks: &[MkvTrack], preferred: Option<&str>) -> Option<(u32, String)> {
+    select_best_subtitle_track(tracks, Some(&["S_TEXT/ASS", "S_TEXT/SSA"]), preferred)
+}
+
 /// Picks the best ASS or SSA subtitle track for extraction and computes its output path.
 pub fn select_subtitle_for_extraction(
     inspected: &InspectedVideo,
     file_stem: &str,
     file_dir: &Path,
     parsed: Option<&EpisodeInfo>,
+    preferred: Option<&str>,
 ) -> Option<(u32, PathBuf)> {
-    let supported = ["s_text/ass".to_string(), "s_text/ssa".to_string()]
-        .into_iter()
-        .collect();
-    let (track_id, language) =
-        select_best_subtitle_track(&inspected.subtitle_tracks(), Some(&supported))?;
-
+    let (track_id, language) = selected_subtitle(inspected.tracks(), preferred)?;
     let stem = sidecar_stem(file_stem, parsed);
-    let safe_lang = safe_filename(&language);
+    let safe_lang = safe_filename(lang_mkv_tag(&language));
     let sub_path = file_dir.join(format!("{stem}_{safe_lang}_track{track_id}.ass"));
     Some((track_id, sub_path))
 }
@@ -134,6 +135,7 @@ pub async fn extract_mkv_file(
     inspected: &InspectedVideo,
     font_registry: &FontRegistry,
     out_dir: Option<&Path>,
+    preferred: Option<&str>,
     on_progress: Option<&(dyn Fn(f64) + Send + Sync)>,
     runner: &dyn MediaToolRunner,
 ) -> Result<ExtractSummary, ExtractError> {
@@ -157,7 +159,7 @@ pub async fn extract_mkv_file(
     let parsed = parse_episode(&file_stem);
     let chapter_stem = sidecar_stem(&file_stem, parsed.as_ref());
     let sub_target =
-        select_subtitle_for_extraction(inspected, &file_stem, dest_dir, parsed.as_ref());
+        select_subtitle_for_extraction(inspected, &file_stem, dest_dir, parsed.as_ref(), preferred);
     let chapter_target = inspected
         .has_chapters()
         .then(|| dest_dir.join(format!("{chapter_stem}_chapters.xml")));

@@ -41,8 +41,8 @@ Owns every decision about what ends up in an output file. See [crates/mkv-core/C
 - **Episode Parsing & Asset Resolution (`domain.rs`, `assets.rs`)**:
   - `domain.rs` parses season, `EpisodeType` (`Episode`, `Part`, `Ova`, `Special`), and episode numbers (preserving 1–2 digit numeric fractions while rejecting audio-channel layouts like `5.1` / `2.0`).
   - `ReleasePreparer` caches per-directory scans, font directories, and `AssetResolver` indices across shared ancestors.
-  - Subtitle source precedence (source beats language): manual `TrackAssignment` → adjacent external → embedded → nearest ancestor external → `--assets-dir` fallback (ADR-0004, ADR-0008). Within one directory, exact season beats open season, then ASS > other formats, then language (`ind` > `und` > `eng` > other), then dialogue keywords.
-  - Audio selection prefers Japanese, then `und`, then stereo dialogue tracks; commentary tracks are chosen only when all audio tracks are commentary. FLAC audio is transcoded to Opus; other codecs are copied.
+  - Manual `TrackAssignment` wins. Automatic ranks sources before language (adjacent external → embedded → nearest ancestor external → `--assets-dir`). An explicit desktop subtitle preference ranks language matches across all four tiers first (ADR-0004, ADR-0008). Within one directory, exact season beats open season, then ASS > other formats, then language (`ind` > `und` > `eng` > other), then dialogue keywords.
+  - Remux keeps the first video and optionally overrides its language tag. Audio selection excludes commentary and description when regular audio exists, then applies the requested language or Automatic (Japanese, then `und`, then stereo). FLAC audio is transcoded to Opus; other codecs are copied.
   - Covers (`_cover` > `.cover` > adjacent bare stem > `cover` > `folder`) and chapter XMLs resolve nearest-directory first, exact season before open; unnumbered chapter XMLs are claimed only from the video's own directory when unambiguous across all videos in that directory.
 - **Transactional Fonts (`fonts.rs`)**:
   - `FontRegistry` indexes existing destination fonts by byte size without eager hashing, hashes staged fonts with BLAKE2b outside the lock on `promote`, and lazily hashes same-size seeded fonts on first collision (ADR-0003, ADR-0013). RAII `FontClaimsGuard` releases unpromoted claims on failure or cancellation.
@@ -61,7 +61,8 @@ Toolkit-agnostic actor managing all desktop state and presentation values (ADR-0
 - **Queue, Drafts, Logs & Presentation (`queue.rs`, `draft.rs`, `log.rs`, `presentation.rs`, `inspector.rs`)**:
   - Per-mode `Queue` (manifest, selection, reorder, 1:1 Track Assignments), `SettingsDraft` (in-memory only, validated exclusively by Desktop Core), and 2000-line `RunLog` ring (cleared when a Run's request resolves).
   - Derives every displayed label, typed `PillTone`, single-line `meta`, filter counts, progress segments, batch clock, and Episode Inspector `Rung` ladder.
-  - Shared queue/inspector Remux audio preview is derived from in-process `InspectionMetadata::selected_audio` (populated by `mkv-core` via Remux track selection and omitted from `--plan` v2 JSON) and `mkv_core::remux::capped_opus_bitrate` without rescanning.
+  - App-wide Language Preferences are staged by Desktop Core and saved per user by the Slint host. Both modes recompute queue and Inspector previews from in-memory tracks omitted from `--plan` v2 JSON. The engine shares selection rules with execution, including the Remux Opus bitrate cap and the Extract ASS/SSA restriction.
+  - Remux queries assets subtitles independently of the directory scan and ignores superseded lookups.
 - **Engine Bridge & Coordination (`job.rs`, `snapshot.rs`, `control.rs`, `coordinator.rs`, `inspection.rs`)**:
   - Single global `JobSlot` across Remux and Extract; two-phase stop (2 s cooperative cancel, then task abort, synchronized via `Condvar`) running off the UI and Tokio worker threads.
   - Supervisor maintains a private `JobSnapshot` to perform Item Settlement (authoring `ItemComplete` for any participant left open when a job ends) independent of the actor (ADR-0008).

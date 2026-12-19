@@ -6,8 +6,14 @@ use std::process::Command;
 use std::time::Duration;
 use tempfile::tempdir;
 
+use mkv_core::assets::SubIndex;
+use mkv_core::extract::selected_subtitle;
+use mkv_core::language::{canonical, LanguagePreferences};
+use mkv_core::manifest::{generate_inspection_manifest, AudioSelection};
 use mkv_core::media_tool::{Invocation, MediaTool, MediaToolRunner, RawOutcome, SubprocessRunner};
 use mkv_core::pipeline::{BatchPipeline, CancellationToken, PipelineConfig, PipelineMode};
+use mkv_core::request::{AssignmentKind, BatchRequest, TrackAssignment};
+use mkv_core::scan::probe_video_mkvmerge;
 
 fn media_command(command: &mut Command) {
     let output = command.output().expect("media tool must be installed");
@@ -46,6 +52,388 @@ fn media_tools_available() -> bool {
         missing.join(", ")
     );
     false
+}
+
+async fn run_media(request: BatchRequest) {
+    let config = BatchRequest {
+        no_cache: Some(true),
+        ..request
+    }
+    .resolve()
+    .unwrap();
+    let summary = BatchPipeline::new(config, None, CancellationToken::new())
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(summary.completed, summary.total, "{:?}", summary.log);
+}
+
+fn sample_video(path: &Path) {
+    media_command(
+        Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=s=16x16:r=1:d=1",
+                "-c:v",
+                "mpeg4",
+            ])
+            .arg(path),
+    );
+}
+
+#[tokio::test]
+async fn manual_subtitle_defaults_to_its_assigned_language_or_filename() {
+    if !media_tools_available() {
+        return;
+    }
+    let input = tempdir().unwrap();
+    let output = tempdir().unwrap();
+    let template = output.path().join("template.mkv");
+    sample_video(&template);
+    let assignment = |episode: &str, file: &str, language: Option<&str>| {
+        let target_video = format!("Show - {episode}.mkv");
+        fs::copy(&template, input.path().join(&target_video)).unwrap();
+        fs::write(
+            input.path().join(file),
+            b"1\n00:00:00,000 --> 00:00:00,900\nMANUAL\n",
+        )
+        .unwrap();
+        TrackAssignment {
+            target_video,
+            asset_path: file.into(),
+            language: language.map(str::to_owned),
+            track_type: AssignmentKind::Subtitle,
+            title: None,
+            offset_ms: None,
+        }
+    };
+    run_media(BatchRequest {
+        input_dir: input.path().into(),
+        out_dir: Some(output.path().into()),
+        languages: LanguagePreferences {
+            subtitle: Some("ind".into()),
+            ..Default::default()
+        },
+        assignments: Some(vec![
+            assignment("01", "first.srt", Some("eng")),
+            assignment("02", "second.pt-BR.srt", None),
+            assignment("03", "third.srt", None),
+            assignment("04", "fourth.srt", Some("")),
+        ]),
+        ..Default::default()
+    })
+    .await;
+    for (ep, tag, title) in [
+        ("01", "en", "English"),
+        ("02", "pt-BR", "Portuguese"),
+        ("03", "und", "Undetermined"),
+        ("04", "und", "Undetermined"),
+    ] {
+        let mkv = output.path().join(format!("Show - {ep}.mkv"));
+        let metadata = probe_video_mkvmerge(&mkv).await.unwrap();
+        let sub = &metadata.tracks[1].properties;
+        assert_eq!(sub.language(), tag);
+        assert_eq!(sub.track_name.as_deref(), Some(title));
+    }
+}
+
+#[tokio::test]
+async fn remux_does_not_turn_omitted_audio_or_subtitle_languages_into_english() {
+    if !media_tools_available() {
+        return;
+    }
+    let tmp = tempdir().unwrap();
+    let input = tmp.path().join("input");
+    let output = tmp.path().join("output");
+    fs::create_dir(&input).unwrap();
+    let raw = tmp.path().join("raw.mkv");
+    media_command(
+        Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=s=16x16:r=1:d=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=d=1",
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "pcm_s16le",
+            ])
+            .arg(&raw),
+    );
+    let sub = tmp.path().join("embedded.srt");
+    fs::write(&sub, b"1\n00:00:00,000 --> 00:00:00,900\nDIALOGUE\n").unwrap();
+    // With IETF disabled on the fixture, mkvmerge omits both elements for default English.
+    media_command(
+        Command::new("mkvmerge")
+            .arg("-o")
+            .arg(input.join("Show - 01.mkv"))
+            .args(["--disable-language-ietf", "--language", "1:eng"])
+            .arg(raw)
+            .args(["--language", "0:eng"])
+            .arg(sub),
+    );
+    run_media(BatchRequest {
+        input_dir: input,
+        out_dir: Some(output.clone()),
+        ..Default::default()
+    })
+    .await;
+    let metadata = probe_video_mkvmerge(&output.join("Show - 01.mkv"))
+        .await
+        .unwrap();
+    assert_eq!(metadata.tracks[1].properties.language(), "und");
+    assert_eq!(metadata.tracks[2].properties.language(), "und");
+}
+
+#[tokio::test]
+async fn remux_preferences_match_preview_and_preserve_regional_audio() {
+    if !media_tools_available() {
+        return;
+    }
+    let tmp = tempdir().unwrap();
+    let input = tmp.path().join("release");
+    fs::create_dir(&input).unwrap();
+    let video = input.join("Show - 01.mkv");
+    let raw = tmp.path().join("raw.mkv");
+    media_command(
+        Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=s=16x16:r=1:d=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=d=1",
+                "-map",
+                "0:v",
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-map",
+                "1:a",
+                "-map",
+                "1:a",
+                "-map",
+                "1:a",
+                "-map",
+                "1:a",
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "pcm_s16le",
+                "-c:a:4",
+                "flac",
+            ])
+            .arg(&raw),
+    );
+    let embedded = tmp.path().join("embedded.srt");
+    fs::write(&embedded, b"1\n00:00:00,000 --> 00:00:00,900\nINDONESIAN\n").unwrap();
+    fs::write(
+        input.join("Show - 01.eng.srt"),
+        b"1\n00:00:00,000 --> 00:00:00,900\nENGLISH\n",
+    )
+    .unwrap();
+    media_command(
+        Command::new("mkvmerge")
+            .arg("-o")
+            .arg(&video)
+            .args([
+                "--language",
+                "0:en-GB",
+                "--track-name",
+                "0:First",
+                "--language",
+                "1:deu",
+                "--language",
+                "2:ja-JP",
+                "--language",
+                "3:en-US",
+                "--commentary-flag",
+                "3:yes",
+                "--language",
+                "4:en-AU",
+                "--visual-impaired-flag",
+                "4:yes",
+                "--language",
+                "5:und",
+                "--language",
+                "6:es-MX",
+            ])
+            .arg(&raw)
+            .args(["--language", "0:ind"])
+            .arg(&embedded),
+    );
+
+    // mkvmerge writes consistent language elements. Reproduce an older file whose
+    // FLAC has conflicting legacy and IETF tags without changing any element sizes.
+    let mut source = fs::read(&video).unwrap();
+    for (old, new) in [
+        (b"\x22\xb5\x9c\x83spa".as_slice(), b"und".as_slice()),
+        (b"\x22\xb5\x9d\x85es-MX", b"en-GB"),
+    ] {
+        let at = source.windows(old.len()).position(|s| s == old).unwrap() + 4;
+        source[at..at + new.len()].copy_from_slice(new);
+    }
+    fs::write(&video, &source).unwrap();
+
+    let manifest = generate_inspection_manifest(&input, None, None)
+        .await
+        .unwrap();
+    let item = &manifest.items[0];
+    let subs = SubIndex::from_candidates(&manifest.subtitle_candidates[&item.release]);
+    let preferred = LanguagePreferences {
+        video: Some("jpn".into()),
+        audio: Some("eng".into()),
+        subtitle: Some("ind".into()),
+    };
+    for (name, languages, video_tag, audio_tag, sub_tag) in [
+        (
+            "automatic",
+            LanguagePreferences::default(),
+            "en-GB",
+            "ja-JP",
+            "en",
+        ),
+        ("explicit", preferred, "ja", "en-GB", "id"),
+    ] {
+        let AudioSelection::Track(audio) = item.metadata.select_audio(languages.audio.as_deref())
+        else {
+            panic!("missing audio preview")
+        };
+        let preview = subs.match_episode(
+            &item.name,
+            &item.release,
+            &item.metadata.subtitle_tracks,
+            None,
+            languages.subtitle.as_deref(),
+        );
+        let output = tmp.path().join(name);
+        run_media(BatchRequest {
+            input_dir: input.clone(),
+            out_dir: Some(output.clone()),
+            languages,
+            ..Default::default()
+        })
+        .await;
+        let result = probe_video_mkvmerge(&output.join(&item.name))
+            .await
+            .unwrap();
+        assert_eq!(result.tracks.len(), 3);
+        let track = |kind: &str| {
+            &result
+                .tracks
+                .iter()
+                .find(|t| t.track_type == kind)
+                .unwrap()
+                .properties
+        };
+        assert_eq!(track("video").track_name.as_deref(), Some("First"));
+        assert_eq!(track("video").language(), video_tag);
+        assert_eq!(track("audio").language(), audio_tag);
+        assert_eq!(track("audio").language(), audio.language);
+        assert_eq!(track("subtitles").language(), sub_tag);
+        assert_eq!(
+            canonical(track("subtitles").language()),
+            canonical(&preview.selected().unwrap().language)
+        );
+        if name == "explicit" {
+            assert_eq!(track("video").language.as_deref(), Some("jpn"));
+            assert_eq!(track("audio").codec_id.as_deref(), Some("A_OPUS"));
+        }
+    }
+    assert_eq!(fs::read(&video).unwrap(), source);
+}
+
+#[tokio::test]
+async fn extract_matches_english_ssa_before_ass_but_ignores_english_srt() {
+    if !media_tools_available() {
+        return;
+    }
+    let tmp = tempdir().unwrap();
+    let input = tmp.path().join("input");
+    let output = tmp.path().join("output");
+    fs::create_dir(&input).unwrap();
+    let raw = tmp.path().join("video.mkv");
+    sample_video(&raw);
+    let ass = tmp.path().join("indonesian.ass");
+    let ssa = tmp.path().join("english.ssa");
+    let srt = tmp.path().join("english.srt");
+    fs::write(
+        &ass,
+        "[Script Info]\nScriptType: v4.00+\n[Events]\n\
+        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+        Dialogue: 0,0:00:00.00,0:00:00.90,Default,,0,0,0,,INDONESIAN ASS\n",
+    )
+    .unwrap();
+    fs::write(
+        &ssa,
+        "[Script Info]\nScriptType: v4.00\n[Events]\n\
+        Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+        Dialogue: Marked=0,0:00:00.00,0:00:00.90,Default,,0,0,0,,ENGLISH SSA\n",
+    )
+    .unwrap();
+    fs::write(&srt, b"1\n00:00:00,000 --> 00:00:00,900\nENGLISH SRT\n").unwrap();
+    let first = input.join("Show - 01.mkv");
+    media_command(
+        Command::new("mkvmerge")
+            .arg("-o")
+            .arg(&first)
+            .arg(&raw)
+            .args(["--language", "0:ind"])
+            .arg(&ass)
+            .args(["--language", "0:eng"])
+            .arg(&ssa)
+            .args(["--language", "0:eng"])
+            .arg(&srt),
+    );
+    media_command(
+        Command::new("mkvmerge")
+            .arg("-o")
+            .arg(input.join("Show - 02.mkv"))
+            .args(["--subtitle-tracks", "1,3"])
+            .arg(&first),
+    );
+
+    let manifest = generate_inspection_manifest(&input, None, None)
+        .await
+        .unwrap();
+    run_media(BatchRequest {
+        input_dir: input,
+        out_dir: Some(output.clone()),
+        mode: PipelineMode::Extract,
+        languages: LanguagePreferences {
+            subtitle: Some("eng".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .await;
+    for (idx, ep, tag, text) in [
+        (0, "01", "eng", "ENGLISH SSA"),
+        (1, "02", "ind", "INDONESIAN ASS"),
+    ] {
+        let tracks = &manifest.items[idx].metadata.subtitle_tracks;
+        let (id, language) = selected_subtitle(tracks, Some("eng")).unwrap();
+        assert_eq!(canonical(&language), Some(tag));
+        let sidecar = output.join(format!("Show - {ep}_EP{ep}_{tag}_track{id}.ass"));
+        assert!(fs::read_to_string(sidecar).unwrap().contains(text));
+    }
 }
 
 async fn remux_media_case(input: &Path, assets: &Path, output: &Path) -> (String, String, Vec<u8>) {

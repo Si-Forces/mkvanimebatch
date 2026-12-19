@@ -1,12 +1,14 @@
 //! Domain logic for episode identity, track scoring, language mapping, and fansub heuristics.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+
+use crate::language::{self, canonical};
 
 // ─── DOMAIN TYPES ────────────────────────────────────────────────────────────
 
@@ -99,11 +101,31 @@ pub struct TrackProperties {
     #[serde(default)]
     pub language: Option<String>,
     #[serde(default)]
+    pub language_ietf: Option<String>,
+    #[serde(default)]
+    pub flag_commentary: bool,
+    #[serde(default)]
+    pub flag_visual_impaired: bool,
+    #[serde(default)]
     pub track_name: Option<String>,
     #[serde(default)]
     pub audio_channels: Option<u32>,
     #[serde(default)]
     pub pixel_dimensions: Option<String>,
+}
+
+impl TrackProperties {
+    /// RFC 9559 gives LanguageIETF precedence. Keep untagged fansub tracks unknown.
+    pub(crate) fn language_tag(&self) -> Option<&str> {
+        self.language_ietf
+            .as_deref()
+            .or(self.language.as_deref())
+            .filter(|tag| !tag.is_empty())
+    }
+
+    pub fn language(&self) -> &str {
+        self.language_tag().unwrap_or("und")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +146,8 @@ pub struct AudioTrack {
     pub pos: u32,
     pub audio_idx: usize,
     pub lang: String,
+    pub commentary: bool,
+    pub visual_impaired: bool,
     pub channels: u32,
     pub name: String,
     pub codec: String,
@@ -177,12 +201,6 @@ const DIALOGUE_KEYWORDS: &[&str] = &[
     "indonesian",
 ];
 
-const KNOWN_LANG_TOKENS: &[&str] = &[
-    "ind", "id", "eng", "en", "jpn", "ja", "und", "zho", "zh", "kor", "ko", "ara", "ar", "por",
-    "pt", "spa", "es", "fra", "fr", "deu", "de", "ita", "it", "rus", "ru", "tha", "th", "vie",
-    "vi", "msa", "ms",
-];
-
 pub const COVER_EXTENSIONS: &[&str] = &[".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"];
 pub const FONT_EXTENSIONS: &[&str] = &[".ttf", ".ttc", ".otf", ".woff", ".woff2", ".eot"];
 
@@ -209,45 +227,37 @@ pub fn font_mime(ext: &str) -> Option<&'static str> {
 }
 
 pub fn lang_label(code: &str) -> &str {
-    match code {
-        "ind" | "id" => "Indonesian",
-        "und" => "Undetermined",
-        "eng" | "en" => "English",
-        "jpn" | "ja" => "Japanese",
-        _ => code,
+    if code.is_empty() || code.eq_ignore_ascii_case("und") {
+        "Undetermined"
+    } else {
+        language::label(code).unwrap_or(code)
     }
 }
 
 pub fn lang_mkv_tag(code: &str) -> &str {
-    match code {
-        "id" => "ind",
-        "en" => "eng",
-        "ja" => "jpn",
-        _ => code,
+    if code.contains('-') {
+        code
+    } else {
+        canonical(code).unwrap_or(code)
     }
 }
 
 // ─── SUBTITLE SCORING TABLES ─────────────────────────────────────────────────
 
 pub fn score_subtitle_category(language: &str, is_ass: bool) -> i32 {
+    let primary = language.split('-').next().unwrap().to_ascii_lowercase();
+    let rank = match primary.as_str() {
+        "ind" => 6,
+        "id" => 5,
+        "und" => 4,
+        "eng" => 3,
+        "en" => 2,
+        _ => 1,
+    };
     if is_ass {
-        match language {
-            "ind" => 12,
-            "id" => 11,
-            "und" => 10,
-            "eng" => 9,
-            "en" => 8,
-            _ => 7,
-        }
+        rank + 6
     } else {
-        match language {
-            "ind" => 6,
-            "id" => 5,
-            "und" => 4,
-            "eng" => 3,
-            "en" => 2,
-            _ => 1,
-        }
+        rank
     }
 }
 
@@ -348,54 +358,106 @@ pub fn ancestor_dirs(mkv_dir: &Path, root_input_dir: &Path) -> Vec<PathBuf> {
 static OFFSET_TAG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\.\[[-+]?\d+(?:\.\d+)?s\]$").unwrap());
 
-static BRACKET_LANG_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\[(?:(ID|Ind|Indonesian|Indo)|(EN|ENG|English)|(JA|JPN|Japanese))\]").unwrap()
+// Bare suffixes also carry release markers such as .hi (hearing impaired) and .fin.
+const BARE_LANGS: &[&str] = &[
+    "ind", "id", "eng", "en", "jpn", "ja", "und", "zho", "chi", "zh", "kor", "ko", "ara", "ar",
+    "por", "pt", "spa", "es", "fra", "fre", "fr", "deu", "ger", "de", "ita", "it", "rus", "ru",
+    "tha", "th", "vie", "vi", "msa", "may", "ms", "fi", "hin", "nld", "dut", "nl", "swe", "sv",
+    "nor", "no", "dan", "da", "pol", "pl", "heb", "he", "tur", "tr", "ell", "gre", "el", "ces",
+    "cze", "cs", "hun", "hu", "ukr", "uk", "ron", "rum", "ro", "fas", "per", "fa", "fil", "tgl",
+    "tl", "ben", "bn", "urd", "ur",
+];
+
+static LANG_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[._])(?:(track\d+)[._])?([a-z]{2,3}(?:-[a-z0-9]{1,8})*)(_track\d+)?")
+        .unwrap()
 });
 
-static LANG_BEFORE_TRACK_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[_.]([a-zA-Z]{2,3})_track\d+").unwrap());
+static BRACKET_LANG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[([^\[\]]+)\]|\(([^()]+)\)").unwrap());
 
-static LANG_AFTER_TRACK_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"track\d+[_.]([a-zA-Z]{2,3})(?:$|[^a-zA-Z])").unwrap());
+// Only accept tag-shaped filename tokens, not release labels like [Hi-Res] or [CR-WEB].
+static FILENAME_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^[a-z]{2,3}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?",
+        r"(?:-[a-z0-9]{5,8}|-[0-9][a-z0-9]{3})*(?:-[a-z0-9](?:-[a-z0-9]{2,8})+)*$",
+    ))
+    .unwrap()
+});
 
-static LANG_PAREN_SUFFIX_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\(([a-zA-Z]{2,3})\)$").unwrap());
+fn filename_code(tag: &str) -> Option<&'static str> {
+    if FILENAME_TAG_RE.is_match(tag) {
+        canonical(tag)
+    } else {
+        None
+    }
+}
 
-static LANG_SUFFIX_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[._]([a-zA-Z]{2,3})$").unwrap());
+/// Share the same language boundaries between indexing and detection so numeric regions
+/// like es-419 cannot become the episode number.
+pub(crate) fn subtitle_parts(stem: &str) -> (Cow<'_, str>, &str) {
+    let stem = OFFSET_TAG_RE
+        .find(stem)
+        .map_or(stem, |m| &stem[..m.start()]);
+    let without_tag = |full: regex::Match<'_>| {
+        let before = &stem[..full.start()];
+        let after = &stem[full.end()..];
+        if after.is_empty() {
+            Cow::Borrowed(before)
+        } else {
+            Cow::Owned(format!("{before} {after}"))
+        }
+    };
+    for caps in LANG_SUFFIX_RE.captures_iter(stem) {
+        let full = caps.get(0).unwrap();
+        let tag = caps.get(2).unwrap().as_str();
+        let structured = caps.get(1).is_some() || caps.get(3).is_some() || tag.contains('-');
+        let tail = &stem[full.end()..];
+        if !(tail.is_empty() || structured && tail.starts_with(['.', '_', ' '])) {
+            continue;
+        }
+        let recognized = if structured {
+            filename_code(tag).is_some() || tag.eq_ignore_ascii_case("und")
+        } else {
+            BARE_LANGS.iter().any(|code| tag.eq_ignore_ascii_case(code))
+        };
+        if recognized {
+            return (without_tag(full), tag);
+        }
+    }
+    let mut result = (Cow::Borrowed(stem), "und");
+    for caps in BRACKET_LANG_RE.captures_iter(stem) {
+        let full = caps.get(0).unwrap();
+        // A leading [CR] marks a Crunchyroll release. A trailing [cr] still means Cree.
+        if full.start() == 0 && stem.starts_with("[CR] ") {
+            continue;
+        }
+        let tag = caps.get(1).or_else(|| caps.get(2)).unwrap().as_str().trim();
+        let language = if let Some(code) = filename_code(tag) {
+            if tag.contains('-') || caps.get(2).is_some() {
+                tag
+            } else {
+                code
+            }
+        } else if tag.eq_ignore_ascii_case("indo") {
+            "ind"
+        } else if let Some(code) = language::named(tag) {
+            code
+        } else {
+            continue;
+        };
+        result = (without_tag(full), language);
+    }
+    result
+}
 
 pub fn detect_sub_lang(sub_stem: &str) -> String {
-    let cleaned = OFFSET_TAG_RE.replace(sub_stem, "");
-
-    if let Some(caps) = BRACKET_LANG_RE.captures(&cleaned) {
-        if caps.get(1).is_some() {
-            return "ind".to_string();
-        }
-        if caps.get(2).is_some() {
-            return "eng".to_string();
-        }
-        if caps.get(3).is_some() {
-            return "jpn".to_string();
-        }
+    let (_, tag) = subtitle_parts(sub_stem);
+    if tag.contains('-') {
+        tag.to_string()
+    } else {
+        tag.to_ascii_lowercase()
     }
-
-    for (re, require_known) in [
-        (&*LANG_BEFORE_TRACK_RE, false),
-        (&*LANG_AFTER_TRACK_RE, false),
-        (&*LANG_PAREN_SUFFIX_RE, false),
-        (&*LANG_SUFFIX_RE, true),
-    ] {
-        if let Some(caps) = re.captures(&cleaned) {
-            if let Some(mat) = caps.get(1) {
-                let token = mat.as_str().to_lowercase();
-                if !require_known || KNOWN_LANG_TOKENS.contains(&token.as_str()) {
-                    return token;
-                }
-            }
-        }
-    }
-
-    "und".to_string()
 }
 
 // ─── EPISODE PARSER ──────────────────────────────────────────────────────────
@@ -778,26 +840,33 @@ pub fn is_dialogue_track(name: &str) -> bool {
 /// Picks the embedded subtitle track to use, returning its track ID and language.
 pub fn select_best_subtitle_track(
     tracks: &[MkvTrack],
-    codec_filter: Option<&HashSet<String>>,
+    codec_filter: Option<&[&str]>,
+    preferred: Option<&str>,
 ) -> Option<(u32, String)> {
+    let preferred = preferred.and_then(canonical);
     tracks
         .iter()
         .filter(|t| t.track_type == "subtitles")
         .filter_map(|t| {
             let tid = t.id?;
-            let codec_id = t
-                .properties
-                .codec_id
-                .as_deref()
-                .unwrap_or("")
-                .to_lowercase();
-            if codec_filter.is_some_and(|filter| !filter.contains(&codec_id)) {
+            let codec_id = t.properties.codec_id.as_deref().unwrap_or_default();
+            if codec_filter
+                .is_some_and(|filter| !filter.iter().any(|c| c.eq_ignore_ascii_case(codec_id)))
+            {
                 return None;
             }
-            let language = t.properties.language.as_deref().unwrap_or("und");
+            let language = t.properties.language();
+            let matched = preferred.filter(|&code| canonical(language) == Some(code));
             let is_dialogue = is_dialogue_track(t.properties.track_name.as_deref().unwrap_or(""));
-            let score = score_subtitle_category(language, codec_id == "s_text/ass");
-            Some(((score, is_dialogue, Reverse(tid)), tid, language))
+            let score = score_subtitle_category(
+                matched.unwrap_or(language),
+                codec_id.eq_ignore_ascii_case("S_TEXT/ASS"),
+            );
+            Some((
+                (matched.is_some(), score, is_dialogue, Reverse(tid)),
+                tid,
+                language,
+            ))
         })
         .max_by_key(|(key, ..)| *key)
         .map(|(_, tid, language)| (tid, language.to_string()))
@@ -807,46 +876,38 @@ static COMMENTARY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(comment(?:s|ary|aries)?|audio\s+description|ad|extension)\b").unwrap()
 });
 
-/// Ranks an audio track for `select_audio_track`; higher is better.
-fn audio_score(track: &AudioTrack, video_pos: u32) -> i32 {
-    let is_ja = track.lang.starts_with("ja") || track.lang.starts_with("jpn");
-    let is_und = track.lang == "und";
-    let is_stereo = track.channels == 2;
-    let is_dialogue = is_dialogue_track(&track.name);
-
-    if is_ja && is_stereo && is_dialogue {
-        10
-    } else if is_ja && is_stereo {
-        9
-    } else if is_ja {
-        8
-    } else if is_und && is_stereo && is_dialogue {
-        7
-    } else if is_und && is_stereo {
-        6
-    } else if is_und {
-        5
-    } else if is_stereo {
-        4
-    } else if track.pos > video_pos {
-        3
-    } else {
-        1
-    }
-}
-
-/// Picks the audio track to keep, preferring Japanese, then undetermined, then stereo.
-///
-/// Commentary tracks are considered only when every track looks like commentary.
-pub fn select_audio_track(audio_tracks: &[AudioTrack], video_pos: u32) -> Option<AudioTrack> {
-    let is_primary = |t: &AudioTrack| !COMMENTARY_RE.is_match(&t.name);
-    let is_fallback_pool = !audio_tracks.iter().any(is_primary);
-
-    audio_tracks
+/// Prefer the requested language, then the automatic Japanese, undetermined and stereo order.
+/// Commentary and audio description participate only if no regular audio exists.
+pub fn select_audio_track(
+    audio_tracks: &[AudioTrack],
+    video_pos: u32,
+    preferred: Option<&str>,
+) -> Option<AudioTrack> {
+    let preferred = preferred.and_then(canonical);
+    let mut selected = audio_tracks
         .iter()
-        .filter(|&t| is_fallback_pool || is_primary(t))
-        .max_by_key(|t| (audio_score(t, video_pos), Reverse(t.pos)))
-        .cloned()
+        .max_by_key(|track| {
+            let regular =
+                !track.commentary && !track.visual_impaired && !COMMENTARY_RE.is_match(&track.name);
+            let priority = match canonical(&track.lang) {
+                Some(code) if Some(code) == preferred => 3,
+                Some("jpn") => 2,
+                _ if track.lang.eq_ignore_ascii_case("und") => 1,
+                _ => 0,
+            };
+            let stereo = track.channels == 2;
+            let tiebreak = if priority > 0 {
+                stereo && is_dialogue_track(&track.name)
+            } else {
+                !stereo && track.pos > video_pos
+            };
+            (regular, priority, stereo, tiebreak, Reverse(track.pos))
+        })
+        .cloned()?;
+    if selected.lang.is_empty() {
+        selected.lang = "und".into();
+    }
+    Some(selected)
 }
 
 /// Process-unique token for naming temporary files.

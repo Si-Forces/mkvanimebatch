@@ -262,6 +262,9 @@ pub(crate) fn wire(app: &App, send: Intents, dialog_open: Arc<AtomicBool>) {
                 changes: changes(&form, &key),
             },
         );
+        if key == "assets_dir" {
+            s.send("refresh_assets", Intent::RefreshAssets);
+        }
         if key == "input_dir" {
             s.send(
                 "scan_directory",
@@ -339,6 +342,9 @@ pub(crate) fn wire(app: &App, send: Intents, dialog_open: Arc<AtomicBool>) {
                         changes: c,
                     },
                 );
+                if key_str == "assets_dir" {
+                    send.send("refresh_assets", Intent::RefreshAssets);
+                }
             }
         });
     });

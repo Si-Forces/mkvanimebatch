@@ -1,0 +1,277 @@
+import { Button, LineEdit, StandardListView } from "std-widgets.slint";
+import { Caption, ClickArea, GlassPane, Surface, Theme } from "theme.slint";
+import { CapButton, PillButton } from "jobs.slint";
+
+export enum LanguageField { video, audio, subtitle, manual }
+export struct LanguageFields { video: string, audio: string, subtitle: string }
+
+export struct LanguageOptions { items: [StandardListViewItem], codes: [string] }
+
+export global Languages {
+    in property <string> summary;
+    pure callback search(LanguageField, string) -> LanguageOptions;
+    pure callback label(LanguageField, string) -> string;
+    in property <bool> open;
+    in property <bool> setup;
+    in property <string> warning;
+    in-out property <LanguageFields> fields;
+
+    callback open-dialog();
+    callback edit(LanguageFields);
+    callback save();
+    callback cancel();
+    callback dismiss();
+
+    public function choose(field: LanguageField, code: string) {
+        if field == LanguageField.video {
+            self.fields.video = code;
+        } else if field == LanguageField.audio {
+            self.fields.audio = code;
+        } else {
+            self.fields.subtitle = code;
+        }
+        self.edit(self.fields);
+    }
+
+    public function restore-defaults() {
+        self.fields = { video: "", audio: "", subtitle: "" };
+        self.edit(self.fields);
+    }
+}
+
+export component LanguagePicker inherits ClickArea {
+    in property <LanguageField> field;
+    in property <string> label;
+    in property <string> code;
+    callback selected(string);
+
+    height: 34px;
+    horizontal-stretch: 1;
+    background: self.hovered && self.enabled ? Theme.hover : Theme.field;
+    border-color: Theme.edge;
+    border-width: 1px;
+    border-radius: 6px;
+    opacity: self.enabled ? 1 : Theme.disabled-opacity;
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: current.text;
+    accessible-expandable: true;
+    accessible-expanded: popup.is-open;
+    accessible-action-expand => { if root.enabled { root.clicked(); } }
+    clicked => {
+        root.focus();
+        popup.show();
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        current := Text {
+            text: Languages.label(root.field, root.code);
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+            color: Theme.fg;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Image {
+            source: @image-url("chevron.svg");
+            colorize: Theme.mute;
+            width: 12px;
+            height: 12px;
+            y: (parent.height - self.height) / 2;
+            accessible-role: none;
+        }
+    }
+
+    popup := PopupWindow {
+        x: root.width - self.width;
+        y: root.height;
+        width: max(324px, root.width);
+        height: 242px;
+        close-policy: close-on-click-outside;
+        forward-focus: search;
+
+        picker := FocusScope {
+            property <LanguageOptions> options: Languages.search(root.field, search.text);
+            function choose(index: int) {
+                if index >= 0 && index < self.options.codes.length {
+                    root.selected(self.options.codes[index]);
+                    popup.close();
+                }
+            }
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape {
+                    popup.close();
+                    if root.field != LanguageField.manual {
+                        Languages.cancel();
+                    }
+                    return accept;
+                }
+                if event.text == Key.Return {
+                    self.choose(results.current-item);
+                    return accept;
+                }
+                if event.text == Key.Tab || event.text == Key.Backtab {
+                    if search.has-focus {
+                        results.focus();
+                    } else {
+                        search.focus();
+                    }
+                    return accept;
+                }
+                if search.has-focus && (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+                    results.set-current-item(results.current-item + (event.text == Key.DownArrow ? 1 : -1));
+                    return accept;
+                }
+                reject
+            }
+            Rectangle {
+                background: Theme.float;
+                border-width: 1px;
+                border-color: Theme.edge;
+                border-radius: 8px;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 4px;
+                    search := LineEdit {
+                        placeholder-text: "Search by language or code";
+                        accessible-label: "Search " + root.label;
+                        edited(_) => {
+                            results.content-y = 0px;
+                            results.current-item = -1;
+                            results.set-current-item(0);
+                        }
+                    }
+                    results := StandardListView {
+                        model: picker.options.items;
+                        item-pointer-event(i, event, _) => {
+                            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                                picker.choose(i);
+                            }
+                        }
+                        if self.model.length == 0: Caption {
+                            text: "No matching languages";
+                            color: Theme.mute;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component LanguageDialog inherits Rectangle {
+    in property <bool> busy;
+    background: Theme.dim;
+    TouchArea { }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            let back = event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift);
+            if back && close.has-focus {
+                if root.busy {
+                    cancel.focus();
+                } else {
+                    save.focus();
+                }
+                return accept;
+            }
+            if !back && event.text == Key.Tab && (save.focused || (root.busy && cancel.focused)) {
+                close.focus();
+                return accept;
+            }
+            reject
+        }
+
+        GlassPane {
+            width: 540px;
+            height: body.preferred-height;
+            accessible-role: groupbox;
+            accessible-label: "Language Preferences";
+
+            body := VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+                HorizontalLayout {
+                    Text {
+                        text: "Language Preferences";
+                        vertical-alignment: center;
+                        color: Theme.fg;
+                        font-size: 16px;
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                        accessible-role: none;
+                    }
+                    close := Button {
+                        text: "×";
+                        width: 32px;
+                        accessible-label: "Close Language Preferences";
+                        clicked => { Languages.cancel(); }
+                    }
+                }
+                Text {
+                    text: "Choose your preferred track languages. You can change these later in Settings.";
+                    color: Theme.mute;
+                    wrap: word-wrap;
+                }
+                GridLayout {
+                    spacing-horizontal: 16px;
+                    spacing-vertical: 10px;
+                    Row {
+                        Caption { text: "Video language tag"; color: Theme.fg; vertical-alignment: center; }
+                        LanguagePicker {
+                            label: "Video language tag";
+                            code: Languages.fields.video;
+                            enabled: !root.busy;
+                            selected(code) => { Languages.choose(self.field, code); }
+                        }
+                    }
+                    Row {
+                        Caption { text: "Audio language"; color: Theme.fg; vertical-alignment: center; }
+                        LanguagePicker {
+                            label: "Audio language";
+                            field: audio;
+                            code: Languages.fields.audio;
+                            enabled: !root.busy;
+                            selected(code) => { Languages.choose(self.field, code); }
+                        }
+                    }
+                    Row {
+                        Caption { text: "Subtitle language"; color: Theme.fg; vertical-alignment: center; }
+                        LanguagePicker {
+                            label: "Subtitle language";
+                            field: subtitle;
+                            code: Languages.fields.subtitle;
+                            enabled: !root.busy;
+                            selected(code) => { Languages.choose(self.field, code); }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if !Languages.setup: PillButton {
+                        text: "Restore defaults";
+                        enabled: !root.busy;
+                        clicked => { Languages.restore-defaults(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    cancel := PillButton {
+                        init => { self.focus(); }
+                        text: Languages.setup ? "Use defaults" : "Cancel";
+                        clicked => { Languages.cancel(); }
+                    }
+                    save := CapButton {
+                        text: Languages.setup ? "Save preferences" : "Save";
+                        enabled: !root.busy;
+                        clicked => { Languages.save(); }
+                    }
+                }
+            }
+        }
+    }
+}

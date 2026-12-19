@@ -6,14 +6,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use common::{ScriptedRunner, Step};
-use mkv_core::domain::{AudioTrack, MkvTrack, TrackProperties};
+use mkv_core::domain::{select_audio_track, AudioTrack, MkvTrack, TrackProperties};
 use mkv_core::manifest::generate_inspection_manifest;
 use mkv_core::media_tool::MediaTool;
 use mkv_core::pipeline::CancellationToken;
 use mkv_core::scan::{
-    is_chapter_xml, is_cover_attachment, is_cover_filename, is_font_attachment,
-    probe_video_mkvmerge_with, scan_assets, scan_mkv_files, InspectedVideo, MkvAttachment,
-    MkvChapter, MkvmergeMetadata, PersistentInspectCache,
+    get_or_probe_video, is_chapter_xml, is_cover_attachment, is_cover_filename, is_font_attachment,
+    probe_video_mkvmerge_with, scan_assets, scan_mkv_files, FileSignature, InspectedVideo,
+    MkvAttachment, MkvChapter, MkvmergeMetadata, PersistentInspectCache,
 };
 use tempfile::tempdir;
 
@@ -157,6 +157,8 @@ fn test_inspected_video_properties() {
             lang: "jpn".to_string(),
             channels: 2,
             name: "Main Audio".to_string(),
+            commentary: false,
+            visual_impaired: false,
             codec: "A_AAC".to_string(),
         }
     );
@@ -177,6 +179,31 @@ fn test_inspected_video_properties() {
     let fonts = inspected.font_attachments();
     assert_eq!(fonts.len(), 1);
     assert_eq!(fonts[0].file_name.as_deref(), Some("font.ttf"));
+}
+
+#[tokio::test]
+async fn upgrade_reprobes_a_cached_track_with_no_language_or_flags() {
+    let tmp = tempdir().unwrap();
+    let cache_file = tmp.path().join("inspect_cache.json");
+    let path = tmp.path().join("Show - 01.mkv");
+    fs::write(&path, mkv_with_tracks_payload(&VALID_VIDEO_TRACK_ENTRY)).unwrap();
+    let sig = FileSignature::of(&path).unwrap();
+    let key = path.canonicalize().unwrap().to_string_lossy().into_owned();
+    let old_cache = serde_json::json!({
+        key.trim_start_matches(r"\\?\"): {
+            "size": sig.size,
+            "mtime_ns": sig.mtime_ns,
+            "json_data": {"tracks":[{"id":0, "type":"video", "properties":{"language":"eng"}}]}
+        }
+    });
+    fs::write(&cache_file, old_cache.to_string()).unwrap();
+
+    let cache = PersistentInspectCache::new(Some(cache_file.clone()), true);
+    let probed = get_or_probe_video(&path, Some(&cache)).await.unwrap();
+    assert_eq!(probed.tracks[0].properties.language, None);
+    cache.save();
+    let reloaded = PersistentInspectCache::new(Some(cache_file), true);
+    assert_eq!(reloaded.get_path(&path), Some(probed));
 }
 
 #[test]
@@ -257,9 +284,11 @@ fn test_persistent_inspect_cache_save_shared_flushes_after_interval() {
 
 /// The file names keyed in a saved cache file.
 fn cached_file_names(cache_file: &Path) -> HashSet<String> {
-    let on_disk: serde_json::Map<String, serde_json::Value> =
+    let on_disk: serde_json::Value =
         serde_json::from_slice(&fs::read(cache_file).unwrap()).unwrap();
-    on_disk
+    on_disk["entries"]
+        .as_object()
+        .unwrap()
         .keys()
         .map(|key| {
             Path::new(key)
@@ -406,6 +435,30 @@ async fn test_inspection_preserves_cache_when_input_directory_disappears() {
     assert!(err.contains(&input.display().to_string()), "{err}");
     cache.save();
     assert_eq!(cached_file_names(&cache_file), before);
+}
+
+#[test]
+fn numeric_subtitle_regions_are_not_episode_numbers() {
+    let tmp = tempdir().unwrap();
+    for name in [
+        "Show 01.es-419.srt",
+        "Show 01.ar-001.ass",
+        "Show 01.en-150.srt",
+        "Show 01_es-419_track5.ass",
+        "Show 01_track3.es-419.[+5s].ass",
+        "Show 01 [es-419] [Signs].ass",
+        "Show 01.es-419.forced.srt",
+        "Show 01.es-419.v2.srt",
+        "Show 01 [es-419] [1080p].ass",
+        "[es-419] Show 01.ass",
+    ] {
+        fs::write(tmp.path().join(name), b"subtitle").unwrap();
+    }
+    let scan = scan_assets(tmp.path(), None);
+    assert_eq!(scan.subs.len(), 10);
+    for sub in &scan.subs {
+        assert_eq!(sub.parsed.as_ref().unwrap().ep, "01", "{}", sub.name);
+    }
 }
 
 #[test]
@@ -585,6 +638,22 @@ async fn test_fallback_probe_parses_the_json_of_an_exit_1_run() {
         metadata.tracks[0].properties.codec_id.as_deref(),
         Some("V_MPEGH/ISO/HEVC")
     );
+}
+
+#[tokio::test]
+async fn fallback_probe_respects_ietf_and_excludes_non_program_audio() {
+    let json = r#"{"tracks":[
+        {"id":1, "type":"audio", "properties":{"language":"eng","flag_commentary":true}},
+        {"id":2, "type":"audio", "properties":{"language":"eng","flag_visual_impaired":true}},
+        {"id":3, "type":"audio", "properties":{"language":"jpn","language_ietf":"ja-JP"}}
+    ]}"#;
+    let metadata = scripted_fallback_probe(Step::exited(MediaTool::Mkvmerge, 0, json, ""))
+        .await
+        .unwrap();
+    let tracks = InspectedVideo::new(metadata).audio_tracks();
+    let selected = select_audio_track(&tracks, 0, Some("eng")).unwrap();
+    assert_eq!(selected.id, 3);
+    assert_eq!(selected.lang, "ja-JP");
 }
 
 #[tokio::test]

@@ -3,6 +3,7 @@
 
 use crate::control::{InspectCacheState, ScanState};
 use crate::job::DirectoryIdentity;
+use mkv_core::assets::AssetsSubtitles;
 use mkv_core::manifest::InspectionManifest;
 use std::future::Future;
 use std::path::PathBuf;
@@ -18,6 +19,13 @@ pub trait Inspector: Send + Sync + 'static {
         path: String,
         no_cache: bool,
     ) -> impl Future<Output = Result<(InspectionManifest, DirectoryIdentity), String>> + Send + use<Self>;
+
+    /// Independent of ScanState so changing the assets folder cannot cancel a video scan.
+    fn inspect_assets_subtitles(
+        &self,
+        assets_dir: PathBuf,
+        releases: Vec<String>,
+    ) -> impl Future<Output = AssetsSubtitles> + Send;
 
     fn clear_cache(&self) -> impl Future<Output = Result<(), String>> + Send;
 }
@@ -67,6 +75,14 @@ impl Inspector for EngineInspector {
             .await;
             result.map_err(|error| inspection.explain(error))
         }
+    }
+
+    async fn inspect_assets_subtitles(
+        &self,
+        assets_dir: PathBuf,
+        releases: Vec<String>,
+    ) -> AssetsSubtitles {
+        mkv_core::assets::inspect_assets_subtitles(assets_dir, releases).await
     }
 
     async fn clear_cache(&self) -> Result<(), String> {

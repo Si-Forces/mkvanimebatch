@@ -4,8 +4,11 @@ use std::path::{Path, PathBuf};
 
 use tokio::sync::Semaphore;
 
-use crate::domain::{cover_mime, promote_file, select_audio_track, AudioTrack, SUBPROCESS_TIMEOUT};
+use crate::domain::{
+    cover_mime, lang_label, promote_file, select_audio_track, AudioTrack, SUBPROCESS_TIMEOUT,
+};
 use crate::fonts::FontInfo;
+use crate::language::LanguagePreferences;
 use crate::log_line::{LogKind, LogLine};
 use crate::media_tool::{self, MediaTool, MediaToolRunner};
 use crate::request::bitrate_bps;
@@ -34,6 +37,7 @@ pub struct PlannedJob {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackSelection {
     pub video_id: Option<u32>,
+    pub video_lang: Option<String>,
     pub audio_id: Option<u32>,
     pub audio_index: usize,
     pub audio_codec: String,
@@ -46,13 +50,19 @@ pub struct TrackSelection {
 }
 
 /// Selects the audio track Remux will keep for `inspected`.
-pub(crate) fn select_remux_audio(inspected: &InspectedVideo) -> Option<AudioTrack> {
+pub(crate) fn select_remux_audio(
+    inspected: &InspectedVideo,
+    preferred: Option<&str>,
+) -> Option<AudioTrack> {
     let video_pos = u32::try_from(inspected.video_track_pos()).unwrap_or(0);
-    select_audio_track(&inspected.audio_tracks(), video_pos)
+    select_audio_track(&inspected.audio_tracks(), video_pos, preferred)
 }
 
 /// Selects the video and audio tracks and the source cover and font attachments of an MKV.
-pub fn select_tracks(inspected: &InspectedVideo) -> TrackSelection {
+pub fn select_tracks(
+    inspected: &InspectedVideo,
+    languages: &LanguagePreferences,
+) -> TrackSelection {
     let source_cover_id = inspected.cover_attachment().and_then(|c| c.id);
     let source_font_ids: Vec<u32> = inspected
         .font_attachments()
@@ -61,7 +71,7 @@ pub fn select_tracks(inspected: &InspectedVideo) -> TrackSelection {
         .collect();
 
     let video_id = inspected.video_track().and_then(|v| v.id);
-    let audio = select_remux_audio(inspected);
+    let audio = select_remux_audio(inspected, languages.audio.as_deref());
 
     let audio_id = audio.as_ref().map(|a| a.id);
     let (audio_index, audio_codec, audio_lang, audio_name, audio_channels) = match audio {
@@ -71,6 +81,7 @@ pub fn select_tracks(inspected: &InspectedVideo) -> TrackSelection {
 
     TrackSelection {
         video_id,
+        video_lang: languages.video.clone(),
         audio_id,
         audio_index,
         audio_codec,
@@ -113,6 +124,13 @@ fn format_sync_args(track_id: u32, offset_ms: i64) -> Vec<String> {
     }
 }
 
+// mkvmerge assumes English if the source omits both language elements.
+fn preserve_unknown(args: &mut Vec<String>, id: u32, language: &str) {
+    if language.is_empty() || language.eq_ignore_ascii_case("und") {
+        args.extend(["--language".into(), format!("{id}:und")]);
+    }
+}
+
 /// Builds the `mkvmerge` arguments.
 ///
 /// The kept subtitle and audio tracks are marked default whatever flags the source gave them.
@@ -140,6 +158,7 @@ pub fn build_mkvmerge_args(
             args.push(sid.to_string());
             args.push("--default-track-flag".to_string());
             args.push(format!("{sid}:yes"));
+            preserve_unknown(&mut args, sid, &job.subtitle_mkv_lang);
             args.extend(format_sync_args(sid, default_sub_offset_ms));
         }
         _ => args.push("--no-subtitles".to_string()),
@@ -151,6 +170,7 @@ pub fn build_mkvmerge_args(
             args.push(audio_id.to_string());
             args.push("--default-track-flag".to_string());
             args.push(format!("{audio_id}:yes"));
+            preserve_unknown(&mut args, audio_id, &selection.audio_lang);
         }
         _ => args.push("--no-audio".to_string()),
     }
@@ -178,6 +198,9 @@ pub fn build_mkvmerge_args(
     if let Some(vid) = selection.video_id {
         args.push("--video-tracks".to_string());
         args.push(vid.to_string());
+        if let Some(lang) = &selection.video_lang {
+            args.extend(["--language".into(), format!("{vid}:{lang}")]);
+        }
     } else {
         args.push("--no-video".to_string());
     }
@@ -188,10 +211,7 @@ pub fn build_mkvmerge_args(
         // ffmpeg copies the source chapters into the Ogg file, so without this the
         // output carries every chapter twice, or mixes them into an external chapter file.
         args.push("--no-chapters".to_string());
-        if !selection.audio_lang.is_empty() {
-            args.push("--language".to_string());
-            args.push(format!("0:{}", selection.audio_lang));
-        }
+        args.extend(["--language".into(), format!("0:{}", selection.audio_lang)]);
         if !selection.audio_name.is_empty() {
             args.push("--track-name".to_string());
             args.push(format!("0:{}", selection.audio_name));
@@ -208,16 +228,20 @@ pub fn build_mkvmerge_args(
             job.custom_offset_ms.unwrap_or(default_sub_offset_ms),
         ));
 
-        let lang = job
+        let custom = job
             .custom_language
             .as_deref()
-            .unwrap_or(&job.subtitle_mkv_lang);
-        if !lang.is_empty() {
-            args.push("--language".to_string());
-            args.push(format!("0:{lang}"));
-        }
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let lang = custom.unwrap_or(&job.subtitle_mkv_lang);
+        args.extend(["--language".into(), format!("0:{lang}")]);
 
-        let title = job.custom_title.as_deref().unwrap_or(&job.subtitle_label);
+        let title = job
+            .custom_title
+            .as_deref()
+            .filter(|title| !title.trim().is_empty())
+            .or_else(|| custom.map(lang_label))
+            .unwrap_or(&job.subtitle_label);
         if !title.is_empty() {
             args.push("--track-name".to_string());
             args.push(format!("0:{title}"));

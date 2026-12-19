@@ -68,7 +68,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             }
         }
         let unflagged = state.draft.invalid.take().is_some();
-        let request = match state.draft.request(mode) {
+        let mut request = match state.draft.request(mode) {
             Ok(request) => request,
             Err((field, error)) => {
                 state.draft.invalid = Some(field);
@@ -77,6 +77,12 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             }
         };
         let captured = Captured::of(&state.queue);
+        let languages = &self.last_published.languages.active;
+        request.languages.subtitle.clone_from(&languages.subtitle);
+        if mode == PipelineMode::Remux {
+            request.languages.video.clone_from(&languages.video);
+            request.languages.audio.clone_from(&languages.audio);
+        }
         self.dirty |= unflagged;
         self.set_outcome(mode, None);
         self.attempt += 1;

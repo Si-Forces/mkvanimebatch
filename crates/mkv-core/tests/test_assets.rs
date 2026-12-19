@@ -37,7 +37,13 @@ fn resolve_episode_01_subtitle(sub_paths: &[&str]) -> ResolvedAssets {
         sub_index,
         ..Default::default()
     }
-    .resolve_for(&with_episode("episode_01.mkv", episode()), None, None, None)
+    .resolve_for(
+        &with_episode("episode_01.mkv", episode()),
+        None,
+        None,
+        None,
+        None,
+    )
 }
 
 fn source_with_embedded_cover() -> InspectedVideo {
@@ -105,6 +111,7 @@ fn test_cross_dir_chapter_duplicate_gives_no_chapter_warning() {
 
     let resolved = discover(&ancestor_dirs(&season, &root), None).resolve_for(
         &create_parsed_file(&video),
+        None,
         None,
         None,
         None,
@@ -243,7 +250,7 @@ fn test_ancestor_asset_override_precedence() {
         season_dir.join("Show - 01.mkv"),
         EpisodeInfo::new("1", "E", "01"),
     );
-    let resolved = resolver.resolve_for(&video, None, None, None);
+    let resolved = resolver.resolve_for(&video, None, None, None, None);
     assert_eq!(
         resolved.subtitle_file,
         Some(season_dir.join("Show - 01.ind.ass"))
@@ -271,7 +278,7 @@ fn test_local_subtitle_next_to_mkv_wins_over_ancestor() {
 
     let video_path = season_dir.join("[SuperLongFansubGroup] Anime Title - 01 [1080p FLAC BD].mkv");
     let video = with_episode(video_path, EpisodeInfo::new("1", "E", "01"));
-    let resolved = resolver.resolve_for(&video, None, None, None);
+    let resolved = resolver.resolve_for(&video, None, None, None, None);
     assert_eq!(resolved.subtitle_file, Some(local_sub));
 }
 
@@ -343,7 +350,9 @@ fn test_assets_dir_subtitle_source_beats_parent_language_score() {
         EpisodeInfo::new("1", "E", "01"),
     );
     assert_eq!(
-        resolver.resolve_for(&video, None, None, None).subtitle_file,
+        resolver
+            .resolve_for(&video, None, None, None, None)
+            .subtitle_file,
         Some(assets_dir.join("Show - 01.eng.ass"))
     );
 }
@@ -386,7 +395,7 @@ fn test_subtitle_source_ladder_uses_embedded_before_ancestors() {
     }
     let dirs = ancestor_dirs(&season, &root);
     let resolve = |inspected: Option<&InspectedVideo>, assigned: Option<&Path>| {
-        discover(&dirs, Some(&fallback)).resolve_for(&video, inspected, None, assigned)
+        discover(&dirs, Some(&fallback)).resolve_for(&video, inspected, None, assigned, None)
     };
     let embedded = InspectedVideo::new(MkvmergeMetadata {
         tracks: vec![MkvTrack {
@@ -449,7 +458,7 @@ fn test_cover_nearest_directory_then_kind_and_natural_ties() {
     let dirs = ancestor_dirs(&season, &root);
     let cover = || {
         discover(&dirs, None)
-            .resolve_for(&video, None, None, None)
+            .resolve_for(&video, None, None, None, None)
             .cover_file
     };
     assert_eq!(cover(), Some(numbered[2].clone()));
@@ -492,7 +501,7 @@ fn test_bare_cover_must_be_adjacent_sibling_of_video() {
     let dirs = ancestor_dirs(&season, &root);
     let cover = |video: &ParsedFile, inspected: Option<&InspectedVideo>| {
         discover(&dirs, None)
-            .resolve_for(video, inspected, None, None)
+            .resolve_for(video, inspected, None, None, None)
             .cover_file
     };
 
@@ -534,7 +543,7 @@ fn test_unparsed_cover_and_source_art_fallback_boundary() {
     let dirs = ancestor_dirs(&local, &root);
     let cover = |video: &ParsedFile, inspected: Option<&InspectedVideo>| {
         discover(&dirs, Some(&assets))
-            .resolve_for(video, inspected, None, None)
+            .resolve_for(video, inspected, None, None, None)
             .cover_file
     };
     assert_eq!(cover(&video, Some(&source)), Some(bare.clone()));
@@ -777,7 +786,7 @@ fn test_resolve_for_skip_reason_when_no_subs_vs_unmatched() {
     fs::write(&vid_path, b"dummy").unwrap();
     let vid = create_parsed_file(&vid_path);
 
-    let res_no_subs = AssetResolver::default().resolve_for(&vid, None, None, None);
+    let res_no_subs = AssetResolver::default().resolve_for(&vid, None, None, None, None);
     assert!(!res_no_subs.matched_subtitle);
     assert_eq!(
         res_no_subs.skip_reason.as_deref(),
@@ -794,7 +803,7 @@ fn test_resolve_for_skip_reason_when_no_subs_vs_unmatched() {
         sub_index: sub_idx,
         ..Default::default()
     }
-    .resolve_for(&vid, None, None, None);
+    .resolve_for(&vid, None, None, None, None);
     assert!(!res_unmatched.matched_subtitle);
     assert_eq!(
         res_unmatched.skip_reason.as_deref(),
@@ -826,16 +835,18 @@ fn test_release_preparer_resolves_each_release_directory_from_shared_ancestor_su
     let mut preparer = ReleasePreparer::default();
 
     let prepared1 = preparer.prepare(&season1, &root, None, None);
-    let resolved1 = prepared1
-        .resolver
-        .resolve_for(&create_parsed_file(&ep_s1), None, None, None);
+    let resolved1 =
+        prepared1
+            .resolver
+            .resolve_for(&create_parsed_file(&ep_s1), None, None, None, None);
     assert_eq!(resolved1.subtitle_file, Some(sub_s01e01.clone()));
     assert_eq!(resolved1.subtitle_lang, "ind");
 
     let prepared2 = preparer.prepare(&season2, &root, None, None);
-    let resolved2 = prepared2
-        .resolver
-        .resolve_for(&create_parsed_file(&ep_s2), None, None, None);
+    let resolved2 =
+        prepared2
+            .resolver
+            .resolve_for(&create_parsed_file(&ep_s2), None, None, None, None);
     assert_eq!(resolved2.subtitle_file, Some(sub_s02e01.clone()));
     assert_eq!(resolved2.subtitle_lang, "eng");
 }
@@ -873,7 +884,9 @@ fn test_season_matching_exact_beats_open_and_nearer_wins() {
         ..Default::default()
     };
     assert_eq!(
-        resolver.resolve_for(&s2, None, None, None).subtitle_file,
+        resolver
+            .resolve_for(&s2, None, None, None, None)
+            .subtitle_file,
         Some(PathBuf::from("/lib/Show - S02E01.srt"))
     );
 
@@ -886,7 +899,7 @@ fn test_season_matching_exact_beats_open_and_nearer_wins() {
     };
     assert_eq!(
         resolver
-            .resolve_for(&s2_sub, None, None, None)
+            .resolve_for(&s2_sub, None, None, None, None)
             .subtitle_file,
         Some(PathBuf::from("/lib/s2/Show - 01.ass"))
     );
@@ -902,7 +915,7 @@ fn test_season_matching_exact_beats_open_and_nearer_wins() {
             sub_index: sub_idx,
             ..Default::default()
         }
-        .resolve_for(&s0, None, None, None)
+        .resolve_for(&s0, None, None, None, None)
         .subtitle_file,
         Some(PathBuf::from("/lib/Show - S00E01.ass"))
     );
@@ -932,7 +945,7 @@ fn test_season_matching_exact_beats_open_and_nearer_wins() {
         chap_index: chap_idx,
         ..Default::default()
     };
-    let resolved = resolver.resolve_for(&s2, None, None, None);
+    let resolved = resolver.resolve_for(&s2, None, None, None, None);
     assert_eq!(
         resolved.chapter_file,
         Some(PathBuf::from("/lib/Show - S02E01.xml"))
@@ -943,7 +956,7 @@ fn test_season_matching_exact_beats_open_and_nearer_wins() {
         .contains("ignoring 'Show - 01.xml'"));
 
     let s1 = create_parsed_file("/lib/Show - S01E01.mkv");
-    let resolved_s1 = resolver.resolve_for(&s1, None, None, None);
+    let resolved_s1 = resolver.resolve_for(&s1, None, None, None, None);
     assert_eq!(
         resolved_s1.chapter_file,
         Some(PathBuf::from("/lib/Show - 01.xml"))

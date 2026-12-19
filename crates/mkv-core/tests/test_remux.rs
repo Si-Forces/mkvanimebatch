@@ -46,6 +46,7 @@ fn subtitle_job() -> PlannedJob {
 fn selection() -> TrackSelection {
     TrackSelection {
         video_id: Some(0),
+        video_lang: None,
         audio_id: Some(1),
         audio_index: 0,
         audio_codec: "aac".to_string(),
@@ -125,7 +126,7 @@ fn test_select_tracks() {
         attachments: vec![],
         chapters: vec![],
     };
-    let selection = select_tracks(&InspectedVideo::new(meta));
+    let selection = select_tracks(&InspectedVideo::new(meta), &Default::default());
     assert_eq!(selection.video_id, Some(0));
     assert_eq!(selection.audio_id, Some(1));
     assert_eq!(selection.audio_codec, "A_FLAC");
