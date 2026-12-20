@@ -20,19 +20,24 @@ static MARKERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)\[([^\[\]]+)\]|\(([^()]+)\)|",
         r"(?:(?:^|[._\s])(track\d+)[._]|[._]|^)",
-        r"([a-z]{2,3}(?:-[a-z0-9]{1,8})*)(_track\d+)?",
+        r"([a-z]{2,3}(?:-[a-z0-9]{1,8})*)(_track\d+)?|",
+        // Require a hyphen after whitespace so "OVA_track3_hi" keeps its track marker.
+        r"\s(?<suffix>[a-z]{2,3}(?:-[a-z0-9]{1,8})+)(?:_track\d+)?",
     ))
     .unwrap()
 });
 
-fn without_descriptor(tag: &str) -> &str {
-    if let Some((base, label)) = tag.rsplit_once('-') {
-        if ["forced", "signs", "full", "sdh"]
+fn without_descriptors(mut tag: &str) -> &str {
+    while let Some((base, label)) = tag.rsplit_once('-') {
+        // CC can be a real region (en-CC) or a caption label (es-419-CC).
+        if !["forced", "signs", "full", "sdh", "cc"]
             .iter()
             .any(|s| label.eq_ignore_ascii_case(s))
+            || filename_code(tag).is_some()
         {
-            return base;
+            break;
         }
+        tag = base;
     }
     tag
 }
@@ -44,7 +49,7 @@ fn marker_language<'a>(stem: &str, caps: &Captures<'a>) -> Option<&'a str> {
         if full.start() == 0 && stem.starts_with("[CR] ") {
             return None;
         }
-        let tag = without_descriptor(bracket.as_str().trim());
+        let tag = without_descriptors(bracket.as_str().trim());
         if tag.eq_ignore_ascii_case("indo") {
             return Some("ind");
         }
@@ -55,10 +60,23 @@ fn marker_language<'a>(stem: &str, caps: &Captures<'a>) -> Option<&'a str> {
         };
     }
 
-    let tag = without_descriptor(caps.get(4).unwrap().as_str());
-    let track = caps.get(3).is_some() || caps.get(5).is_some();
     let tail = &stem[full.end()..];
+    if let Some(suffix) = caps.name("suffix") {
+        let tag = without_descriptors(suffix.as_str());
+        let rest = tail.trim_start();
+        return (tag.contains('-')
+            && (rest.is_empty() || rest.starts_with(['.', '_', '[', '(']))
+            && filename_code(tag).is_some())
+        .then_some(tag);
+    }
+
+    let tag = without_descriptors(caps.get(4).unwrap().as_str());
+    let track = caps.get(3).is_some() || caps.get(5).is_some();
     if track || tag.contains('-') {
+        // "Hi-Fi Girl" starts with a valid tag. Require punctuation before the title.
+        if !track && full.start() == 0 && !tail.is_empty() && !tail.starts_with(['.', '_']) {
+            return None;
+        }
         if !tail.is_empty() && !tail.starts_with(['.', '_', ' ', '[', '(']) {
             return None;
         }

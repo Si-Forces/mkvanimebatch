@@ -18,7 +18,8 @@ Asset resolution, episode numbering, and track/cover/chapter/font conventions en
    - Within one directory, an **exact** season match (both seasons known and equal) ranks above an **open** match (either season unknown), then ASS over other formats, then language (`ind` > `und` > `eng` > other), dialogue keywords, shorter filename, and scan order.
 
 2. **Episode numbering & fractional suffixes**:
-   - Strip all recognized subtitle language markers before episode parsing so a numeric region such as `es-419` cannot become an episode. The rightmost marker supplies the language. Recognize explicit track markers such as `track3_tso` after spaces as well as separators. Validate inferred BCP-47 subtags against the IANA registry and exclude subtitle descriptors such as `-forced` from the tag.
+   - Strip all recognized subtitle language markers before episode parsing so a numeric region such as `es-419` cannot become an episode. The rightmost marker supplies the language. Recognize explicit track markers such as `track3_tso` after spaces as well as separators.
+   - A leading unbracketed language tag needs a dot or underscore before the title (`es-419.Show 01`) to avoid treating titles like `Hi-Fi Girl` as tagged. A hyphenated tag can follow a space in the suffix (`Show 01 es-419`). Validate inferred BCP-47 subtags against the IANA registry and strip trailing subtitle descriptors such as `-SDH-forced` while preserving valid regions like `en-CC`.
    - `domain::format_ep` zero-pads the integer part and keeps numeric fractional suffixes (1–2 digits, e.g., `01.5`, `02.25`) verbatim.
    - `parse_episode` rejects audio-channel layout numbers (`1.0`, or `2`/`4`/`5`/`6`/`7` with `.0`/`.1`) in bracketed, bare, compact-dash, or qualifier positions unless zero-padded (`04.1`) or preceded by a spaced dash (`Show - 5.1`), and strips technical tails (`10-bit`, `1080p`).
 

@@ -100,6 +100,8 @@ async fn remux_uses_language_tags_without_title_words_or_subtitle_descriptors() 
         ("Show - 03", ".en-US-forced", "en-US"),
         ("Show - 04", ".pt-full", "pt"),
         ("Show - 05", " track3_tso", "ts"),
+        ("Hi-Fi Girl - 06", "", "und"),
+        ("Show 07", " es-419-SDH-forced", "es-419"),
     ];
     for (stem, tag, _) in cases {
         fs::copy(&template, input.path().join(format!("{stem}.mkv"))).unwrap();
