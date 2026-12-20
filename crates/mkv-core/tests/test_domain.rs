@@ -449,6 +449,11 @@ fn test_detect_sub_lang_track_patterns() {
     assert_eq!(detect_sub_lang("Show_01_track2.ts"), "ts");
     assert_eq!(detect_sub_lang("Show 01 track3_hi"), "hi");
     assert_eq!(detect_sub_lang("Show 01 OVA_track3_hi"), "hi");
+    for separator in [" ", ".", "_"] {
+        let stem = format!("Show 01{separator}WEB-DL_track3_hi");
+        assert_eq!(detect_sub_lang(&stem), "hi", "{stem}");
+    }
+    assert_eq!(detect_sub_lang("Show 01.es-419_track3_hi"), "hi");
     assert_eq!(detect_sub_lang("Show 02 track3_tso"), "tso");
     assert_eq!(detect_sub_lang("Show 05 track3_eng.signs"), "eng");
 }

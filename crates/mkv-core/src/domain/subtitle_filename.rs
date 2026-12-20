@@ -20,12 +20,15 @@ static MARKERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)\[([^\[\]]+)\]|\(([^()]+)\)|",
         r"(?:(?:^|[._\s])(track\d+)[._]|[._]|^)",
-        r"([a-z]{2,3}(?:-[a-z0-9]{1,8})*)(_track\d+)?|",
-        // Require a hyphen after whitespace so "OVA_track3_hi" keeps its track marker.
-        r"\s(?<suffix>[a-z]{2,3}(?:-[a-z0-9]{1,8})+)(?:_track\d+)?",
+        r"([a-z]{2,3}(?:-[a-z0-9]{1,8})*)|",
+        r"\s(?<suffix>[a-z]{2,3}(?:-[a-z0-9]{1,8})+)",
     ))
     .unwrap()
 });
+
+// Recognize "tso_track3" without consuming the start of "_track3_hi" in "WEB-DL_track3_hi".
+static TRACK_SUFFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^_track\d+(?:$|[._ \[(])").unwrap());
 
 fn without_descriptors(mut tag: &str) -> &str {
     while let Some((base, label)) = tag.rsplit_once('-') {
@@ -71,7 +74,7 @@ fn marker_language<'a>(stem: &str, caps: &Captures<'a>) -> Option<&'a str> {
     }
 
     let tag = without_descriptors(caps.get(4).unwrap().as_str());
-    let track = caps.get(3).is_some() || caps.get(5).is_some();
+    let track = caps.get(3).is_some() || TRACK_SUFFIX.is_match(tail);
     if track || tag.contains('-') {
         // "Hi-Fi Girl" starts with a valid tag. Require punctuation before the title.
         if !track && full.start() == 0 && !tail.is_empty() && !tail.starts_with(['.', '_']) {
