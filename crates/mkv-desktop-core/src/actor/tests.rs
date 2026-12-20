@@ -126,7 +126,7 @@ impl Inspector for FakeInspector {
                 let index = mkv_core::assets::SubIndex::from_candidates([format!(
                     "{name}/Show 01.eng.ass"
                 )]);
-                (release, index)
+                (release, Arc::new(index))
             })
             .collect()
     }
@@ -911,8 +911,8 @@ async fn test_remux_subtitle_preview_multi_match_ancestors_manual_override_and_f
     let with_assets = core.state().await.unwrap();
     assert!(with_assets.remux.rows[2].meta.contains("No subs"));
     assert_eq!(
-        with_assets.remux.inspector.unwrap().ladder[4].tag,
-        "Fallback"
+        rung(&with_assets.remux.inspector.unwrap(), 4),
+        (false, "None", "")
     );
 
     // An Unnumbered Video can still use any release candidate manually.
@@ -925,7 +925,7 @@ async fn test_remux_subtitle_preview_multi_match_ancestors_manual_override_and_f
     let view = core.state().await.unwrap().remux;
     assert!(view.rows[3].meta.contains("Needs assignment"));
     let movie = view.inspector.unwrap();
-    assert!(movie.ladder[4].found);
+    assert!(!movie.ladder[4].found);
     assert_eq!(rung(&movie, 4), (false, "Skipped", "shared › assets"));
     assert!(movie
         .options

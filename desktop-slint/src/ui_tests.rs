@@ -72,10 +72,10 @@ impl Inspector for FakeInspector {
 
     async fn inspect_assets_subtitles(
         &self,
-        _assets_dir: std::path::PathBuf,
-        _releases: Vec<String>,
+        assets_dir: std::path::PathBuf,
+        releases: Vec<String>,
     ) -> mkv_core::assets::AssetsSubtitles {
-        Default::default()
+        mkv_core::assets::inspect_assets_subtitles(assets_dir, releases).await
     }
 
     async fn clear_cache(&self) -> Result<(), String> {
@@ -371,10 +371,20 @@ fn closing_the_window_leaves_setup_for_next_launch_but_escape_remembers_defaults
         )
     };
     {
-        let (_rt, app, _, _) = launch();
+        let (rt, app, core, publisher) = launch();
+        let scan = Arc::new(crate::ScanState::default());
+        crate::wire_close(
+            &app,
+            crate::JobState::new(rt.handle().clone()),
+            Arc::clone(&scan),
+        );
         app.show().unwrap();
         assert!(app.global::<Languages>().get_setup());
         app.window().dispatch_event(WindowEvent::CloseRequested);
+        rt.block_on(core.state()).unwrap();
+        publisher.flush();
+        assert!(scan.ensure_accepting_starts().is_err());
+        assert!(app.global::<Languages>().get_setup());
     }
     assert!(!dir.path().join("languages").exists());
 
@@ -396,6 +406,82 @@ fn closing_the_window_leaves_setup_for_next_launch_but_escape_remembers_defaults
 }
 
 #[test]
+fn escape_closes_only_the_picker_before_dismissing_setup_or_settings() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = tempfile::tempdir().unwrap();
+    for setup in [true, false] {
+        let (rt, app, core, publisher) = harness(
+            FakeInspector::default(),
+            LanguageFile(Some(dir.path().to_owned())),
+        );
+        let flush = || {
+            rt.block_on(core.state()).unwrap();
+            publisher.flush();
+        };
+        let languages = app.global::<Languages>();
+        if !setup {
+            app.set_sheet_open(true);
+            languages.invoke_open_dialog();
+            flush();
+        }
+        app.show().unwrap();
+        assert_eq!(languages.get_setup(), setup);
+        languages.invoke_choose(LanguageField::Subtitle, "fin".into());
+        flush();
+        // Tab from Use defaults / Cancel past Save and × to the video picker.
+        press(
+            &app,
+            &[Key::Tab, Key::Tab, Key::Tab, Key::Return, Key::Escape],
+        );
+        flush();
+        assert!(languages.get_open());
+        assert_eq!(languages.get_fields().subtitle, "fin");
+        if setup {
+            assert!(!dir.path().join("languages").exists());
+        }
+        press(&app, &[Key::Escape]);
+        flush();
+        assert!(!languages.get_open());
+        assert!(languages.get_fields().subtitle.is_empty());
+        assert_eq!(app.get_sheet_open(), !setup);
+    }
+}
+
+#[test]
+fn pending_choices_survive_a_delayed_scan_publication() {
+    let dir = saved_defaults();
+    let launch = || {
+        harness(
+            FakeInspector::default().with("/anime", &["Show 01"]),
+            LanguageFile(Some(dir.path().to_owned())),
+        )
+    };
+    let (rt, app, core, publisher) = launch();
+    let languages = app.global::<Languages>();
+    languages.invoke_open_dialog();
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    rt.block_on(core.dispatch(Intent::ScanDirectory {
+        mode: PipelineMode::Remux,
+        path: "/anime".into(),
+        no_cache: false,
+    }))
+    .unwrap();
+    let scanned = rt.block_on(core.state()).unwrap();
+    languages.invoke_choose(LanguageField::Audio, "eng".into());
+    // Deliver the older scan state after the user has edited the first field.
+    crate::languages::show(&app, &scanned.languages);
+    languages.invoke_choose(LanguageField::Subtitle, "fin".into());
+    languages.invoke_save();
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    let (_rt, next, _, _) = launch();
+    let saved = next.global::<Languages>().get_fields();
+    assert_eq!(saved.audio, "eng");
+    assert_eq!(saved.subtitle, "fin");
+}
+
+#[test]
 fn language_choices_are_searchable_staged_and_shared_across_settings() {
     let dir = saved_defaults();
     let (rt, app, core, publisher) = harness(
@@ -414,6 +500,20 @@ fn language_choices_are_searchable_staged_and_shared_across_settings() {
     assert!(!languages.get_setup());
     assert!(languages.get_open());
     let original = languages.get_summary();
+    for (query, code) in [
+        ("English", "eng"),
+        ("Chinese", "zho"),
+        ("French", "fra"),
+        ("Greek", "ell"),
+        ("portu", "por"),
+        ("Turkish", "tur"),
+        ("Persian", "fas"),
+        ("Norwegian", "nor"),
+        ("Romanian", "ron"),
+    ] {
+        let hits = languages.invoke_search(LanguageField::Audio, query.into());
+        assert_eq!(hits.codes.row_data(0).unwrap(), code, "{query}");
+    }
     for (field, query, label) in [
         (LanguageField::Video, "Japanese", "Japanese (jpn)"),
         (LanguageField::Audio, "fre", "French (fra)"),
@@ -649,6 +749,13 @@ fn inspector_retags_replacement_files_and_keeps_custom_tags_on_preference_change
     flush();
     assert_eq!(app.get_remux_inspector().custom_language, "fil-PH");
     assert!(app.get_remux_inspector().subtitle_warning.is_empty());
+    for choice in ["eng", "custom"] {
+        app.set_sub_language(choice.into());
+        app.invoke_subtitle_options_changed();
+        flush();
+    }
+    assert!(app.get_sub_custom().is_empty());
+    assert!(app.get_remux_inspector().custom_language.is_empty());
     app.invoke_choose_subtitle(1);
     flush();
     assert_eq!(app.get_sub_language(), "eng");
@@ -732,4 +839,48 @@ fn inspector_and_queue_show_the_selected_tracks_and_format_specific_fallbacks() 
         extract.subtitle_warning,
         "No English ASS/SSA subtitle. Using Indonesian."
     );
+}
+
+#[test]
+fn committing_an_assets_directory_refreshes_the_subtitle_preview() {
+    let dir = saved_defaults();
+    let assets = dir.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    std::fs::write(assets.join("Show 01.eng.ass"), "[Script Info]").unwrap();
+    let (rt, app, core, publisher) = harness(
+        FakeInspector::default().with("/anime", &["Show 01", "Show 02"]),
+        LanguageFile(Some(dir.path().to_owned())),
+    );
+    rt.block_on(core.dispatch(Intent::ScanDirectory {
+        mode: PipelineMode::Remux,
+        path: "/anime".into(),
+        no_cache: false,
+    }))
+    .unwrap();
+    publisher.flush();
+    app.set_sheet_open(true);
+    let mut form = app.get_remux_form();
+    form.assets_dir = assets.to_string_lossy().as_ref().into();
+    app.set_remux_form(form);
+    app.global::<Sheet>().invoke_committed("assets_dir".into());
+    app.invoke_close_sheet();
+    rt.block_on(async {
+        for _ in 0..100 {
+            if core.state().await.unwrap().remux.rows[0]
+                .meta
+                .contains("Assets dir fallback")
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    });
+    publisher.flush();
+    assert!(app.get_sub_ladder().row_data(4).unwrap().chosen);
+    app.invoke_inspect("Show 02".into());
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    let missing = app.get_sub_ladder().row_data(4).unwrap();
+    assert!(!missing.found);
+    assert_eq!(missing.tag, "None");
 }

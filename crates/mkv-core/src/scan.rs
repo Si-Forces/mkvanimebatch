@@ -16,7 +16,7 @@ use tempfile::NamedTempFile;
 use tracing::warn;
 
 use crate::domain::{
-    natural_sort_key, parse_episode, subtitle_parts, AudioTrack, EpisodeInfo, MkvTrack,
+    natural_sort_key, parse_episode, parse_subtitle_episode, AudioTrack, EpisodeInfo, MkvTrack,
     COVER_EXTENSIONS, FONT_EXTENSIONS,
 };
 use crate::fonts::FONT_DIR_NAMES;
@@ -382,7 +382,7 @@ pub fn create_parsed_file(path: impl Into<PathBuf>) -> ParsedFile {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let parsed = if is_subtitle_ext(&path_ext_lower(&path)) {
-        parse_episode(&subtitle_parts(&stem).0)
+        parse_subtitle_episode(&stem)
     } else {
         parse_episode(&stem)
     };

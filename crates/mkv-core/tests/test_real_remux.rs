@@ -86,6 +86,43 @@ fn sample_video(path: &Path) {
 }
 
 #[tokio::test]
+async fn remux_uses_language_tags_without_title_words_or_subtitle_descriptors() {
+    if !media_tools_available() {
+        return;
+    }
+    let input = tempdir().unwrap();
+    let output = tempdir().unwrap();
+    let template = output.path().join("template.mkv");
+    sample_video(&template);
+    let cases = [
+        ("To-Love-Ru - 01", ".eng", "en"),
+        ("Show - 02", ".en-forced", "en"),
+        ("Show - 03", ".en-US-forced", "en-US"),
+        ("Show - 04", ".pt-full", "pt"),
+        ("Show - 05", " track3_tso", "ts"),
+    ];
+    for (stem, tag, _) in cases {
+        fs::copy(&template, input.path().join(format!("{stem}.mkv"))).unwrap();
+        fs::write(
+            input.path().join(format!("{stem}{tag}.srt")),
+            b"1\n00:00:00,000 --> 00:00:00,900\nDIALOGUE\n",
+        )
+        .unwrap();
+    }
+    run_media(BatchRequest {
+        input_dir: input.path().into(),
+        out_dir: Some(output.path().into()),
+        ..Default::default()
+    })
+    .await;
+    for (stem, _, expected) in cases {
+        let mkv = output.path().join(format!("{stem}.mkv"));
+        let metadata = probe_video_mkvmerge(&mkv).await.unwrap();
+        assert_eq!(metadata.tracks[1].properties.language(), expected, "{stem}");
+    }
+}
+
+#[tokio::test]
 async fn manual_subtitle_defaults_to_its_assigned_language_or_filename() {
     if !media_tools_available() {
         return;

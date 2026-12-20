@@ -18,7 +18,7 @@ Asset resolution, episode numbering, and track/cover/chapter/font conventions en
    - Within one directory, an **exact** season match (both seasons known and equal) ranks above an **open** match (either season unknown), then ASS over other formats, then language (`ind` > `und` > `eng` > other), dialogue keywords, shorter filename, and scan order.
 
 2. **Episode numbering & fractional suffixes**:
-   - Strip recognized subtitle language suffixes before episode parsing so a numeric region such as `es-419` cannot become an episode.
+   - Strip all recognized subtitle language markers before episode parsing so a numeric region such as `es-419` cannot become an episode. The rightmost marker supplies the language. Recognize explicit track markers such as `track3_tso` after spaces as well as separators. Validate inferred BCP-47 subtags against the IANA registry and exclude subtitle descriptors such as `-forced` from the tag.
    - `domain::format_ep` zero-pads the integer part and keeps numeric fractional suffixes (1–2 digits, e.g., `01.5`, `02.25`) verbatim.
    - `parse_episode` rejects audio-channel layout numbers (`1.0`, or `2`/`4`/`5`/`6`/`7` with `.0`/`.1`) in bracketed, bare, compact-dash, or qualifier positions unless zero-padded (`04.1`) or preceded by a spaced dash (`Show - 5.1`), and strips technical tails (`10-bit`, `1080p`).
 
@@ -26,7 +26,7 @@ Asset resolution, episode numbering, and track/cover/chapter/font conventions en
    - Remux keeps the first video stream and its flags. Keep original leaves its language alone. An explicit video language overrides only that output track's tag.
    - Exclude audio identified by `FlagCommentary`, `FlagVisualImpaired` or the commentary/audio description name heuristic whenever regular audio exists. Prefer the requested audio language within the eligible pool, falling back to Automatic. For matches, prefer stereo dialogue, then stereo, then original order.
    - Match ISO 639 aliases and BCP-47 primary subtags. Preserve the effective audio and subtitle tags including region or script, even during FLAC conversion. Write known unknowns as `und`.
-   - `LanguageIETF` overrides `Language` in both probes. Native EBML treats missing elements as unknown. Under RFC 9559 §5.1.4.1.19 the `mkvmerge -J` fallback reports omitted language as `eng`, indistinguishable from explicit English in JSON.
+   - A nonempty `LanguageIETF` overrides `Language` in both probes. Native EBML treats missing elements as unknown. Under RFC 9559 §5.1.4.1.19 the `mkvmerge -J` fallback reports omitted language as `eng`, indistinguishable from explicit English in JSON.
 
 4. **Cover precedence**:
    - Episode covers: `<video-stem>_cover.<ext>`, `<video-stem>.cover.<ext>`, or an adjacent `<video-stem>.<ext>`.

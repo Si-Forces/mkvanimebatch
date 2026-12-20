@@ -211,7 +211,7 @@ impl Queue {
                 &item.name,
                 &item.release,
                 &meta.subtitle_tracks,
-                self.assets.get(&item.release),
+                self.assets.get(&item.release).map(AsRef::as_ref),
                 subtitle,
             ));
         }

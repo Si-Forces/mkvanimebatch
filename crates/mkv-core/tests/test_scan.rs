@@ -440,7 +440,7 @@ async fn test_inspection_preserves_cache_when_input_directory_disappears() {
 #[test]
 fn numeric_subtitle_regions_are_not_episode_numbers() {
     let tmp = tempdir().unwrap();
-    for name in [
+    let names = [
         "Show 01.es-419.srt",
         "Show 01.ar-001.ass",
         "Show 01.en-150.srt",
@@ -451,11 +451,19 @@ fn numeric_subtitle_regions_are_not_episode_numbers() {
         "Show 01.es-419.v2.srt",
         "Show 01 [es-419] [1080p].ass",
         "[es-419] Show 01.ass",
-    ] {
+        "Show 01 [es-419] [English].srt",
+        "[es-419] Show 01 [English].ass",
+        "Show 01 [es-419].spa.srt",
+        "Show 01.es-419.en-150.srt",
+        "Show 01 [es-419-forced].srt",
+        "Show 01.es-419-SDH.srt",
+        "es-419.Show 01.srt",
+    ];
+    for name in names {
         fs::write(tmp.path().join(name), b"subtitle").unwrap();
     }
     let scan = scan_assets(tmp.path(), None);
-    assert_eq!(scan.subs.len(), 10);
+    assert_eq!(scan.subs.len(), names.len());
     for sub in &scan.subs {
         assert_eq!(sub.parsed.as_ref().unwrap().ep, "01", "{}", sub.name);
     }

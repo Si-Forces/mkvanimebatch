@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::domain::{
     ancestor_dirs, detect_sub_lang, is_dialogue_track, lang_label, lang_mkv_tag, natural_sort_key,
@@ -11,7 +12,6 @@ use crate::domain::{
 };
 use crate::fonts::{find_fonts_dir, scan_fonts, FontInfo};
 use crate::language::canonical;
-use crate::pipeline::release_assets_dir;
 use crate::scan::{
     create_parsed_file, list_subtitle_files, path_ext_lower, scan_assets, InspectedVideo,
     InspectionResult, ParsedFile, ScanCache,
@@ -122,7 +122,19 @@ impl MatchedSubtitles {
     }
 }
 
-pub type AssetsSubtitles = HashMap<String, SubIndex>;
+/// Releases without their own mirrored directory share the assets root's index.
+pub type AssetsSubtitles = HashMap<String, Arc<SubIndex>>;
+
+/// Mirror the release's relative path under the assets root when that folder exists.
+pub(crate) fn release_assets_dir(assets: &Path, relative: &Path) -> PathBuf {
+    if !relative.as_os_str().is_empty() && relative != Path::new(".") {
+        let candidate = assets.join(relative);
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    assets.to_owned()
+}
 
 fn fallback_dirs(assets: &Path) -> impl Iterator<Item = &Path> {
     std::iter::once(assets).chain(assets.parent().filter(|dir| dir.is_dir()))
@@ -135,19 +147,23 @@ pub async fn inspect_assets_subtitles(
 ) -> AssetsSubtitles {
     tokio::task::spawn_blocking(move || {
         let mut files = HashMap::new();
+        let mut indexes = HashMap::new();
         let mut result = HashMap::new();
         for release in releases {
-            let dir = release_assets_dir(&assets_dir, Path::new(&release), Path::new(""));
-            let mut index = SubIndex::new();
-            for folder in fallback_dirs(&dir) {
-                let paths = files
-                    .entry(folder.to_owned())
-                    .or_insert_with(|| list_subtitle_files(folder));
-                for path in paths.iter() {
-                    index.add(create_parsed_file(path));
+            let dir = release_assets_dir(&assets_dir, Path::new(&release));
+            let index = indexes.entry(dir).or_insert_with_key(|dir| {
+                let mut index = SubIndex::new();
+                for folder in fallback_dirs(dir) {
+                    let paths = files
+                        .entry(folder.to_owned())
+                        .or_insert_with(|| list_subtitle_files(folder));
+                    for path in paths.iter() {
+                        index.add(create_parsed_file(path));
+                    }
                 }
-            }
-            result.insert(release, index);
+                Arc::new(index)
+            });
+            result.insert(release, Arc::clone(index));
         }
         result
     })
@@ -276,7 +292,7 @@ impl SubIndex {
             .path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("ass"));
-        let is_dialogue = is_dialogue_track(&sub_file.stem);
+        let is_dialogue = sub_file.stem.split('.').any(is_dialogue_track);
         self.index.entry(key).or_default().push(SubEntry {
             file: sub_file,
             lang,

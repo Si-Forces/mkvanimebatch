@@ -334,7 +334,7 @@ export component InspectorPane inherits Rectangle {
                                             font-weight: rung.chosen ? 600 : 400;
                                             overflow: elide;
                                         }
-                                        if rung.found: Caption {
+                                        if rung.detail != "": Caption {
                                             text: rung.detail;
                                             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                                             color: Theme.path;

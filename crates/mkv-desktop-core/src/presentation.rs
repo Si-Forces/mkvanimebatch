@@ -347,7 +347,6 @@ pub fn subtitle_ladder(
 ) -> Vec<Rung> {
     let mut details: [String; 5] = Default::default();
     details[0] = assignment.unwrap_or_default().into();
-    details[4] = assets_dir.into();
     for candidate in &subs.candidates {
         details[source_rung(&candidate.source)] = match &candidate.source {
             SubtitleSource::Embedded(id) => meta
@@ -371,18 +370,24 @@ pub fn subtitle_ladder(
         .map(|(at, (&(key, label, _), detail))| {
             let chosen = winner == Some(at);
             let found = !detail.is_empty();
+            // An unnumbered video skips the configured folder without looking up a match.
+            let skipped_folder = key == "assets" && subs.unnumbered && !assets_dir.is_empty();
             let tag = match (chosen, key) {
                 (true, "manual") => "Used",
                 (true, _) => "Auto",
+                _ if skipped_folder || (subs.unnumbered && found) => "Skipped",
                 _ if !found => "None",
-                _ if subs.unnumbered => "Skipped",
                 (_, "assets") => "Fallback",
                 _ => "Found",
             };
             Rung {
                 key,
                 label,
-                detail,
+                detail: if skipped_folder {
+                    assets_dir.into()
+                } else {
+                    detail
+                },
                 chosen,
                 found,
                 tag,

@@ -1,6 +1,5 @@
 //! Domain logic for episode identity, track scoring, language mapping, and fansub heuristics.
 
-use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -119,8 +118,8 @@ impl TrackProperties {
     pub(crate) fn language_tag(&self) -> Option<&str> {
         self.language_ietf
             .as_deref()
-            .or(self.language.as_deref())
             .filter(|tag| !tag.is_empty())
+            .or_else(|| self.language.as_deref().filter(|tag| !tag.is_empty()))
     }
 
     pub fn language(&self) -> &str {
@@ -358,107 +357,9 @@ pub fn ancestor_dirs(mkv_dir: &Path, root_input_dir: &Path) -> Vec<PathBuf> {
 static OFFSET_TAG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\.\[[-+]?\d+(?:\.\d+)?s\]$").unwrap());
 
-// Bare suffixes also carry release markers such as .hi (hearing impaired) and .fin.
-const BARE_LANGS: &[&str] = &[
-    "ind", "id", "eng", "en", "jpn", "ja", "und", "zho", "chi", "zh", "kor", "ko", "ara", "ar",
-    "por", "pt", "spa", "es", "fra", "fre", "fr", "deu", "ger", "de", "ita", "it", "rus", "ru",
-    "tha", "th", "vie", "vi", "msa", "may", "ms", "fi", "hin", "nld", "dut", "nl", "swe", "sv",
-    "nor", "no", "dan", "da", "pol", "pl", "heb", "he", "tur", "tr", "ell", "gre", "el", "ces",
-    "cze", "cs", "hun", "hu", "ukr", "uk", "ron", "rum", "ro", "fas", "per", "fa", "fil", "tgl",
-    "tl", "ben", "bn", "urd", "ur",
-];
-
-static LANG_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[._])(?:(track\d+)[._])?([a-z]{2,3}(?:-[a-z0-9]{1,8})*)(_track\d+)?")
-        .unwrap()
-});
-
-static BRACKET_LANG_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\[([^\[\]]+)\]|\(([^()]+)\)").unwrap());
-
-// Only accept tag-shaped filename tokens, not release labels like [Hi-Res] or [CR-WEB].
-static FILENAME_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i)^[a-z]{2,3}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?",
-        r"(?:-[a-z0-9]{5,8}|-[0-9][a-z0-9]{3})*(?:-[a-z0-9](?:-[a-z0-9]{2,8})+)*$",
-    ))
-    .unwrap()
-});
-
-fn filename_code(tag: &str) -> Option<&'static str> {
-    if FILENAME_TAG_RE.is_match(tag) {
-        canonical(tag)
-    } else {
-        None
-    }
-}
-
-/// Share the same language boundaries between indexing and detection so numeric regions
-/// like es-419 cannot become the episode number.
-pub(crate) fn subtitle_parts(stem: &str) -> (Cow<'_, str>, &str) {
-    let stem = OFFSET_TAG_RE
-        .find(stem)
-        .map_or(stem, |m| &stem[..m.start()]);
-    let without_tag = |full: regex::Match<'_>| {
-        let before = &stem[..full.start()];
-        let after = &stem[full.end()..];
-        if after.is_empty() {
-            Cow::Borrowed(before)
-        } else {
-            Cow::Owned(format!("{before} {after}"))
-        }
-    };
-    for caps in LANG_SUFFIX_RE.captures_iter(stem) {
-        let full = caps.get(0).unwrap();
-        let tag = caps.get(2).unwrap().as_str();
-        let structured = caps.get(1).is_some() || caps.get(3).is_some() || tag.contains('-');
-        let tail = &stem[full.end()..];
-        if !(tail.is_empty() || structured && tail.starts_with(['.', '_', ' '])) {
-            continue;
-        }
-        let recognized = if structured {
-            filename_code(tag).is_some() || tag.eq_ignore_ascii_case("und")
-        } else {
-            BARE_LANGS.iter().any(|code| tag.eq_ignore_ascii_case(code))
-        };
-        if recognized {
-            return (without_tag(full), tag);
-        }
-    }
-    let mut result = (Cow::Borrowed(stem), "und");
-    for caps in BRACKET_LANG_RE.captures_iter(stem) {
-        let full = caps.get(0).unwrap();
-        // A leading [CR] marks a Crunchyroll release. A trailing [cr] still means Cree.
-        if full.start() == 0 && stem.starts_with("[CR] ") {
-            continue;
-        }
-        let tag = caps.get(1).or_else(|| caps.get(2)).unwrap().as_str().trim();
-        let language = if let Some(code) = filename_code(tag) {
-            if tag.contains('-') || caps.get(2).is_some() {
-                tag
-            } else {
-                code
-            }
-        } else if tag.eq_ignore_ascii_case("indo") {
-            "ind"
-        } else if let Some(code) = language::named(tag) {
-            code
-        } else {
-            continue;
-        };
-        result = (without_tag(full), language);
-    }
-    result
-}
-
-pub fn detect_sub_lang(sub_stem: &str) -> String {
-    let (_, tag) = subtitle_parts(sub_stem);
-    if tag.contains('-') {
-        tag.to_string()
-    } else {
-        tag.to_ascii_lowercase()
-    }
-}
+mod subtitle_filename;
+pub use subtitle_filename::detect_sub_lang;
+pub(crate) use subtitle_filename::parse_subtitle_episode;
 
 // ─── EPISODE PARSER ──────────────────────────────────────────────────────────
 

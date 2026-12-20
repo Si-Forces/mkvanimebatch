@@ -447,11 +447,28 @@ fn test_detect_sub_lang_track_patterns() {
     assert_eq!(detect_sub_lang("Show_01_track2.ind"), "ind");
     assert_eq!(detect_sub_lang("Show_01_tso_track2"), "tso");
     assert_eq!(detect_sub_lang("Show_01_track2.ts"), "ts");
+    assert_eq!(detect_sub_lang("Show 01 track3_hi"), "hi");
+    assert_eq!(detect_sub_lang("Show 02 track3_tso"), "tso");
+    assert_eq!(detect_sub_lang("Show 05 track3_eng.signs"), "eng");
 }
 
 #[test]
 fn test_detect_sub_lang_structured_tags_and_release_word_collisions() {
     for (stem, expected) in [
+        ("To-Love-Ru - 01.eng", "eng"),
+        ("Id-Invaded - 01 [English]", "eng"),
+        ("My-HiME - 01.ind", "ind"),
+        ("Hi-Score Girl - 01", "und"),
+        ("No-Game No-Life - 01", "und"),
+        ("Show 01.en-forced", "en"),
+        ("Show 01.en-US-forced", "en-US"),
+        ("Show 01.en-signs", "en"),
+        ("Show 01.pt-full", "pt"),
+        ("Show 01 [es-419-forced]", "es-419"),
+        ("Show 01.es-419-SDH", "es-419"),
+        ("es-419.Show 01", "es-419"),
+        ("Show 01 [es-419] [English]", "eng"),
+        ("Show 01.es-419.en-GB", "en-GB"),
         ("Show 01.hi", "und"),
         ("Show 01 [Hi-Res Audio]", "und"),
         ("Show 01 [Hi-Res]", "und"),

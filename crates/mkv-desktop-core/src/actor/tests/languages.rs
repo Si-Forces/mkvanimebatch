@@ -78,7 +78,7 @@ async fn assets_results_follow_committed_folder_and_ignore_late_lookups() {
             },
         })
     };
-    edit("/slow").await.unwrap();
+    edit("/initial").await.unwrap();
     core.dispatch(Intent::ScanDirectory {
         mode: REMUX,
         path: "/anime".into(),
@@ -86,6 +86,12 @@ async fn assets_results_follow_committed_folder_and_ignore_late_lookups() {
     })
     .await
     .unwrap();
+    tokio::time::sleep(PUBLISH_INTERVAL * 2).await;
+    let from_scan = core.state().await.unwrap().remux.inspector.unwrap();
+    assert!(from_scan.ladder[4].chosen);
+    assert!(from_scan.ladder[4].detail.contains("initial"));
+    edit("/slow").await.unwrap();
+    core.dispatch(Intent::RefreshAssets).await.unwrap();
     edit("/current").await.unwrap();
     core.dispatch(Intent::RefreshAssets).await.unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -168,6 +174,15 @@ async fn saving_refreshes_both_queues_in_place_after_a_batch() {
     core.dispatch(Intent::EditLanguages(prefs.clone()))
         .await
         .unwrap();
+    core.dispatch(Intent::CancelLanguages).await.unwrap();
+    let cancelled = core.state().await.unwrap();
+    assert_eq!(cancelled.remux.inspector.unwrap(), initial);
+    assert_eq!(cancelled.extract.rows, before.extract.rows);
+
+    core.dispatch(Intent::OpenLanguages).await.unwrap();
+    core.dispatch(Intent::EditLanguages(prefs.clone()))
+        .await
+        .unwrap();
     core.dispatch(Intent::SaveLanguages).await.unwrap();
     let state = core.state().await.unwrap();
     assert_eq!(inspector.inspect_calls(), scans);
@@ -199,4 +214,46 @@ async fn saving_refreshes_both_queues_in_place_after_a_batch() {
         }
     );
     launcher.end_job(0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn commentary_cannot_displace_dialogue_and_remux_names_both_fallbacks() {
+    let mut episode = manifest_item("Show 01.mkv", "Show 01.mkv", ".", None);
+    let mut commentary = track(1, "eng", "A_AAC", 2);
+    commentary.commentary = true;
+    let mut description = track(2, "en-US", "A_AAC", 2);
+    description.visual_impaired = true;
+    episode.metadata.audio_tracks = vec![commentary, description, track(3, "jpn", "A_FLAC", 2)];
+    episode.metadata.subtitle_tracks = vec![subtitle(4, "ASS", "ind")];
+    let manifest = InspectionManifest {
+        items: vec![episode],
+        ..manifest_of(&[])
+    };
+    let inspector = FakeInspector::default().with("/anime", manifest);
+    let (core, _) = spawn_core(inspector, FakeLauncher::default(), FakeSampler::default());
+    core.dispatch(Intent::ScanDirectory {
+        mode: REMUX,
+        path: "/anime".into(),
+        no_cache: false,
+    })
+    .await
+    .unwrap();
+    core.dispatch(Intent::OpenLanguages).await.unwrap();
+    core.dispatch(Intent::EditLanguages(LanguagePreferences {
+        audio: Some("eng".into()),
+        subtitle: Some("eng".into()),
+        ..Default::default()
+    }))
+    .await
+    .unwrap();
+    core.dispatch(Intent::SaveLanguages).await.unwrap();
+    let selected = core.state().await.unwrap().remux.inspector.unwrap();
+    assert_eq!(
+        selected.audio_warning,
+        "English audio unavailable. Using Japanese."
+    );
+    assert_eq!(
+        selected.subtitle_warning,
+        "English subtitle unavailable. Using Indonesian."
+    );
 }

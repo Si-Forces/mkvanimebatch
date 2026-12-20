@@ -234,6 +234,9 @@ pub(crate) fn wire(
         if let Some(app) = shown.upgrade() {
             let insp = app.get_remux_inspector();
             if insp.assigned {
+                if app.get_sub_language() != "custom" {
+                    app.set_sub_custom(Default::default());
+                }
                 assign_subtitle(&s, &app, &insp.asset_path);
             }
         }

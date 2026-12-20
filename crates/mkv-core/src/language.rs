@@ -41,11 +41,25 @@ pub fn canonical(tag: &str) -> Option<&'static str> {
     lookup(tag).map(|(code, _, _)| code)
 }
 
+/// Validate inferred subtags against the IANA registry before handing them to mkvmerge.
+pub(crate) fn filename_code(tag: &str) -> Option<&'static str> {
+    let (code, aliases, _) = lookup(tag)?;
+    if let Some((_, subtags)) = tag.split_once('-') {
+        // BCP 47 uses the two-letter primary when one exists, even for filenames like eng-GB.
+        let primary = aliases.split_ascii_whitespace().next().unwrap_or(code);
+        let parsed = language_tags::LanguageTag::parse(&format!("{primary}-{subtags}")).ok()?;
+        if !parsed.is_valid() {
+            return None;
+        }
+    }
+    Some(code)
+}
+
 pub(crate) fn label(tag: &str) -> Option<&'static str> {
     lookup(tag).and_then(|(_, _, names)| names.split(';').next())
 }
 
-pub(crate) fn named(name: &str) -> Option<&'static str> {
+pub fn named(name: &str) -> Option<&'static str> {
     languages()
         .find(|lang| lang.names.split("; ").any(|n| n.eq_ignore_ascii_case(name)))
         .map(|lang| lang.code)

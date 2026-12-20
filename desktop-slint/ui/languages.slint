@@ -105,9 +105,7 @@ export component LanguagePicker inherits ClickArea {
             capture-key-pressed(event) => {
                 if event.text == Key.Escape {
                     popup.close();
-                    if root.field != LanguageField.manual {
-                        Languages.cancel();
-                    }
+                    root.focus();
                     return accept;
                 }
                 if event.text == Key.Return {
@@ -147,6 +145,8 @@ export component LanguagePicker inherits ClickArea {
                     }
                     results := StandardListView {
                         model: picker.options.items;
+                        accessible-label: root.label + " options";
+                        init => { self.set-current-item(0); }
                         item-pointer-event(i, event, _) => {
                             if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
                                 picker.choose(i);
@@ -174,14 +174,10 @@ export component LanguageDialog inherits Rectangle {
         capture-key-pressed(event) => {
             let back = event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift);
             if back && close.has-focus {
-                if root.busy {
-                    cancel.focus();
-                } else {
-                    save.focus();
-                }
+                save.focus();
                 return accept;
             }
-            if !back && event.text == Key.Tab && (save.focused || (root.busy && cancel.focused)) {
+            if !back && event.text == Key.Tab && save.focused {
                 close.focus();
                 return accept;
             }
@@ -193,6 +189,7 @@ export component LanguageDialog inherits Rectangle {
             height: body.preferred-height;
             accessible-role: groupbox;
             accessible-label: "Language Preferences";
+            accessible-description: prompt.text;
 
             body := VerticalLayout {
                 padding: 20px;
@@ -209,12 +206,14 @@ export component LanguageDialog inherits Rectangle {
                     }
                     close := Button {
                         text: "×";
+                        enabled: !root.busy;
                         width: 32px;
                         accessible-label: "Close Language Preferences";
                         clicked => { Languages.cancel(); }
                     }
                 }
-                Text {
+                prompt := Text {
+                    accessible-role: none;
                     text: "Choose your preferred track languages. You can change these later in Settings.";
                     color: Theme.mute;
                     wrap: word-wrap;
@@ -223,16 +222,17 @@ export component LanguageDialog inherits Rectangle {
                     spacing-horizontal: 16px;
                     spacing-vertical: 10px;
                     Row {
-                        Caption { text: "Video language tag"; color: Theme.fg; vertical-alignment: center; }
+                        Caption { text: "Video language tag"; color: Theme.fg; vertical-alignment: center; accessible-role: none; }
                         LanguagePicker {
                             label: "Video language tag";
+                            field: video;
                             code: Languages.fields.video;
                             enabled: !root.busy;
                             selected(code) => { Languages.choose(self.field, code); }
                         }
                     }
                     Row {
-                        Caption { text: "Audio language"; color: Theme.fg; vertical-alignment: center; }
+                        Caption { text: "Audio language"; color: Theme.fg; vertical-alignment: center; accessible-role: none; }
                         LanguagePicker {
                             label: "Audio language";
                             field: audio;
@@ -242,7 +242,7 @@ export component LanguageDialog inherits Rectangle {
                         }
                     }
                     Row {
-                        Caption { text: "Subtitle language"; color: Theme.fg; vertical-alignment: center; }
+                        Caption { text: "Subtitle language"; color: Theme.fg; vertical-alignment: center; accessible-role: none; }
                         LanguagePicker {
                             label: "Subtitle language";
                             field: subtitle;
@@ -260,7 +260,8 @@ export component LanguageDialog inherits Rectangle {
                         clicked => { Languages.restore-defaults(); }
                     }
                     Rectangle { horizontal-stretch: 1; }
-                    cancel := PillButton {
+                    PillButton {
+                        enabled: !root.busy;
                         init => { self.focus(); }
                         text: Languages.setup ? "Use defaults" : "Cancel";
                         clicked => { Languages.cancel(); }

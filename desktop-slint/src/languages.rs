@@ -31,12 +31,15 @@ fn search(value: LanguageField, query: &str) -> LanguageOptions {
 pub(crate) fn show(app: &App, view: &LanguageView) {
     let ui = app.global::<Languages>();
     ui.set_summary(view.summary().into());
-    let prefs = view.pending.as_ref().unwrap_or(&view.active);
-    ui.set_fields(LanguageFields {
-        video: prefs.video.as_deref().unwrap_or_default().into(),
-        audio: prefs.audio.as_deref().unwrap_or_default().into(),
-        subtitle: prefs.subtitle.as_deref().unwrap_or_default().into(),
-    });
+    // Only the open dialog edits these fields. Scan and telemetry snapshots can lag a keystroke.
+    if !ui.get_open() || view.pending.is_none() {
+        let prefs = view.pending.as_ref().unwrap_or(&view.active);
+        ui.set_fields(LanguageFields {
+            video: prefs.video.as_deref().unwrap_or_default().into(),
+            audio: prefs.audio.as_deref().unwrap_or_default().into(),
+            subtitle: prefs.subtitle.as_deref().unwrap_or_default().into(),
+        });
+    }
     ui.set_setup(view.setup);
     ui.set_open(view.pending.is_some());
     ui.set_warning(view.warning.as_deref().unwrap_or_default().into());

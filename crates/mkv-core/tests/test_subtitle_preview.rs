@@ -281,6 +281,8 @@ async fn language_priority_agrees_across_preview_and_remux() {
         "Show 04.jpn.ass",
         "Show 05.eng.srt",
         "Show 06.es-419.srt",
+        "Show 07 Signs.eng.ass",
+        "Show 07 Dialogue.en-GB.ass",
     ] {
         fs::write(release.join(name), b"").unwrap();
     }
@@ -320,6 +322,7 @@ async fn language_priority_agrees_across_preview_and_remux() {
         ("04", false, Some("eng"), Some("Show 04.en-GB.ass")),
         ("05", true, Some("eng"), Some("Show 05.eng.srt")),
         ("06", false, Some("spa"), Some("Show 06.es-419.srt")),
+        ("07", false, Some("eng"), Some("Show 07 Dialogue.en-GB.ass")),
         ("419", false, Some("spa"), None),
     ] {
         let name = format!("Show {episode}.mkv");
@@ -328,8 +331,13 @@ async fn language_priority_agrees_across_preview_and_remux() {
             tracks: has_embedded.then(|| embedded.clone()).into_iter().collect(),
             ..Default::default()
         });
-        let preview =
-            index.match_episode(&name, key, inspected.tracks(), fallback.get(key), preferred);
+        let preview = index.match_episode(
+            &name,
+            key,
+            inspected.tracks(),
+            fallback.get(key).map(AsRef::as_ref),
+            preferred,
+        );
         let output = resolver.resolve_for(&video, Some(&inspected), None, None, preferred);
         assert_eq!(
             output

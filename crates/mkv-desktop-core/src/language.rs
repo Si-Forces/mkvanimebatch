@@ -2,7 +2,7 @@
 
 use crate::presentation::language_text;
 use mkv_core::domain::lang_label;
-use mkv_core::language::{canonical, languages, LanguagePreferences};
+use mkv_core::language::{canonical, languages, named, LanguagePreferences};
 
 pub trait LanguageStore: Send + 'static {
     fn load(&self) -> LanguageLoad;
@@ -99,7 +99,7 @@ impl LanguageField {
         let query = query.trim().to_lowercase();
         let mut options = Vec::new();
         // A short code like "fi" also occurs in names. Put the exact match first for Enter.
-        let exact = canonical(&query);
+        let exact = canonical(&query).or_else(|| named(&query));
         if let Some(code) = exact {
             options.push((code, self.label(code)));
         }
@@ -113,8 +113,12 @@ impl LanguageField {
                 options.push((code, text));
             }
         }
+        let start = options.len();
         for lang in languages().filter(|l| Some(l.code) != exact && l.matches(&query)) {
             options.push((lang.code, format!("{} ({})", lang.name, lang.code)));
+        }
+        if !query.is_empty() {
+            options[start..].sort_by_key(|(_, label)| !label.to_lowercase().starts_with(&query));
         }
         options
     }

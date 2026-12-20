@@ -611,6 +611,7 @@ mod tests {
         let cases = [
             (Some("jpn"), Some("en-US"), "en-US"),
             (Some("eng"), Some("und"), "und"),
+            (Some("jpn"), Some(""), "jpn"),
             (None, Some("id-ID"), "id-ID"),
             (None, Some("ja"), "ja"),
             (Some("ind"), None, "ind"),

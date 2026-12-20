@@ -147,23 +147,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
     })?;
 
-    let close = {
-        let (window, job, scan) = (app.as_weak(), job.clone(), Arc::clone(&scan));
-        let closing = Arc::new(AtomicBool::new(false));
-        move || {
-            start_close(
-                window.clone(),
-                job.clone(),
-                Arc::clone(&scan),
-                Arc::clone(&closing),
-            )
-        }
-    };
-    app.on_close_window(close.clone());
-    app.window().on_close_requested(move || {
-        close();
-        CloseRequestResponse::KeepWindowShown
-    });
+    wire_close(&app, job.clone(), Arc::clone(&scan));
 
     let window = app.as_weak();
     app.on_minimize_window(move || {
@@ -191,6 +175,26 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     runtime.shutdown_background();
     result.map_err(Into::into)
+}
+
+fn wire_close(app: &App, job: JobState, scan: Arc<ScanState>) {
+    let close = {
+        let window = app.as_weak();
+        let closing = Arc::new(AtomicBool::new(false));
+        move || {
+            start_close(
+                window.clone(),
+                job.clone(),
+                Arc::clone(&scan),
+                Arc::clone(&closing),
+            )
+        }
+    };
+    app.on_close_window(close.clone());
+    app.window().on_close_requested(move || {
+        close();
+        CloseRequestResponse::KeepWindowShown
+    });
 }
 
 fn start_close(

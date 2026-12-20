@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, Semaphore};
 pub use tokio_util::sync::CancellationToken;
 
-use crate::assets::{claim_leftover_chapters, ReleasePreparer};
+use crate::assets::{claim_leftover_chapters, release_assets_dir, ReleasePreparer};
 use crate::domain::{relative_to, resolve_output_dir};
 use crate::extract::{extract_mkv_file, extract_output_dir};
 use crate::fonts::FontRegistry;
@@ -262,18 +262,6 @@ fn fonts_dir_for(
     resolve_output_dir(&mkv_dir.join("placeholder.mkv"), input_dir, out_override).join("fonts")
 }
 
-/// Mirrors `mkv_dir`'s position under `input_dir` inside `assets`, falling back to the
-/// assets root when no mirrored directory exists.
-pub(crate) fn release_assets_dir(assets: &Path, mkv_dir: &Path, input_dir: &Path) -> PathBuf {
-    if let Some(rel) = relative_to(mkv_dir, input_dir) {
-        let candidate = assets.join(rel);
-        if candidate.is_dir() {
-            return candidate;
-        }
-    }
-    assets.to_path_buf()
-}
-
 /// Rejects discovered files that share an [`ItemId`], then narrows the batch to
 /// `selected_items` in selection order. Every selection must name a discovered file.
 fn apply_selected_items(
@@ -506,10 +494,10 @@ pub(crate) fn prepare_release_dirs<'a>(
         if cancel_token.is_cancelled() {
             return None;
         }
-        let resolved_assets_dir = config
-            .assets_dir
-            .as_deref()
-            .map(|assets| release_assets_dir(assets, mkv_dir, &config.input_dir));
+        let resolved_assets_dir = config.assets_dir.as_deref().map(|assets| {
+            let relative = relative_to(mkv_dir, &config.input_dir).unwrap_or_default();
+            release_assets_dir(assets, &relative)
+        });
         let prepared = preparer.prepare(
             mkv_dir,
             &config.input_dir,
