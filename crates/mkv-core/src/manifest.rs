@@ -299,7 +299,8 @@ fn extract_mkv_metadata(inspected: &InspectedVideo) -> InspectionMetadata {
     });
 
     let mut metadata = InspectionMetadata {
-        video_language: video.map(|v| v.properties.language().to_owned()),
+        // Keep original leaves the video header alone, so omitted language elements default to eng (RFC 9559).
+        video_language: video.map(|v| v.properties.language_tag().unwrap_or("eng").to_owned()),
         video_pos: u32::try_from(inspected.video_track_pos()).unwrap_or(0),
         audio_tracks: inspected.audio_tracks(),
         subtitle_tracks: inspected.subtitle_tracks(),
@@ -624,11 +625,33 @@ mod tests {
     #[test]
     fn test_extract_mkv_metadata_without_audio_or_subtitles() {
         let meta = extract_mkv_metadata(&InspectedVideo::new(MkvmergeMetadata::default()));
+        assert_eq!(meta.video_language, None);
         assert_eq!(meta.audio_summary, None);
         assert_eq!(meta.has_flac, None);
         assert_eq!(meta.selected_audio, AudioSelection::NoAudio);
         assert_eq!(meta.sub_summary, None);
         assert_eq!(meta.fonts_count, Some(0));
+    }
+
+    #[test]
+    fn video_language_distinguishes_omitted_default_from_explicit_und() {
+        let omitted = extract_mkv_metadata(&InspectedVideo::new(MkvmergeMetadata {
+            tracks: vec![track("video", TrackProperties::default())],
+            ..Default::default()
+        }));
+        assert_eq!(omitted.video_language.as_deref(), Some("eng"));
+
+        let explicit_und = extract_mkv_metadata(&InspectedVideo::new(MkvmergeMetadata {
+            tracks: vec![track(
+                "video",
+                TrackProperties {
+                    language: Some("und".into()),
+                    ..Default::default()
+                },
+            )],
+            ..Default::default()
+        }));
+        assert_eq!(explicit_und.video_language.as_deref(), Some("und"));
     }
 
     #[test]

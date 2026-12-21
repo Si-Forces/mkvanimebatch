@@ -244,14 +244,21 @@ pub fn lang_mkv_tag(code: &str) -> &str {
 // ─── SUBTITLE SCORING TABLES ─────────────────────────────────────────────────
 
 pub fn score_subtitle_category(language: &str, is_ass: bool) -> i32 {
-    let primary = language.split('-').next().unwrap().to_ascii_lowercase();
-    let rank = match primary.as_str() {
-        "ind" => 6,
-        "id" => 5,
-        "und" => 4,
-        "eng" => 3,
-        "en" => 2,
-        _ => 1,
+    let rank = if language.contains('-') {
+        match canonical(language) {
+            Some("ind") => 6,
+            Some("eng") => 3,
+            _ => 1,
+        }
+    } else {
+        match language.to_ascii_lowercase().as_str() {
+            "ind" => 6,
+            "id" => 5,
+            "und" => 4,
+            "eng" => 3,
+            "en" => 2,
+            _ => 1,
+        }
     };
     if is_ass {
         rank + 6
@@ -758,11 +765,17 @@ pub fn select_best_subtitle_track(
             }
             let language = t.properties.language();
             let matched = preferred.filter(|&code| canonical(language) == Some(code));
+            let has_ietf = t
+                .properties
+                .language_ietf
+                .as_deref()
+                .is_some_and(|tag| !tag.is_empty());
+            let rank_lang = matched
+                .or_else(|| has_ietf.then(|| canonical(language)).flatten())
+                .unwrap_or(language);
             let is_dialogue = is_dialogue_track(t.properties.track_name.as_deref().unwrap_or(""));
-            let score = score_subtitle_category(
-                matched.unwrap_or(language),
-                codec_id.eq_ignore_ascii_case("S_TEXT/ASS"),
-            );
+            let score =
+                score_subtitle_category(rank_lang, codec_id.eq_ignore_ascii_case("S_TEXT/ASS"));
             Some((
                 (matched.is_some(), score, is_dialogue, Reverse(tid)),
                 tid,

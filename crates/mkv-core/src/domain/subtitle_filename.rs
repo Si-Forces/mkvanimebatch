@@ -33,7 +33,7 @@ static TRACK_SUFFIX: LazyLock<Regex> =
 fn without_descriptors(mut tag: &str) -> &str {
     while let Some((base, label)) = tag.rsplit_once('-') {
         // CC can be a real region (en-CC) or a caption label (es-419-CC).
-        if !["forced", "signs", "full", "sdh", "cc"]
+        if !["forced", "signs", "full", "sdh", "cc", "hi"]
             .iter()
             .any(|s| label.eq_ignore_ascii_case(s))
             || filename_code(tag).is_some()

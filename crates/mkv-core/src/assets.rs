@@ -146,6 +146,9 @@ pub async fn inspect_assets_subtitles(
     releases: Vec<String>,
 ) -> AssetsSubtitles {
     tokio::task::spawn_blocking(move || {
+        if !assets_dir.is_dir() {
+            return HashMap::new();
+        }
         let mut files = HashMap::new();
         let mut indexes = HashMap::new();
         let mut result = HashMap::new();

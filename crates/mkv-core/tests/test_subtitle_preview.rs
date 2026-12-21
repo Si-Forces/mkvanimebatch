@@ -322,6 +322,7 @@ async fn language_priority_agrees_across_preview_and_remux() {
         ("04", false, Some("eng"), Some("Show 04.en-GB.ass")),
         ("05", true, Some("eng"), Some("Show 05.eng.srt")),
         ("06", false, Some("spa"), Some("Show 06.es-419.srt")),
+        ("07", false, None, Some("Show 07 Dialogue.en-GB.ass")),
         ("07", false, Some("eng"), Some("Show 07 Dialogue.en-GB.ass")),
         ("419", false, Some("spa"), None),
     ] {
@@ -363,5 +364,27 @@ async fn language_priority_agrees_across_preview_and_remux() {
             None => assert!(!output.matched_subtitle && episode == "419"),
             other => panic!("unexpected {other:?}"),
         }
+    }
+}
+
+#[tokio::test]
+async fn nonexistent_assets_dir_does_not_scan_parent_in_preview() {
+    let tmp = tempdir().unwrap();
+    let parent = tmp.path().join("assets");
+    fs::create_dir_all(&parent).unwrap();
+    let sub = parent.join("Show 01.eng.srt");
+    fs::write(&sub, b"").unwrap();
+
+    for invalid in [parent.join("missing"), sub] {
+        let fallback = inspect_assets_subtitles(invalid, vec![".".into()]).await;
+        assert!(fallback.is_empty());
+        let preview = SubIndex::new().match_episode(
+            "Show 01.mkv",
+            ".",
+            &[],
+            fallback.get(".").map(AsRef::as_ref),
+            Some("eng"),
+        );
+        assert_eq!(preview.selected(), None);
     }
 }

@@ -480,6 +480,11 @@ fn test_detect_sub_lang_structured_tags_and_release_word_collisions() {
         ("Show 01 es-419", "es-419"),
         ("Show 01 es-419_track3", "es-419"),
         ("Show 01.es-419-SDH-forced", "es-419"),
+        ("Show 01.es-419-HI", "es-419"),
+        ("Show 01.es-419-HI-forced", "es-419"),
+        ("Show 01.en-HI", "en"),
+        ("Show 01.hi-IN-HI", "hi-IN"),
+        ("Show 01.hi-HI", "und"),
         ("Show 01.es-419-CC", "es-419"),
         ("Show 01.en-CC", "en-CC"),
         ("Show 01 pt-BR [Signs]", "pt-BR"),
@@ -487,6 +492,7 @@ fn test_detect_sub_lang_structured_tags_and_release_word_collisions() {
         ("Show 01 [es-419] [English]", "eng"),
         ("Show 01.es-419.en-GB", "en-GB"),
         ("Show 01.hi", "und"),
+        ("Show 01 [hi]", "hin"),
         ("Show 01 [Hi-Res Audio]", "und"),
         ("Show 01 [Hi-Res]", "und"),
         ("Show 01 [CR-WEB]", "und"),
@@ -661,6 +667,24 @@ fn preferred_embedded_subtitle_preserves_the_matching_tag_and_breaks_ties_by_dia
             select_best_subtitle_track(&tracks, None, Some(preference)),
             Some((id, tag.into()))
         );
+    }
+}
+
+#[test]
+fn mixed_legacy_and_ietf_subtitles_break_ties_by_dialogue() {
+    for (legacy, ietf) in [("ind", "id-ID"), ("ind", "id"), ("eng", "en-US")] {
+        let mut tracks = [
+            track(1, legacy, "S_TEXT/ASS", "Signs"),
+            track(2, legacy, "S_TEXT/ASS", "Dialogue"),
+        ];
+        tracks[1].properties.language_ietf = Some(ietf.into());
+        for preferred in [None, Some("jpn")] {
+            assert_eq!(
+                select_best_subtitle_track(&tracks, None, preferred),
+                Some((2, ietf.into())),
+                "legacy={legacy} ietf={ietf} preferred={preferred:?}"
+            );
+        }
     }
 }
 

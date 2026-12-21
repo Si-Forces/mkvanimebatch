@@ -443,4 +443,47 @@ mod tests {
         assert_eq!(bad.title, None);
         assert_eq!(bad.offset_ms, None);
     }
+
+    #[test]
+    fn test_inspector_video_language_without_resolution_and_without_video_track() {
+        let draft = SettingsDraft::new(PipelineMode::Remux);
+        let row = Row::test("ep1.mkv");
+        let no_subs = MatchedSubtitles::default();
+        let mut entry = manifest_of(&["ep1.mkv"]).items.remove(0);
+        let video_line = |entry: &ManifestItem, languages: &LanguagePreferences| {
+            inspector_view(
+                true,
+                &draft,
+                0,
+                &row,
+                Some(entry),
+                None,
+                None,
+                &no_subs,
+                &[],
+                languages,
+            )
+            .video
+        };
+
+        // Video track with unknown resolution still displays its effective language.
+        entry.metadata.video_language = Some("eng".into());
+        assert_eq!(
+            video_line(&entry, &LanguagePreferences::default()),
+            "Unknown · English (eng)"
+        );
+
+        let override_jpn = LanguagePreferences {
+            video: Some("jpn".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            video_line(&entry, &override_jpn),
+            "Unknown · Japanese (jpn)"
+        );
+
+        // No video track at all omits any video language suffix even with an override.
+        entry.metadata.video_language = None;
+        assert_eq!(video_line(&entry, &override_jpn), "Unknown");
+    }
 }

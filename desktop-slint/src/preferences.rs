@@ -82,3 +82,28 @@ impl LanguageStore for LanguageFile {
             .inspect_err(|reason| tracing::warn!("Cannot save language preferences: {reason}"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_rejects_missing_duplicate_extra_and_non_canonical_entries() {
+        assert_eq!(
+            parse("video=original\naudio=eng\nsubtitle=auto\n"),
+            Some(LanguagePreferences {
+                video: None,
+                audio: Some("eng".into()),
+                subtitle: None,
+            })
+        );
+        for corrupt in [
+            "video=original\naudio=auto\n",
+            "video=original\naudio=eng\naudio=jpn\nsubtitle=auto\n",
+            "video=original\naudio=auto\nsubtitle=auto\nextra=jpn\n",
+            "video=original\naudio=en\nsubtitle=auto\n",
+        ] {
+            assert_eq!(parse(corrupt), None, "{corrupt:?}");
+        }
+    }
+}

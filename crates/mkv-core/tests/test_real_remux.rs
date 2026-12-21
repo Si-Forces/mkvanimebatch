@@ -218,22 +218,184 @@ async fn remux_does_not_turn_omitted_audio_or_subtitle_languages_into_english() 
         Command::new("mkvmerge")
             .arg("-o")
             .arg(input.join("Show - 01.mkv"))
-            .args(["--disable-language-ietf", "--language", "1:eng"])
-            .arg(raw)
+            .args([
+                "--disable-language-ietf",
+                "--language",
+                "0:eng",
+                "--language",
+                "1:eng",
+            ])
+            .arg(&raw)
             .args(["--language", "0:eng"])
-            .arg(sub),
+            .arg(&sub),
     );
+    // Explicit und on video stays und under Keep original, unlike omitted video language.
+    media_command(
+        Command::new("mkvmerge")
+            .arg("-o")
+            .arg(input.join("Show - 02.mkv"))
+            .args(["--language", "0:und", "--language", "1:und"])
+            .arg(&raw)
+            .args(["--language", "0:und"])
+            .arg(&sub),
+    );
+    let manifest = generate_inspection_manifest(&input, None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        manifest.items[0].metadata.video_language.as_deref(),
+        Some("eng")
+    );
+    assert_eq!(
+        manifest.items[1].metadata.video_language.as_deref(),
+        Some("und")
+    );
+
     run_media(BatchRequest {
         input_dir: input,
         out_dir: Some(output.clone()),
         ..Default::default()
     })
     .await;
-    let metadata = probe_video_mkvmerge(&output.join("Show - 01.mkv"))
+    let omitted = probe_video_mkvmerge(&output.join("Show - 01.mkv"))
         .await
         .unwrap();
-    assert_eq!(metadata.tracks[1].properties.language(), "und");
-    assert_eq!(metadata.tracks[2].properties.language(), "und");
+    assert_eq!(
+        canonical(omitted.tracks[0].properties.language()),
+        Some("eng")
+    );
+    assert_eq!(omitted.tracks[1].properties.language(), "und");
+    assert_eq!(omitted.tracks[2].properties.language(), "und");
+
+    let explicit = probe_video_mkvmerge(&output.join("Show - 02.mkv"))
+        .await
+        .unwrap();
+    assert_eq!(explicit.tracks[0].properties.language(), "und");
+}
+
+#[tokio::test]
+async fn automatic_remux_and_extract_prefer_ietf_dialogue_over_legacy_signs() {
+    if !media_tools_available() {
+        return;
+    }
+    let tmp = tempdir().unwrap();
+    let input = tmp.path().join("input");
+    let remux_out = tmp.path().join("remux");
+    let extract_out = tmp.path().join("extract");
+    fs::create_dir(&input).unwrap();
+    let raw = tmp.path().join("video.mkv");
+    sample_video(&raw);
+    let signs = tmp.path().join("signs.ass");
+    let dialogue = tmp.path().join("dialogue.ass");
+    for (path, text) in [(&signs, "SIGNS"), (&dialogue, "DIALOGUE")] {
+        fs::write(
+            path,
+            format!(
+                "[Script Info]\nScriptType: v4.00+\n[Events]\n\
+                Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+                Dialogue: 0,0:00:00.00,0:00:00.90,Default,,0,0,0,,{text}\n"
+            ),
+        )
+        .unwrap();
+    }
+    let video = input.join("Show - 01.mkv");
+    media_command(
+        Command::new("mkvmerge")
+            .arg("-o")
+            .arg(&video)
+            .arg(&raw)
+            .args(["--language", "0:ind", "--track-name", "0:Signs"])
+            .arg(&signs)
+            .args(["--language", "0:id-ID", "--track-name", "0:Dialogue"])
+            .arg(&dialogue),
+    );
+    // Replace the Signs track's LanguageIETF="id" element with an equal-size EBML Void
+    // to reproduce a mixed legacy-only Signs track beside an IETF-tagged Dialogue track.
+    let mut bytes = fs::read(&video).unwrap();
+    let legacy_ietf = b"\x22\xb5\x9d\x82id";
+    let at = bytes
+        .windows(legacy_ietf.len())
+        .position(|w| w == legacy_ietf)
+        .expect("mkvmerge should write LanguageIETF=id on Signs track");
+    bytes[at..at + legacy_ietf.len()].copy_from_slice(b"\xec\x84\x00\x00\x00\x00");
+    fs::write(&video, &bytes).unwrap();
+
+    run_media(BatchRequest {
+        input_dir: input.clone(),
+        out_dir: Some(remux_out.clone()),
+        ..Default::default()
+    })
+    .await;
+    let remuxed = probe_video_mkvmerge(&remux_out.join("Show - 01.mkv"))
+        .await
+        .unwrap();
+    assert_eq!(remuxed.tracks[1].properties.language(), "id-ID");
+    assert_eq!(
+        remuxed.tracks[1].properties.track_name.as_deref(),
+        Some("Dialogue")
+    );
+
+    run_media(BatchRequest {
+        input_dir: input,
+        out_dir: Some(extract_out.clone()),
+        mode: PipelineMode::Extract,
+        ..Default::default()
+    })
+    .await;
+    let extracted = fs::read_to_string(extract_out.join("Show - 01_EP01_id-ID_track2.ass"))
+        .expect("Automatic Extract should pick the Dialogue track");
+    assert!(extracted.contains("DIALOGUE"));
+    assert!(!extracted.contains("SIGNS"));
+}
+
+#[tokio::test]
+async fn hearing_impaired_numeric_region_subtitles_route_to_matching_episode() {
+    if !media_tools_available() {
+        return;
+    }
+    let tmp = tempdir().unwrap();
+    let input = tmp.path().join("input");
+    let output = tmp.path().join("output");
+    fs::create_dir(&input).unwrap();
+    let template = tmp.path().join("template.mkv");
+    sample_video(&template);
+    for video in ["Show 01.mkv", "Show 02.mkv", "Show 419.mkv"] {
+        fs::copy(&template, input.join(video)).unwrap();
+    }
+    for sub in ["Show 01.es-419-HI.srt", "Show 02.es-419-HI-forced.srt"] {
+        fs::write(
+            input.join(sub),
+            b"1\n00:00:00,000 --> 00:00:00,900\nSPANISH\n",
+        )
+        .unwrap();
+    }
+    let config = BatchRequest {
+        input_dir: input,
+        out_dir: Some(output.clone()),
+        no_cache: Some(true),
+        ..Default::default()
+    }
+    .resolve()
+    .unwrap();
+    let summary = BatchPipeline::new(config, None, CancellationToken::new())
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(
+        (summary.completed, summary.skipped, summary.errors),
+        (2, 1, 0),
+        "{:?}",
+        summary.log
+    );
+    for video in ["Show 01.mkv", "Show 02.mkv"] {
+        let metadata = probe_video_mkvmerge(&output.join(video)).await.unwrap();
+        assert_eq!(
+            metadata.tracks[1].properties.language(),
+            "es-419",
+            "{video}"
+        );
+    }
+    assert!(!output.join("Show 419.mkv").exists());
 }
 
 #[tokio::test]

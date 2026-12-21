@@ -461,6 +461,8 @@ fn numeric_subtitle_regions_are_not_episode_numbers() {
         "Show 01 es-419_track3.ass",
         "Show 01.es-419_track3_hi.srt",
         "Show 01.es-419-SDH-forced.srt",
+        "Show 01.es-419-HI.srt",
+        "Show 01.es-419-HI-forced.srt",
         "Show 01.es-419-CC.srt",
         "es-419.Show 01.srt",
     ];
