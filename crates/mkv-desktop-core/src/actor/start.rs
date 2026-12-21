@@ -57,7 +57,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         if self.busy() {
             return self.answer_run(mode, reply, Err(RUN_BUSY.into()));
         }
-        let state = self.mode(mode);
+        let state = self.state(mode);
         match state.scan {
             ScanView::Idle => {}
             ScanView::Scanning { .. } => {
@@ -67,23 +67,16 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 return self.answer_run(mode, reply, Err(INSPECTION_FAILED.into()))
             }
         }
-        let unflagged = state.draft.invalid.take().is_some();
-        let mut request = match state.draft.request(mode) {
+        let request = match state.draft.request(mode, &self.languages.active) {
             Ok(request) => request,
             Err((field, error)) => {
-                state.draft.invalid = Some(field);
+                self.mode(mode).draft.invalid = Some(field);
                 self.dirty = true;
                 return self.answer_run(mode, reply, Err(error));
             }
         };
         let captured = Captured::of(&state.queue);
-        let languages = &self.last_published.languages.active;
-        request.languages.subtitle.clone_from(&languages.subtitle);
-        if mode == PipelineMode::Remux {
-            request.languages.video.clone_from(&languages.video);
-            request.languages.audio.clone_from(&languages.audio);
-        }
-        self.dirty |= unflagged;
+        self.mode(mode).draft.invalid = None;
         self.set_outcome(mode, None);
         self.attempt += 1;
         let attempt = self.attempt;

@@ -64,33 +64,39 @@ impl Intents {
 
 fn assign_subtitle(send: &Intents, app: &App, path: &str) {
     let inspector = app.get_remux_inspector();
-    if !inspector.shown || app.get_busy() {
+    if !inspector.shown || app.get_remux_head().selection_locked {
+        write_form(app, &inspector);
         return;
     }
     let id = inspector.id.to_string();
-    if path.is_empty() {
-        send.send(
-            "clear_track",
-            Intent::ClearTrack {
-                mode: PipelineMode::Remux,
-                id,
-            },
-        );
+    let mode = PipelineMode::Remux;
+    let intent = if path.is_empty() {
+        Intent::ClearTrack { mode, id }
     } else {
         let (language, custom_language, title, offset) = typed_fields(app);
-        send.send(
-            "assign_subtitle",
-            Intent::AssignSubtitle {
-                mode: PipelineMode::Remux,
-                id,
-                path: path.into(),
-                language,
-                custom_language,
-                title,
-                offset,
-            },
-        );
-    }
+        Intent::AssignSubtitle {
+            mode,
+            id,
+            path: path.into(),
+            language,
+            custom_language,
+            title,
+            offset,
+        }
+    };
+    // The actor can lock the queue before the corresponding snapshot reaches Slint.
+    let window = send.window.clone();
+    let episode = inspector.id;
+    send.send_answered("subtitle", intent, move |result| {
+        if result.is_err() {
+            let _ = window.upgrade_in_event_loop(move |app| {
+                let current = app.get_remux_inspector();
+                if current.id == episode {
+                    write_form(&app, &current);
+                }
+            });
+        }
+    });
 }
 
 pub(crate) fn wire(
@@ -197,7 +203,7 @@ pub(crate) fn wire(
             assign_subtitle(&s, &app, &value);
             return;
         }
-        if app.get_busy() || dialog.swap(true, Ordering::Relaxed) {
+        if app.get_remux_head().selection_locked || dialog.swap(true, Ordering::Relaxed) {
             write_form(&app, &app.get_remux_inspector());
             return;
         }

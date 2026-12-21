@@ -10,6 +10,7 @@ use mkv_core::assets::{AssetsSubtitles, MatchedSubtitles, SubIndex};
 use mkv_core::extract::selected_subtitle;
 use mkv_core::language::LanguagePreferences;
 use mkv_core::manifest::{InspectionManifest, ManifestItem};
+use mkv_core::pipeline::PipelineMode;
 use mkv_core::request::TrackAssignment;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
@@ -58,21 +59,15 @@ impl Row {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct MetaInputs {
-    pub remux: bool,
-    pub bitrate: String,
-    pub assets_dir: String,
-}
-
 #[derive(Debug, Default)]
 pub struct Queue {
+    mode: PipelineMode,
     manifest: Option<InspectionManifest>,
     directory: Option<DirectoryIdentity>,
     index: HashMap<String, usize>,
     languages: LanguagePreferences,
     sub_index: SubIndex,
-    assets: AssetsSubtitles,
+    assets: Option<AssetsSubtitles>,
     matched_subs: Vec<MatchedSubtitles>,
     selected: HashSet<String>,
     order: Vec<String>,
@@ -80,6 +75,13 @@ pub struct Queue {
 }
 
 impl Queue {
+    pub(crate) fn new(mode: PipelineMode) -> Self {
+        Self {
+            mode,
+            ..Default::default()
+        }
+    }
+
     pub fn directory(&self) -> Option<&DirectoryIdentity> {
         self.directory.as_ref()
     }
@@ -160,8 +162,10 @@ impl Queue {
         self.sub_index = SubIndex::from_candidates(manifest.subtitle_candidates.values().flatten());
         self.manifest = Some(manifest);
         self.directory = Some(directory);
-        self.assets.clear();
-        self.refresh_previews();
+        self.assets = Some(AssetsSubtitles::default());
+        // The engine has already selected Automatic audio and Extract tracks.
+        self.refresh_tracks(&LanguagePreferences::default());
+        self.refresh_matches();
     }
 
     /// Release paths for assets inspection, including releases with no adjacent subtitles.
@@ -180,45 +184,81 @@ impl Queue {
 
     /// Use the new preferences for this manifest and any pending scan.
     pub fn set_languages(&mut self, languages: &LanguagePreferences) {
-        if self.languages != *languages {
-            self.languages = languages.clone();
-            self.refresh_previews();
+        let previous = std::mem::replace(&mut self.languages, languages.clone());
+        self.refresh_tracks(&previous);
+        if self.mode == PipelineMode::Remux && self.languages.subtitle != previous.subtitle {
+            self.refresh_matches();
         }
     }
 
-    /// Replace the assets lookup, or clear it when the assets directory changes.
-    pub fn set_assets(&mut self, assets: AssetsSubtitles) {
-        if self.assets.is_empty() && assets.is_empty() {
-            return;
+    /// None means an assets lookup is in flight. An empty index is a completed lookup.
+    pub(crate) fn set_assets(&mut self, assets: Option<AssetsSubtitles>) {
+        let previous = std::mem::replace(&mut self.assets, assets);
+        if previous.as_ref().is_some_and(|a| !a.is_empty())
+            || self.assets.as_ref().is_some_and(|a| !a.is_empty())
+        {
+            self.refresh_matches();
         }
-        self.assets = assets;
-        self.refresh_previews();
     }
 
-    fn refresh_previews(&mut self) {
+    pub(crate) fn assets_pending(&self) -> bool {
+        self.manifest.is_some() && self.assets.is_none()
+    }
+
+    fn refresh_tracks(&mut self, previous: &LanguagePreferences) {
         let Some(manifest) = &mut self.manifest else {
             return;
         };
-        let subtitle = self.languages.subtitle.as_deref();
-        self.matched_subs.clear();
-        for item in &mut manifest.items {
-            let meta = &mut item.metadata;
-            if !meta.audio_tracks.is_empty() {
-                meta.selected_audio = meta.select_audio(self.languages.audio.as_deref());
+        match self.mode {
+            PipelineMode::Remux if self.languages.audio != previous.audio => {
+                for item in &mut manifest.items {
+                    let meta = &mut item.metadata;
+                    if !meta.audio_tracks.is_empty() {
+                        meta.selected_audio = meta.select_audio(self.languages.audio.as_deref());
+                    }
+                }
             }
-            meta.selected_extract = selected_subtitle(&meta.subtitle_tracks, subtitle);
-            self.matched_subs.push(self.sub_index.match_episode(
-                &item.name,
-                &item.release,
-                &meta.subtitle_tracks,
-                self.assets.get(&item.release).map(AsRef::as_ref),
-                subtitle,
-            ));
+            PipelineMode::Extract if self.languages.subtitle != previous.subtitle => {
+                for item in &mut manifest.items {
+                    let meta = &mut item.metadata;
+                    meta.selected_extract = selected_subtitle(
+                        &meta.subtitle_tracks,
+                        self.languages.subtitle.as_deref(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn refresh_matches(&mut self) {
+        let Some(manifest) = &self.manifest else {
+            return;
+        };
+        if self.mode == PipelineMode::Extract {
+            self.matched_subs
+                .resize_with(manifest.items.len(), MatchedSubtitles::default);
+            return;
+        }
+        self.matched_subs.clear();
+        for item in &manifest.items {
+            self.matched_subs.push(
+                self.sub_index.match_episode(
+                    &item.name,
+                    &item.release,
+                    &item.metadata.subtitle_tracks,
+                    self.assets
+                        .as_ref()
+                        .and_then(|a| a.get(&item.release))
+                        .map(AsRef::as_ref),
+                    self.languages.subtitle.as_deref(),
+                ),
+            );
         }
     }
 
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self::new(self.mode);
     }
 
     pub fn set_selected(&mut self, id: &str, selected: bool) -> bool {
@@ -273,7 +313,7 @@ impl Queue {
 
     /// Builds presented rows in queue order, overlaying `job`'s progress and appending any
     /// job-only participants not present in the manifest.
-    pub fn rows(&self, job: Option<&JobSnapshot>, inputs: &MetaInputs, now: Instant) -> Vec<Row> {
+    pub fn rows(&self, job: Option<&JobSnapshot>, bitrate: &str, now: Instant) -> Vec<Row> {
         let job_item = |id: &str| job.and_then(|job| job.items.get(id));
         let mut rows: Vec<Row> = self
             .order
@@ -286,11 +326,12 @@ impl Queue {
                             (format!("Inspection failed: {error}"), Tone::Err)
                         }
                         _ => inspected_meta(
-                            inputs.remux,
+                            self.mode == PipelineMode::Remux,
                             &entry.metadata,
                             subs,
                             self.assignments.contains_key(id),
-                            &inputs.bitrate,
+                            self.assets_pending(),
+                            bitrate,
                             self.languages.subtitle.as_deref(),
                         ),
                     };
@@ -437,7 +478,7 @@ mod tests {
         snap.apply(&batch_start(&["ep1", "extra"]));
         snap.apply(&item_start("ep1"));
 
-        let rows = queue.rows(Some(&snap), &MetaInputs::default(), Instant::now());
+        let rows = queue.rows(Some(&snap), "", Instant::now());
         assert_eq!(rows.len(), 3);
         assert_eq!(
             (rows[0].id.as_str(), rows[0].status, rows[0].participant),

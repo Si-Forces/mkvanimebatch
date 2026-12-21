@@ -226,7 +226,7 @@ pub fn font_mime(ext: &str) -> Option<&'static str> {
 }
 
 pub fn lang_label(code: &str) -> &str {
-    if code.is_empty() || code.eq_ignore_ascii_case("und") {
+    if code.is_empty() || language::is_undetermined(code) {
         "Undetermined"
     } else {
         language::label(code).unwrap_or(code)
@@ -244,7 +244,9 @@ pub fn lang_mkv_tag(code: &str) -> &str {
 // ─── SUBTITLE SCORING TABLES ─────────────────────────────────────────────────
 
 pub fn score_subtitle_category(language: &str, is_ass: bool) -> i32 {
-    let rank = if language.contains('-') {
+    let rank = if language::is_undetermined(language) {
+        4
+    } else if language.contains('-') {
         match canonical(language) {
             Some("ind") => 6,
             Some("eng") => 3,
@@ -254,7 +256,6 @@ pub fn score_subtitle_category(language: &str, is_ass: bool) -> i32 {
         match language.to_ascii_lowercase().as_str() {
             "ind" => 6,
             "id" => 5,
-            "und" => 4,
             "eng" => 3,
             "en" => 2,
             _ => 1,
@@ -806,7 +807,7 @@ pub fn select_audio_track(
             let priority = match canonical(&track.lang) {
                 Some(code) if Some(code) == preferred => 3,
                 Some("jpn") => 2,
-                _ if track.lang.eq_ignore_ascii_case("und") => 1,
+                _ if language::is_undetermined(&track.lang) => 1,
                 _ => 0,
             };
             let stereo = track.channels == 2;

@@ -4,7 +4,7 @@ use mkv_core::domain::{
     select_audio_track, select_best_subtitle_track, unique_file_token, AudioTrack, EpisodeInfo,
     EpisodeType, MkvTrack, TrackProperties,
 };
-use mkv_core::language::{canonical, languages};
+use mkv_core::language::{canonical, languages, matching_languages};
 use std::collections::HashSet;
 use std::path::Path;
 use tempfile::tempdir;
@@ -421,7 +421,7 @@ fn language_picker_search_and_track_tags_share_the_iso_catalog() {
         let language = languages().find(|l| l.code == code).unwrap();
         assert_eq!(language.name, name);
         for query in [name, code, alias] {
-            assert!(language.matches(query), "{query}");
+            assert!(matching_languages(query).any(|l| l.code == code), "{query}");
         }
         assert_eq!(canonical(alias), Some(code));
         assert_eq!(canonical(tag), Some(code));
@@ -472,6 +472,14 @@ fn test_detect_sub_lang_structured_tags_and_release_word_collisions() {
         ("Show 01 Take It", "und"),
         ("No-Game No-Life - 01", "und"),
         ("Show 01.en-forced", "en"),
+        ("Show 01.en-forced.v2", "en"),
+        ("Show 01 en-forced", "en"),
+        ("Show 01.en.forced", "en"),
+        ("Show 01.eng.sdh", "eng"),
+        ("Show 01.hi.sdh", "und"),
+        ("Show 01 [ENG] [und]", "und"),
+        ("Show 01 [ENG] (und)", "und"),
+        ("Show 01.und-Latn", "und-Latn"),
         ("Show 01.en-US-forced", "en-US"),
         ("Show 01.en-signs", "en"),
         ("Show 01.pt-full", "pt"),
@@ -507,6 +515,10 @@ fn test_detect_sub_lang_structured_tags_and_release_word_collisions() {
         ("Show 01.hin", "hin"),
         ("[CR] Show 01 [Finnish]", "fin"),
         ("[CR] Show 01", "und"),
+        ("[cr] Show 01", "und"),
+        ("[CR].Show.01", "und"),
+        ("[Cr]_Show_01", "und"),
+        ("[Cr] Show 01", "und"),
         ("Show 01 [cr]", "cre"),
         ("Show 01 (hi)", "hi"),
         ("Show 01 [French]", "fra"),
@@ -609,6 +621,7 @@ fn test_select_best_subtitle_track_language_precedence() {
         (("eng", "ind"), (2, "ind")),
         (("eng", "id"), (2, "id")),
         (("eng", "und"), (2, "und")),
+        (("eng", "und-Latn"), (2, "und-Latn")),
         (("id", "ind"), (2, "ind")),
         (("en", "eng"), (2, "eng")),
         (("eng", "jpn"), (1, "eng")),
@@ -672,7 +685,12 @@ fn preferred_embedded_subtitle_preserves_the_matching_tag_and_breaks_ties_by_dia
 
 #[test]
 fn mixed_legacy_and_ietf_subtitles_break_ties_by_dialogue() {
-    for (legacy, ietf) in [("ind", "id-ID"), ("ind", "id"), ("eng", "en-US")] {
+    for (legacy, ietf) in [
+        ("ind", "id-ID"),
+        ("ind", "id"),
+        ("eng", "en-US"),
+        ("und", "und-Latn"),
+    ] {
         let mut tracks = [
             track(1, legacy, "S_TEXT/ASS", "Signs"),
             track(2, legacy, "S_TEXT/ASS", "Dialogue"),
@@ -784,6 +802,14 @@ fn test_audio_ranking() {
             vec![
                 audio("und", 2, "", 1, "A_AAC"),
                 audio("jpn", 2, "", 2, "A_AAC"),
+            ],
+            2,
+        ),
+        (
+            "undetermined script over English",
+            vec![
+                audio("eng", 2, "", 1, "A_AAC"),
+                audio("und-Latn", 2, "", 2, "A_AAC"),
             ],
             2,
         ),

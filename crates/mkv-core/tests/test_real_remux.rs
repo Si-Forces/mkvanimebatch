@@ -24,16 +24,17 @@ fn media_command(command: &mut Command) {
     );
 }
 
-/// Media binaries this suite drives for real.
-const MEDIA_TOOLS: [&str; 3] = ["ffmpeg", "mkvmerge", "mkvextract"];
+fn media_tools_available() -> bool {
+    tools_available(&["ffmpeg", "mkvmerge", "mkvextract"])
+}
 
 /// Returns `false` when a Media Tool is missing and the real-media tests may skip.
 ///
 /// CI and the release gate set `MKV_REQUIRE_MEDIA_TOOLS=1`, which turns a missing tool into a
 /// failure, so a release cannot ship with these tests silently skipped. Without the variable,
 /// a missing tool skips them.
-fn media_tools_available() -> bool {
-    let missing: Vec<&str> = MEDIA_TOOLS
+fn tools_available(tools: &[&str]) -> bool {
+    let missing: Vec<&str> = tools
         .iter()
         .copied()
         .filter(|binary| Command::new(binary).arg("--version").output().is_err())
@@ -103,6 +104,7 @@ async fn remux_uses_language_tags_without_title_words_or_subtitle_descriptors() 
         ("Hi-Fi Girl - 06", "", "und"),
         ("Show 07", " es-419-SDH-forced", "es-419"),
         ("Show 08", " WEB-DL_track3_hi", "hi"),
+        ("Show 09", ".und-Latn", "und-Latn"),
     ];
     for (stem, tag, _) in cases {
         fs::copy(&template, input.path().join(format!("{stem}.mkv"))).unwrap();
@@ -275,7 +277,7 @@ async fn remux_does_not_turn_omitted_audio_or_subtitle_languages_into_english() 
 
 #[tokio::test]
 async fn automatic_remux_and_extract_prefer_ietf_dialogue_over_legacy_signs() {
-    if !media_tools_available() {
+    if !media_tools_available() || !tools_available(&["mkvpropedit"]) {
         return;
     }
     let tmp = tempdir().unwrap();
@@ -309,16 +311,13 @@ async fn automatic_remux_and_extract_prefer_ietf_dialogue_over_legacy_signs() {
             .args(["--language", "0:id-ID", "--track-name", "0:Dialogue"])
             .arg(&dialogue),
     );
-    // Replace the Signs track's LanguageIETF="id" element with an equal-size EBML Void
-    // to reproduce a mixed legacy-only Signs track beside an IETF-tagged Dialogue track.
-    let mut bytes = fs::read(&video).unwrap();
-    let legacy_ietf = b"\x22\xb5\x9d\x82id";
-    let at = bytes
-        .windows(legacy_ietf.len())
-        .position(|w| w == legacy_ietf)
-        .expect("mkvmerge should write LanguageIETF=id on Signs track");
-    bytes[at..at + legacy_ietf.len()].copy_from_slice(b"\xec\x84\x00\x00\x00\x00");
-    fs::write(&video, &bytes).unwrap();
+    // Keep the Signs track legacy-only beside the IETF-tagged Dialogue track.
+    media_command(Command::new("mkvpropedit").arg(&video).args([
+        "--edit",
+        "track:s1",
+        "--delete",
+        "language-ietf",
+    ]));
 
     run_media(BatchRequest {
         input_dir: input.clone(),
@@ -400,7 +399,7 @@ async fn hearing_impaired_numeric_region_subtitles_route_to_matching_episode() {
 
 #[tokio::test]
 async fn remux_preferences_match_preview_and_preserve_regional_audio() {
-    if !media_tools_available() {
+    if !media_tools_available() || !tools_available(&["mkvpropedit"]) {
         return;
     }
     let tmp = tempdir().unwrap();
@@ -475,24 +474,22 @@ async fn remux_preferences_match_preview_and_preserve_regional_audio() {
                 "--language",
                 "5:und",
                 "--language",
-                "6:es-MX",
+                "6:en-GB",
             ])
             .arg(&raw)
             .args(["--language", "0:ind"])
             .arg(&embedded),
     );
 
-    // mkvmerge writes consistent language elements. Reproduce an older file whose
-    // FLAC has conflicting legacy and IETF tags without changing any element sizes.
-    let mut source = fs::read(&video).unwrap();
-    for (old, new) in [
-        (b"\x22\xb5\x9c\x83spa".as_slice(), b"und".as_slice()),
-        (b"\x22\xb5\x9d\x85es-MX", b"en-GB"),
-    ] {
-        let at = source.windows(old.len()).position(|s| s == old).unwrap() + 4;
-        source[at..at + new.len()].copy_from_slice(new);
-    }
-    fs::write(&video, &source).unwrap();
+    // Change only the FLAC track's legacy tag, leaving LanguageIETF=en-GB authoritative.
+    media_command(Command::new("mkvpropedit").arg(&video).args([
+        "--disable-language-ietf",
+        "--edit",
+        "track:a5",
+        "--set",
+        "language=und",
+    ]));
+    let source = fs::read(&video).unwrap();
 
     let manifest = generate_inspection_manifest(&input, None, None)
         .await

@@ -7,7 +7,7 @@ Native desktop GUI over `mkv-core`: presents the episode queue, drives preflight
 | Term | Definition |
 | :--- | :--- |
 | **Desktop Core** | Toolkit-agnostic `crates/mkv-desktop-core` actor owning per-mode queue, `SettingsDraft`, `RunLog`, `JobSnapshot`, job/scan coordination, telemetry cadence, and all derived display values (ADR-0016). |
-| **Intent** | Typed input sent by the Slint host via `CoreHandle::dispatch` (scan, selection, reorder, inspect, assign/clear track, edit/step draft, preset, open/edit/save/cancel language preferences, dismiss language warning, refresh assets previews, run, stop, clear cache, view visibility). |
+| **Intent** | Typed input sent by the Slint host via `CoreHandle::dispatch` (scan, selection, reorder, inspect, assign/clear track, edit/step draft, preset, open/edit/save/cancel language preferences, dismiss language warning, run, stop, clear cache, view visibility). |
 | **Engine Bridge** | In-process integration layer (`job.rs`, `control.rs`, `inspection.rs`) connecting Desktop Core to `mkv-core` with panic isolation, dual event/log channels, and two-phase cancellation. |
 | **Job Slot** | Single global reservation for the one active batch across Remux and Extract; Stop cancels cooperatively (2 s) then aborts. |
 | **Directory Identity** | Canonicalized directory path produced by the Engine Bridge and compared byte-for-byte by Queue and Run preflight. |

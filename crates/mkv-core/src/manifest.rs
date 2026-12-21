@@ -314,6 +314,7 @@ fn extract_mkv_metadata(inspected: &InspectedVideo) -> InspectionMetadata {
         ..Default::default()
     };
     metadata.selected_audio = metadata.select_audio(None);
+    metadata.selected_extract = crate::extract::selected_subtitle(&metadata.subtitle_tracks, None);
     metadata
 }
 
@@ -584,14 +585,17 @@ mod tests {
                     },
                 ),
                 audio_track("A_FLAC", Some(2)),
-                track(
-                    "subtitles",
-                    TrackProperties {
-                        codec_id: Some("S_TEXT/ASS".to_string()),
-                        language: Some("eng".to_string()),
-                        ..Default::default()
-                    },
-                ),
+                MkvTrack {
+                    id: Some(3),
+                    ..track(
+                        "subtitles",
+                        TrackProperties {
+                            codec_id: Some("S_TEXT/ASS".to_string()),
+                            language: Some("eng".to_string()),
+                            ..Default::default()
+                        },
+                    )
+                },
             ],
             attachments: vec![MkvAttachment {
                 id: Some(1),
@@ -619,6 +623,7 @@ mod tests {
             })
         );
         assert_eq!(meta.sub_summary.as_deref(), Some("ASS (ENG)"));
+        assert_eq!(meta.selected_extract, Some((3, "eng".into())));
         assert_eq!(meta.fonts_count, Some(1));
     }
 

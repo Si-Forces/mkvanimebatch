@@ -15,7 +15,7 @@ Replacing the WebKitGTK/Tauri host eliminates WebKitGTK rendering workarounds, r
 1. **Slint 1.19 Native Host & Crate Split**:
    - `desktop-slint` (`mkv-anime-batch`) is a thin native host over `mkv-desktop-core`, keeping workspace `unsafe_code = "forbid"`.
    - `desktop-slint/ui` (`mkv-anime-batch-ui`) holds only `.slint` files, `build.rs` (Slint edition 1.19), and `src/lib.rs` (`slint::include_modules!();`). It is the single crate in the workspace using `unsafe_code = "deny"` because `slint-build`'s generated vtable macro emits `#[allow(unsafe_code)]`.
-   - Standard controls (`CheckBox`, `Slider`, `LineEdit`, `ComboBox`, `Button`, `ListView`, `ScrollView`) come from `std-widgets.slint`; custom markup is limited to layout, glass panes (`backdrop-blur: 10px` on OpenGL), status rings, and sparklines.
+   - Standard controls (`CheckBox`, `Slider`, `LineEdit`, `ComboBox`, `Button`, `ListView`, `ScrollView`) come from `std-widgets.slint`. Custom markup covers layout, glass panes (`backdrop-blur: 10px` on OpenGL), status rings, sparklines, and the searchable language picker. The picker combines a standard `LineEdit` and `StandardListView` in a `PopupWindow` because `ComboBox` lacks search.
    - `slint`, `slint-build`, and `i-slint-backend-testing` are exact-pinned (`=1.19.0`) because of `unstable-winit-030`.
 
 2. **Renderer Selection (`renderer.rs`)**:

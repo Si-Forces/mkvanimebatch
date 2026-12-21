@@ -735,7 +735,7 @@ impl PersistentInspectCache {
             Ok(loaded) if loaded.version == CACHE_VERSION => {
                 self.state.lock().data = Arc::new(loaded.entries);
             }
-            Ok(_) => {}
+            Ok(_) => self.state.lock().dirty = true,
             Err(e) => {
                 warn!(
                     "Failed to parse inspect cache from {}: {e}",

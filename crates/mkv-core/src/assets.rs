@@ -94,6 +94,20 @@ struct SubEntry {
     is_dialogue: bool,
 }
 
+impl SubEntry {
+    fn new(file: ParsedFile) -> Self {
+        Self {
+            lang: detect_sub_lang(&file.stem),
+            is_ass: file
+                .path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("ass")),
+            is_dialogue: file.stem.split('.').any(is_dialogue_track),
+            file,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubtitleSource {
     Same(PathBuf),
@@ -157,11 +171,15 @@ pub async fn inspect_assets_subtitles(
             let index = indexes.entry(dir).or_insert_with_key(|dir| {
                 let mut index = SubIndex::new();
                 for folder in fallback_dirs(dir) {
-                    let paths = files
-                        .entry(folder.to_owned())
-                        .or_insert_with(|| list_subtitle_files(folder));
-                    for path in paths.iter() {
-                        index.add(create_parsed_file(path));
+                    let entries = files.entry(folder.to_owned()).or_insert_with(|| {
+                        list_subtitle_files(folder)
+                            .into_iter()
+                            .map(create_parsed_file)
+                            .map(SubEntry::new)
+                            .collect::<Vec<_>>()
+                    });
+                    for entry in entries.iter() {
+                        index.add_entry(entry.clone());
                     }
                 }
                 Arc::new(index)
@@ -271,6 +289,11 @@ impl SubIndex {
     }
 
     pub fn add(&mut self, sub_file: ParsedFile) {
+        self.add_entry(SubEntry::new(sub_file));
+    }
+
+    fn add_entry(&mut self, entry: SubEntry) {
+        let sub_file = &entry.file;
         let Some(parsed) = &sub_file.parsed else {
             self.has_unparsed = true;
             return;
@@ -290,18 +313,7 @@ impl SubIndex {
                 self.directories.push(dir.to_path_buf());
             }
         }
-        let lang = detect_sub_lang(&sub_file.stem);
-        let is_ass = sub_file
-            .path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("ass"));
-        let is_dialogue = sub_file.stem.split('.').any(is_dialogue_track);
-        self.index.entry(key).or_default().push(SubEntry {
-            file: sub_file,
-            lang,
-            is_ass,
-            is_dialogue,
-        });
+        self.index.entry(key).or_default().push(entry);
     }
 
     fn lookup_ranked(
@@ -663,14 +675,18 @@ impl AssetResolver {
         let mut fallback_cover_index = None;
 
         if let Some(assets) = assets_dir {
-            let mut fb_sub = SubIndex::new();
+            // Subtitles follow the preview's directory check. Covers and chapters can
+            // still fall back to the parent when a season directory is missing.
+            fallback_sub_index = assets.is_dir().then(SubIndex::new);
             let mut fb_chap = ChapterIndex::new();
             let mut fb_cov = CoverIndex::new();
 
             for fb_dir in fallback_dirs(assets) {
                 let found = scan_assets(fb_dir, Some(scan_cache));
-                for sub in &found.subs {
-                    fb_sub.add(sub.clone());
+                if let Some(index) = &mut fallback_sub_index {
+                    for sub in &found.subs {
+                        index.add(sub.clone());
+                    }
                 }
                 for chap in &found.chapters {
                     fb_chap.add(chap);
@@ -680,7 +696,6 @@ impl AssetResolver {
                 }
             }
 
-            fallback_sub_index = Some(fb_sub);
             fallback_chap_index = Some(fb_chap);
             fallback_cover_index = Some(fb_cov);
         }

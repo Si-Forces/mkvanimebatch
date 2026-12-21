@@ -2,7 +2,7 @@
 
 use crate::presentation::language_text;
 use mkv_core::domain::lang_label;
-use mkv_core::language::{canonical, languages, named, LanguagePreferences};
+use mkv_core::language::{canonical, matching_languages, named, LanguagePreferences};
 
 pub trait LanguageStore: Send + 'static {
     fn load(&self) -> LanguageLoad;
@@ -56,10 +56,12 @@ impl LanguageView {
         view
     }
 
-    pub(crate) fn close(&mut self, save: bool, store: &dyn LanguageStore) -> bool {
-        let Some(pending) = self.pending.take() else {
-            return false;
-        };
+    pub(crate) fn close(
+        &mut self,
+        pending: LanguagePreferences,
+        save: bool,
+        store: &dyn LanguageStore,
+    ) -> bool {
         if !save && !self.setup {
             return false;
         }
@@ -109,12 +111,13 @@ impl LanguageField {
         };
         for &code in extras {
             let text = self.label(code);
-            if text.to_lowercase().starts_with(&query) {
+            if text.to_lowercase().starts_with(&query) || (code == "custom" && query.contains('-'))
+            {
                 options.push((code, text));
             }
         }
         let start = options.len();
-        for lang in languages().filter(|l| Some(l.code) != exact && l.matches(&query)) {
+        for lang in matching_languages(&query).filter(|l| Some(l.code) != exact) {
             options.push((lang.code, format!("{} ({})", lang.name, lang.code)));
         }
         if !query.is_empty() {

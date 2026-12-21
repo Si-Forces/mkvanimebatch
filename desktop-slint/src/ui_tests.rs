@@ -27,6 +27,8 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone, Default)]
 struct FakeInspector {
     manifests: Arc<Mutex<HashMap<String, InspectionManifest>>>,
+    scan_gate: Option<Arc<tokio::sync::Notify>>,
+    old_assets: Option<Arc<tokio::sync::Barrier>>,
 }
 
 impl FakeInspector {
@@ -59,7 +61,11 @@ impl Inspector for FakeInspector {
     ) -> impl Future<Output = Result<(InspectionManifest, DirectoryIdentity), String>> + Send + use<>
     {
         let manifests = Arc::clone(&self.manifests);
+        let gate = self.scan_gate.clone();
         async move {
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
             let m = manifests
                 .lock()
                 .unwrap()
@@ -75,7 +81,12 @@ impl Inspector for FakeInspector {
         assets_dir: std::path::PathBuf,
         releases: Vec<String>,
     ) -> mkv_core::assets::AssetsSubtitles {
-        mkv_core::assets::inspect_assets_subtitles(assets_dir, releases).await
+        let old = assets_dir.ends_with("old");
+        let assets = mkv_core::assets::inspect_assets_subtitles(assets_dir, releases).await;
+        if let Some(gate) = self.old_assets.as_ref().filter(|_| old) {
+            gate.wait().await;
+        }
+        assets
     }
 
     async fn clear_cache(&self) -> Result<(), String> {
@@ -98,6 +109,33 @@ impl Launcher for FakeLauncher {
             job_id: 1,
             mode: request.mode,
             effective_settings: EffectiveSettings::defaults(),
+        });
+        // Complete the first episode and keep the rest in flight until Stop.
+        use mkv_core::pipeline::{BatchItemInfo, ItemOutcome, JobEvent, EVENT_VERSION};
+        let items: Vec<_> = request
+            .selected_items
+            .unwrap()
+            .into_iter()
+            .map(|id| BatchItemInfo {
+                file: format!("{id}.mkv"),
+                id: ItemId::parse(&id),
+            })
+            .collect();
+        let first = items[0].clone();
+        sink.event(&JobEvent::BatchStart {
+            version: EVENT_VERSION,
+            total: items.len(),
+            input_dir: request.input_dir.display().to_string(),
+            items: Some(items),
+        });
+        sink.event(&JobEvent::ItemComplete {
+            version: EVENT_VERSION,
+            id: first.id,
+            file: first.file,
+            status: ItemOutcome::Completed,
+            reason: None,
+            error: None,
+            duration_sec: Some(1.0),
         });
         *self.sink.lock().unwrap() = Some((1, request.mode, sink));
         Ok(1)
@@ -240,7 +278,7 @@ fn queue_scan_selection_filter_and_inspector_flow() {
 fn presets_steppers_and_run_stop_lifecycle() {
     let dir = saved_defaults();
     let (rt, app, core, publisher) = harness(
-        FakeInspector::default().with("/anime", &["ep1", "ep2"]),
+        FakeInspector::default().with("/anime", &["ep1", "ep2", "ep3"]),
         LanguageFile(Some(dir.path().to_owned())),
     );
 
@@ -272,6 +310,8 @@ fn presets_steppers_and_run_stop_lifecycle() {
     });
     publisher.flush();
 
+    app.invoke_reorder("ep2".into(), true);
+    app.invoke_set_selected("ep3".into(), false);
     rt.block_on(core.dispatch(Intent::Run {
         mode: PipelineMode::Remux,
     }))
@@ -292,6 +332,18 @@ fn presets_steppers_and_run_stop_lifecycle() {
     publisher.flush();
     assert!(!app.get_busy());
     assert_eq!(app.get_remux_controls().tone, StatusTone::Cancelled);
+    let languages = app.global::<Languages>();
+    languages.invoke_open_dialog();
+    languages.invoke_choose(LanguageField::Subtitle, "eng".into());
+    languages.invoke_save();
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    assert_eq!(languages.get_fields().subtitle, "eng");
+    let rows = app.get_remux_rows();
+    let first = rows.row_data(0).unwrap();
+    assert_eq!(first.id, "ep2");
+    assert_eq!(first.mark, mkv_anime_batch_ui::RowMark::Ok);
+    assert!(first.selected && !rows.row_data(2).unwrap().selected);
 }
 
 #[test]
@@ -492,14 +544,22 @@ fn language_choices_are_searchable_staged_and_shared_across_settings() {
         rt.block_on(core.state()).unwrap();
         publisher.flush();
     };
-    app.show().unwrap();
     app.set_sheet_open(true);
+    app.show().unwrap();
     let languages = app.global::<Languages>();
-    languages.invoke_open_dialog();
+    // Done has focus when the sheet opens. The next button is Edit Language Preferences.
+    press(&app, &[Key::Tab, Key::Return]);
     flush();
     assert!(!languages.get_setup());
     assert!(languages.get_open());
     let original = languages.get_summary();
+    let global = languages.invoke_search(LanguageField::Audio, "".into());
+    assert!(!global
+        .codes
+        .iter()
+        .any(|c| matches!(c.as_str(), "und" | "mul" | "mis" | "zxx")));
+    let regional = languages.invoke_search(LanguageField::Manual, "pt-BR".into());
+    assert!(regional.codes.iter().any(|code| code == "custom"));
     for (query, code) in [
         ("English", "eng"),
         ("Chinese", "zho"),
@@ -533,8 +593,9 @@ fn language_choices_are_searchable_staged_and_shared_across_settings() {
     app.invoke_close_sheet();
     app.set_mode(Mode::Extract);
     app.set_sheet_open(true);
-    languages.invoke_open_dialog();
+    press(&app, &[Key::Tab, Key::Return]);
     flush();
+    assert!(languages.get_open());
     assert_eq!(languages.get_fields().subtitle, "fin");
     languages.invoke_restore_defaults();
     languages.invoke_cancel();
@@ -646,6 +707,10 @@ fn unavailable_config_keeps_choices_for_the_session_and_shows_a_dismissible_warn
     }
     press(&app, &[Key::Return]);
     assert_eq!(languages.get_fields().audio, "fra");
+    // Reopen the same picker. The first option should be Automatic again.
+    press(&app, &[Key::Return, Key::Return]);
+    assert!(languages.get_fields().audio.is_empty());
+    languages.invoke_choose(LanguageField::Audio, "fra".into());
     languages.invoke_save();
     rt.block_on(core.state()).unwrap();
     publisher.flush();
@@ -765,44 +830,113 @@ fn inspector_retags_replacement_files_and_keeps_custom_tags_on_preference_change
 }
 
 #[test]
-fn inspector_and_queue_show_the_selected_tracks_and_format_specific_fallbacks() {
-    use mkv_core::domain::{AudioTrack, MkvTrack, TrackProperties};
+fn rescan_locks_manual_language_but_applies_global_preferences_saved_mid_scan() {
     let dir = saved_defaults();
-    let inspector = FakeInspector::default().with("/anime", &["Show 01"]);
-    let sub = |id, codec: &str, language: &str| MkvTrack {
-        id: Some(id),
-        track_type: "subtitles".into(),
-        codec: None,
-        properties: TrackProperties {
-            codec_id: Some(codec.into()),
-            language: Some(language.into()),
-            ..Default::default()
-        },
-    };
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let mut inspector = FakeInspector::default().with("/anime", &["Show 01"]);
+    inspector.scan_gate = Some(gate.clone());
     inspector
         .manifests
         .lock()
         .unwrap()
         .get_mut("/anime")
         .unwrap()
-        .items[0]
-        .metadata = InspectionMetadata {
+        .subtitle_candidates
+        .insert(
+            ".".into(),
+            vec!["Show 01.eng.ass".into(), "Show 01.ind.ass".into()],
+        );
+    let (rt, app, core, publisher) = harness(inspector, LanguageFile(Some(dir.path().to_owned())));
+    let scan = || {
+        core.dispatch(Intent::ScanDirectory {
+            mode: PipelineMode::Remux,
+            path: "/anime".into(),
+            no_cache: false,
+        })
+    };
+    let flush = || {
+        rt.block_on(core.state()).unwrap();
+        publisher.flush();
+    };
+    gate.notify_one();
+    rt.block_on(scan()).unwrap();
+    publisher.flush();
+    app.invoke_choose_subtitle(1);
+    flush();
+    assert_eq!(app.get_sub_language(), "eng");
+
+    let rescan = scan();
+    rt.block_on(core.dispatch(Intent::Inspect {
+        mode: PipelineMode::Remux,
+        id: Some("Show 01".into()),
+    }))
+    .unwrap();
+    publisher.flush();
+    assert!(app.get_remux_head().selection_locked);
+    // A picker opened just before the lock can still deliver its selection.
+    app.set_sub_language("fra".into());
+    app.invoke_subtitle_options_changed();
+    flush();
+    assert_eq!(app.get_sub_language(), "eng");
+    let languages = app.global::<Languages>();
+    languages.invoke_open_dialog();
+    flush();
+    languages.invoke_choose(LanguageField::Subtitle, "eng".into());
+    languages.invoke_save();
+    flush();
+    gate.notify_one();
+    rt.block_on(rescan).unwrap();
+    publisher.flush();
+    assert_eq!(app.get_sub_language(), "eng");
+    assert!(app.get_remux_inspector().assigned);
+    app.invoke_reset_subtitle();
+    flush();
+    let automatic = app.get_sub_ladder().row_data(1).unwrap();
+    assert!(automatic.chosen && automatic.detail.contains("Show 01.eng.ass"));
+}
+
+#[test]
+fn inspector_and_queue_show_the_selected_tracks_and_format_specific_fallbacks() {
+    use mkv_core::domain::{AudioTrack, MkvTrack, TrackProperties};
+    let dir = saved_defaults();
+    let inspector = FakeInspector::default().with("/anime", &["Show 01", "Show 02"]);
+    let sub = |id, codec: &str, language: Option<&str>| MkvTrack {
+        id: Some(id),
+        track_type: "subtitles".into(),
+        codec: None,
+        properties: TrackProperties {
+            codec_id: Some(codec.into()),
+            language: language.map(String::from),
+            ..Default::default()
+        },
+    };
+    let mut manifests = inspector.manifests.lock().unwrap();
+    let items = &mut manifests.get_mut("/anime").unwrap().items;
+    items[0].metadata = InspectionMetadata {
         video_tag: Some("1080p HEVC".into()),
         video_language: Some("en-GB".into()),
         audio_tracks: vec![AudioTrack {
             id: 1,
             pos: 1,
             audio_idx: 0,
-            lang: "und".into(),
+            lang: "und-Latn".into(),
             commentary: false,
             visual_impaired: false,
             channels: 2,
             name: String::new(),
             codec: "A_AAC".into(),
         }],
-        subtitle_tracks: vec![sub(2, "S_TEXT/UTF8", "eng"), sub(3, "S_TEXT/ASS", "ind")],
+        subtitle_tracks: vec![
+            sub(2, "S_TEXT/UTF8", Some("eng")),
+            sub(3, "S_TEXT/ASS", Some("ind")),
+        ],
         ..Default::default()
     };
+    items[1]
+        .metadata
+        .subtitle_tracks
+        .push(sub(2, "S_TEXT/ASS", None));
+    drop(manifests);
     let (rt, app, core, publisher) = harness(inspector, LanguageFile(Some(dir.path().to_owned())));
     for mode in [PipelineMode::Remux, PipelineMode::Extract] {
         rt.block_on(core.dispatch(Intent::ScanDirectory {
@@ -839,18 +973,39 @@ fn inspector_and_queue_show_the_selected_tracks_and_format_specific_fallbacks() 
         extract.subtitle_warning,
         "No English ASS/SSA subtitle. Using Indonesian."
     );
+    app.set_mode(Mode::Extract);
+    app.invoke_inspect("Show 02".into());
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    assert_eq!(
+        app.get_extract_inspector().subtitle_warning,
+        "No English ASS/SSA subtitle. Using Undetermined."
+    );
 }
 
 #[test]
 fn committing_an_assets_directory_refreshes_the_subtitle_preview() {
     let dir = saved_defaults();
     let assets = dir.path().join("assets");
-    std::fs::create_dir(&assets).unwrap();
-    std::fs::write(assets.join("Show 01.eng.ass"), "[Script Info]").unwrap();
-    let (rt, app, core, publisher) = harness(
-        FakeInspector::default().with("/anime", &["Show 01", "Show 02"]),
-        LanguageFile(Some(dir.path().to_owned())),
-    );
+    let parent = assets.join("Show");
+    let mirrored = parent.join("Season 1");
+    std::fs::create_dir_all(&mirrored).unwrap();
+    std::fs::write(parent.join("Show 01.eng.ass"), "[Script Info]").unwrap();
+    std::fs::write(mirrored.join("Show 02.eng.ass"), "[Script Info]").unwrap();
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    let mut inspector = FakeInspector::default().with("/anime", &["Show 01", "Show 02", "Show 03"]);
+    inspector.old_assets = Some(gate.clone());
+    for item in &mut inspector
+        .manifests
+        .lock()
+        .unwrap()
+        .get_mut("/anime")
+        .unwrap()
+        .items
+    {
+        item.release = "Show/Season 1".into();
+    }
+    let (rt, app, core, publisher) = harness(inspector, LanguageFile(Some(dir.path().to_owned())));
     rt.block_on(core.dispatch(Intent::ScanDirectory {
         mode: PipelineMode::Remux,
         path: "/anime".into(),
@@ -858,12 +1013,22 @@ fn committing_an_assets_directory_refreshes_the_subtitle_preview() {
     }))
     .unwrap();
     publisher.flush();
-    app.set_sheet_open(true);
-    let mut form = app.get_remux_form();
-    form.assets_dir = assets.to_string_lossy().as_ref().into();
-    app.set_remux_form(form);
-    app.global::<Sheet>().invoke_committed("assets_dir".into());
-    app.invoke_close_sheet();
+    let commit = |path: &std::path::Path| {
+        app.set_sheet_open(true);
+        let mut form = app.get_remux_form();
+        form.assets_dir = path.to_string_lossy().as_ref().into();
+        app.set_remux_form(form);
+        app.global::<Sheet>().invoke_committed("assets_dir".into());
+        app.invoke_close_sheet();
+    };
+    let old = dir.path().join("old");
+    std::fs::create_dir(&old).unwrap();
+    commit(&old);
+    app.invoke_inspect("Show 01".into());
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    assert_eq!(app.get_sub_ladder().row_data(4).unwrap().tag, "Pending");
+    commit(&assets);
     rt.block_on(async {
         for _ in 0..100 {
             if core.state().await.unwrap().remux.rows[0]
@@ -877,7 +1042,19 @@ fn committing_an_assets_directory_refreshes_the_subtitle_preview() {
     });
     publisher.flush();
     assert!(app.get_sub_ladder().row_data(4).unwrap().chosen);
+    // The first folder returns no matches after the new preview has appeared.
+    rt.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(2), gate.wait())
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    });
     app.invoke_inspect("Show 02".into());
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    let mirrored = app.get_sub_ladder().row_data(4).unwrap();
+    assert!(mirrored.chosen && mirrored.detail.contains("Season 1"));
+    app.invoke_inspect("Show 03".into());
     rt.block_on(core.state()).unwrap();
     publisher.flush();
     let missing = app.get_sub_ladder().row_data(4).unwrap();

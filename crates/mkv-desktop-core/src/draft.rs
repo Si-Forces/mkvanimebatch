@@ -1,6 +1,7 @@
 //! Per-mode Settings Draft: holds form values as typed until Run builds a `BatchRequest`.
 
-use crate::queue::{Direction, MetaInputs};
+use crate::queue::Direction;
+use mkv_core::language::LanguagePreferences;
 use mkv_core::pipeline::PipelineMode;
 use mkv_core::preset::require_preset;
 use mkv_core::request::{
@@ -231,19 +232,15 @@ impl SettingsDraft {
         self.edit(changes)
     }
 
-    pub fn meta_inputs(&self, mode: PipelineMode) -> MetaInputs {
-        let trimmed = |value: &Option<String>| value.as_deref().unwrap_or_default().trim().into();
-        match mode {
-            PipelineMode::Remux => MetaInputs {
-                remux: true,
-                bitrate: trimmed(&self.bitrate),
-                assets_dir: trimmed(&self.assets_dir),
-            },
-            PipelineMode::Extract => MetaInputs::default(),
-        }
+    pub(crate) fn preview_bitrate(&self) -> &str {
+        self.bitrate.as_deref().unwrap_or_default().trim()
     }
 
-    pub fn request(&self, mode: PipelineMode) -> Result<BatchRequest, DraftError> {
+    pub fn request(
+        &self,
+        mode: PipelineMode,
+        languages: &LanguagePreferences,
+    ) -> Result<BatchRequest, DraftError> {
         let input_dir = self.input_dir.trim();
         if input_dir.is_empty() {
             return Err(("input_dir", "Input directory is required.".into()));
@@ -264,7 +261,13 @@ impl SettingsDraft {
         };
         let path = |value: Option<&str>| text(value).map(PathBuf::from);
         Ok(BatchRequest {
-            languages: Default::default(),
+            languages: match mode {
+                PipelineMode::Remux => languages.clone(),
+                PipelineMode::Extract => LanguagePreferences {
+                    subtitle: languages.subtitle.clone(),
+                    ..Default::default()
+                },
+            },
             mode,
             input_dir: input_dir.into(),
             out_dir: path(Some(&self.out_dir)),
@@ -414,7 +417,9 @@ mod tests {
             no_cache: Some(true),
             ..Default::default()
         });
-        let req = draft.request(PipelineMode::Remux).unwrap();
+        let req = draft
+            .request(PipelineMode::Remux, &LanguagePreferences::default())
+            .unwrap();
         assert_eq!(req.input_dir, PathBuf::from("/anime"));
         assert_eq!(req.out_dir, Some(PathBuf::from("/out")));
         assert_eq!(req.fonts_dir, None);
@@ -423,7 +428,10 @@ mod tests {
 
         // Missing input dir or bad numbers fail with field name.
         assert_eq!(
-            remux().request(PipelineMode::Remux).unwrap_err().0,
+            remux()
+                .request(PipelineMode::Remux, &LanguagePreferences::default())
+                .unwrap_err()
+                .0,
             "input_dir"
         );
         assert_eq!(
@@ -431,7 +439,7 @@ mod tests {
                 sub_offset: Some("abc".into()),
                 ..Default::default()
             })
-            .request(PipelineMode::Remux)
+            .request(PipelineMode::Remux, &LanguagePreferences::default())
             .unwrap_err()
             .0,
             "sub_offset"
@@ -440,7 +448,12 @@ mod tests {
             workers: Some("2.5".into()),
             ..Default::default()
         });
-        assert_eq!(bad.request(PipelineMode::Remux).unwrap_err().0, "workers");
+        assert_eq!(
+            bad.request(PipelineMode::Remux, &LanguagePreferences::default())
+                .unwrap_err()
+                .0,
+            "workers"
+        );
 
         bad.invalid = Some("workers");
         bad.edit(DraftChanges {

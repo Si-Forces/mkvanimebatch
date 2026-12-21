@@ -97,7 +97,7 @@ export component LanguagePicker inherits ClickArea {
         picker := FocusScope {
             property <LanguageOptions> options: Languages.search(root.field, search.text);
             function choose(index: int) {
-                if index >= 0 && index < self.options.codes.length {
+                if root.enabled && index >= 0 && index < self.options.codes.length {
                     root.selected(self.options.codes[index]);
                     popup.close();
                 }

@@ -69,7 +69,15 @@ impl FakeInspector {
         self
     }
 
-    fn set(&self, path: &str, manifest: InspectionManifest) {
+    fn set(&self, path: &str, mut manifest: InspectionManifest) {
+        for item in &mut manifest.items {
+            let meta = &mut item.metadata;
+            if !meta.audio_tracks.is_empty() {
+                meta.selected_audio = meta.select_audio(None);
+            }
+            meta.selected_extract =
+                mkv_core::extract::selected_subtitle(&meta.subtitle_tracks, None);
+        }
         self.manifests
             .lock()
             .unwrap()
@@ -369,7 +377,11 @@ async fn test_scan_queue_selection_assignment_and_inspector() {
 
 #[tokio::test(start_paused = true)]
 async fn test_run_lifecycle_locks_queues_and_stop_retries_on_failure() {
-    let inspector = FakeInspector::default().with("/anime", manifest_of(&["ep1", "ep2"]));
+    let inspector = FakeInspector {
+        delay: Duration::from_secs(1),
+        ..Default::default()
+    }
+    .with("/anime", manifest_of(&["ep1", "ep2"]));
     let launcher = FakeLauncher::default();
     let (core, _pub) = spawn_core(inspector, launcher.clone(), FakeSampler::default());
 
@@ -390,7 +402,11 @@ async fn test_run_lifecycle_locks_queues_and_stop_retries_on_failure() {
     .await
     .unwrap();
 
-    assert_eq!(core.dispatch(Intent::Run { mode: REMUX }).await, Ok(true));
+    core.dispatch(Intent::OpenLanguages).await.unwrap();
+    let run = core.dispatch(Intent::Run { mode: REMUX });
+    assert!(core.dispatch(Intent::SaveLanguages).await.is_err());
+    assert_eq!(core.state().await.unwrap().run.phase, Phase::Starting);
+    assert_eq!(run.await, Ok(true));
     assert_eq!(launcher.launched().len(), 1);
     assert_eq!(
         launcher.launched()[0].selected_items,
@@ -402,6 +418,13 @@ async fn test_run_lifecycle_locks_queues_and_stop_retries_on_failure() {
     assert_eq!(state.run.phase, Phase::Running);
     assert_eq!(state.run.mode, Some(REMUX));
     assert!(core.dispatch(Intent::OpenLanguages).await.is_err());
+    assert!(core
+        .dispatch(Intent::EditLanguages(LanguagePreferences {
+            audio: Some("eng".into()),
+            ..Default::default()
+        }))
+        .await
+        .is_err());
     assert!(core.dispatch(Intent::SaveLanguages).await.is_err());
 
     // Queue edits, draft edits, scans of running mode, and second Run are refused while running.
@@ -446,8 +469,17 @@ async fn test_run_lifecycle_locks_queues_and_stop_retries_on_failure() {
     assert_eq!(core.state().await.unwrap().run.phase, Phase::Running);
 
     launcher.0.lock().unwrap().stop_error = None;
-    assert_eq!(core.dispatch(Intent::Stop { mode: REMUX }).await, Ok(true));
+    launcher.0.lock().unwrap().stop_delay = Duration::from_secs(1);
+    let stop = core.dispatch(Intent::Stop { mode: REMUX });
+    assert!(core.dispatch(Intent::CancelLanguages).await.is_err());
+    assert_eq!(core.state().await.unwrap().run.phase, Phase::Stopping);
+    assert_eq!(stop.await, Ok(true));
     let ended = core.state().await.unwrap();
+    assert_eq!(
+        ended.languages.pending,
+        Some(LanguagePreferences::default())
+    );
+    assert_eq!(core.dispatch(Intent::CancelLanguages).await, Ok(true));
     assert!(!ended.busy);
     assert_eq!(ended.run.phase, Phase::Idle);
     assert_eq!(ended.remux.outcome, Some(Outcome::Cancelled));

@@ -283,6 +283,8 @@ async fn language_priority_agrees_across_preview_and_remux() {
         "Show 06.es-419.srt",
         "Show 07 Signs.eng.ass",
         "Show 07 Dialogue.en-GB.ass",
+        "Show S02E08.eng.ass",
+        "Show S01E08.jpn.ass",
     ] {
         fs::write(release.join(name), b"").unwrap();
     }
@@ -324,6 +326,7 @@ async fn language_priority_agrees_across_preview_and_remux() {
         ("06", false, Some("spa"), Some("Show 06.es-419.srt")),
         ("07", false, None, Some("Show 07 Dialogue.en-GB.ass")),
         ("07", false, Some("eng"), Some("Show 07 Dialogue.en-GB.ass")),
+        ("S01E08", false, Some("eng"), Some("Show S01E08.jpn.ass")),
         ("419", false, Some("spa"), None),
     ] {
         let name = format!("Show {episode}.mkv");
@@ -368,7 +371,7 @@ async fn language_priority_agrees_across_preview_and_remux() {
 }
 
 #[tokio::test]
-async fn nonexistent_assets_dir_does_not_scan_parent_in_preview() {
+async fn invalid_assets_dir_does_not_match_parent_subtitles_in_preview_or_remux() {
     let tmp = tempdir().unwrap();
     let parent = tmp.path().join("assets");
     fs::create_dir_all(&parent).unwrap();
@@ -376,6 +379,14 @@ async fn nonexistent_assets_dir_does_not_scan_parent_in_preview() {
     fs::write(&sub, b"").unwrap();
 
     for invalid in [parent.join("missing"), sub] {
+        let resolver = AssetResolver::discover(&[], Some(&invalid), &mut ScanCache::default());
+        let output = resolver.resolve_for(
+            &create_parsed_file("Show 01.mkv"),
+            None,
+            None,
+            None,
+            Some("eng"),
+        );
         let fallback = inspect_assets_subtitles(invalid, vec![".".into()]).await;
         assert!(fallback.is_empty());
         let preview = SubIndex::new().match_episode(
@@ -386,5 +397,6 @@ async fn nonexistent_assets_dir_does_not_scan_parent_in_preview() {
             Some("eng"),
         );
         assert_eq!(preview.selected(), None);
+        assert_eq!(output.matched_subtitle, preview.selected().is_some());
     }
 }

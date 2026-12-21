@@ -187,14 +187,6 @@ fn form_for(app: &App, mode: Mode) -> DraftForm {
     }
 }
 
-fn commit_draft(send: &Intents, mode: PipelineMode, changes: DraftChanges) {
-    let refresh = changes.assets_dir.is_some();
-    send.send("edit_draft", Intent::EditDraft { mode, changes });
-    if refresh {
-        send.send("refresh_assets", Intent::RefreshAssets);
-    }
-}
-
 pub(crate) fn pick_input_folder(send: &Intents, mode: Mode, path: String, no_cache: bool) {
     let pmode = pipeline(mode);
     send.send(
@@ -263,7 +255,13 @@ pub(crate) fn wire(app: &App, send: Intents, dialog_open: Arc<AtomicBool>) {
         let mode = app.get_mode();
         let form = form_for(&app, mode);
         let pmode = pipeline(mode);
-        commit_draft(&s, pmode, changes(&form, &key));
+        s.send(
+            "edit_draft",
+            Intent::EditDraft {
+                mode: pmode,
+                changes: changes(&form, &key),
+            },
+        );
         if key == "input_dir" {
             s.send(
                 "scan_directory",
@@ -334,7 +332,13 @@ pub(crate) fn wire(app: &App, send: Intents, dialog_open: Arc<AtomicBool>) {
                     "assets_dir" => c.assets_dir = Some(path),
                     _ => return,
                 }
-                commit_draft(&send, pipeline(mode), c);
+                send.send(
+                    "edit_draft",
+                    Intent::EditDraft {
+                        mode: pipeline(mode),
+                        changes: c,
+                    },
+                );
             }
         });
     });

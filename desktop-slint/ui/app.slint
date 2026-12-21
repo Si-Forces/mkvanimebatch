@@ -474,7 +474,7 @@ export component App inherits Window {
                     insp: root.mode == Mode.remux ? root.remux-inspector : root.extract-inspector;
                     ladder: root.sub-ladder;
                     options: root.sub-options;
-                    busy: root.busy;
+                    busy: root.remux-head.selection-locked;
                     choice <=> root.sub-choice;
                     language <=> root.sub-language;
                     custom-language <=> root.sub-custom;
@@ -564,7 +564,7 @@ export component App inherits Window {
 
             // Leave the window close button independent from dismissing setup.
             if Languages.open && !root.dialog-open: LanguageDialog {
-                y: title-bar.height;
+                y: panes.y;
                 height: parent.height - self.y;
                 busy: root.busy;
             }

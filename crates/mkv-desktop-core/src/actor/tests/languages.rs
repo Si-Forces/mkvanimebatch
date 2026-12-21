@@ -51,7 +51,7 @@ async fn language_save_during_scan_updates_previews_and_keeps_manual_tag() {
     assign("Show 01.ind.ass").await.unwrap();
     let assigned = core.state().await.unwrap().remux.inspector.unwrap();
     assert_eq!(assigned.language_choice, "ind");
-    assign("alternate.ass").await.unwrap();
+    assign("Show 01.und-Latn.ass").await.unwrap();
     let before = core.state().await.unwrap().remux.inspector.unwrap();
     assert_eq!(before.language_choice, "eng");
     core.dispatch(Intent::OpenLanguages).await.unwrap();
@@ -63,11 +63,24 @@ async fn language_save_during_scan_updates_previews_and_keeps_manual_tag() {
     assert_eq!(after.assignment, before.assignment);
     assert_eq!(rung(&after, 1), (false, "Found", "Show 01.ind.ass"));
     assert_eq!(inspector.inspect_calls(), 1);
+    assign("alternate.und-Latn.ass").await.unwrap();
+    assert_eq!(
+        core.state()
+            .await
+            .unwrap()
+            .remux
+            .inspector
+            .unwrap()
+            .language_choice,
+        "und"
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn assets_results_follow_committed_folder_and_ignore_late_lookups() {
-    let inspector = FakeInspector::default().with("/anime", manifest_of(&["Show 01"]));
+    let mut manifest = manifest_of(&["Show 01", "Show 02"]);
+    manifest.items[0].metadata.subtitle_tracks = vec![subtitle(1, "ASS", "jpn")];
+    let inspector = FakeInspector::default().with("/anime", manifest);
     let (core, _) = spawn_core(inspector, FakeLauncher::default(), FakeSampler::default());
     let edit = |dir: &str| {
         core.dispatch(Intent::EditDraft {
@@ -78,6 +91,14 @@ async fn assets_results_follow_committed_folder_and_ignore_late_lookups() {
             },
         })
     };
+    core.dispatch(Intent::OpenLanguages).await.unwrap();
+    core.dispatch(Intent::EditLanguages(LanguagePreferences {
+        subtitle: Some("eng".into()),
+        ..Default::default()
+    }))
+    .await
+    .unwrap();
+    core.dispatch(Intent::SaveLanguages).await.unwrap();
     edit("/initial").await.unwrap();
     core.dispatch(Intent::ScanDirectory {
         mode: REMUX,
@@ -91,20 +112,29 @@ async fn assets_results_follow_committed_folder_and_ignore_late_lookups() {
     assert!(from_scan.ladder[4].chosen);
     assert!(from_scan.ladder[4].detail.contains("initial"));
     edit("/slow").await.unwrap();
-    core.dispatch(Intent::RefreshAssets).await.unwrap();
+    tokio::time::sleep(PUBLISH_INTERVAL * 2).await;
+    let pending = core.state().await.unwrap().remux;
+    assert!(pending.rows[0].meta.contains("Checking assets"));
+    let preview = pending.inspector.unwrap();
+    assert_eq!(preview.ladder[4].tag, "Pending");
+    assert!(!preview.ladder[2].chosen);
+    assert!(preview.subtitle_warning.is_empty());
     edit("/current").await.unwrap();
-    core.dispatch(Intent::RefreshAssets).await.unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
     let current = core.state().await.unwrap().remux.inspector.unwrap();
     assert!(current.ladder[4].chosen);
     assert!(current.ladder[4].detail.contains("current"));
     edit("/slow").await.unwrap();
-    core.dispatch(Intent::RefreshAssets).await.unwrap();
     edit("").await.unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
     let cleared = core.state().await.unwrap().remux;
-    assert!(cleared.rows[0].meta.contains("No subs"));
-    assert!(!cleared.inspector.unwrap().ladder[4].found);
+    assert!(cleared.rows[1].meta.contains("No subs"));
+    let preview = cleared.inspector.unwrap();
+    assert!(!preview.ladder[4].found);
+    assert_eq!(
+        preview.subtitle_warning,
+        "English subtitle unavailable. Using Japanese."
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -114,7 +144,7 @@ async fn saving_refreshes_both_queues_in_place_after_a_batch() {
         item.metadata.video_tag = Some("1080p HEVC".into());
         item.metadata.video_language = Some("en-GB".into());
         item.metadata.audio_tracks =
-            vec![track(1, "jpn", "A_FLAC", 2), track(2, "fra", "A_AAC", 2)];
+            vec![track(1, "jpn", "A_FLAC", 2), track(2, "en-GB", "A_AAC", 2)];
         item.metadata.subtitle_tracks = vec![subtitle(3, "ASS", "ind"), subtitle(4, "SSA", "eng")];
     }
     let inspector = FakeInspector::default().with("/anime", manifest);
@@ -167,7 +197,7 @@ async fn saving_refreshes_both_queues_in_place_after_a_batch() {
 
     let prefs = LanguagePreferences {
         video: Some("jpn".into()),
-        audio: Some("fra".into()),
+        audio: Some("eng".into()),
         subtitle: Some("eng".into()),
     };
     core.dispatch(Intent::OpenLanguages).await.unwrap();
@@ -194,7 +224,8 @@ async fn saving_refreshes_both_queues_in_place_after_a_batch() {
     assert_eq!(state.remux.rows[0].status, ItemStatus::Completed);
     let remux = state.remux.inspector.unwrap();
     assert!(remux.video.contains("Japanese"));
-    assert!(remux.audio.contains("French"));
+    assert!(remux.audio.contains("en-GB"));
+    assert!(remux.audio_warning.is_empty());
     assert_eq!(remux.ladder[2].detail, "SSA · English (eng)");
     assert!(state.extract.rows[0].meta.contains("SSA · English (eng)"));
     assert_eq!(

@@ -183,7 +183,8 @@ component FolderField inherits Field {
                 accessible-label: root.label;
                 edited(_) => {
                     Sheet.dirty-key = root.key;
-                    Sheet.edited(root.key);
+                    // Assets lookup starts on commit, not on each partial path.
+                    if root.key != "assets_dir" { Sheet.edited(root.key); }
                 }
                 accepted(_) => {
                     Sheet.dirty-key = "";

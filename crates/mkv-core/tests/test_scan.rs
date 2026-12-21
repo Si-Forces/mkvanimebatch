@@ -206,6 +206,20 @@ async fn upgrade_reprobes_a_cached_track_with_no_language_or_flags() {
     assert_eq!(reloaded.get_path(&path), Some(probed));
 }
 
+#[tokio::test]
+async fn empty_scan_replaces_an_unversioned_cache() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("inspect_cache.json");
+    fs::write(&file, r#"{"old.mkv":{"size":123}}"#).unwrap();
+    let cache = Arc::new(PersistentInspectCache::new(Some(file.clone()), true));
+    generate_inspection_manifest(dir.path(), Some(cache), None)
+        .await
+        .unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    assert!(saved["version"].is_number());
+    assert_eq!(saved["entries"], serde_json::json!({}));
+}
+
 #[test]
 fn test_persistent_inspect_cache_save_shared_debouncing_and_direct_save() {
     let tmp = tempdir().unwrap();

@@ -25,7 +25,7 @@ use crate::snapshot::JobSnapshot;
 use crate::telemetry::{EngineSampler, Sampler, TelemetryData, TelemetryView};
 use mkv_core::assets::{AssetsSubtitles, MatchedSubtitles};
 use mkv_core::domain::{detect_sub_lang, lang_mkv_tag};
-use mkv_core::language::LanguagePreferences;
+use mkv_core::language::{is_undetermined, LanguagePreferences};
 use mkv_core::log_line::{LogKind, LogLine};
 use mkv_core::manifest::InspectionManifest;
 use mkv_core::pipeline::{JobEvent, PipelineMode};
@@ -57,7 +57,6 @@ pub enum Intent {
     SaveLanguages,
     CancelLanguages,
     DismissLanguageWarning,
-    RefreshAssets,
     ScanDirectory {
         mode: PipelineMode,
         path: String,
@@ -353,7 +352,6 @@ impl JobSink for ActorSink {
 }
 
 struct ModeState {
-    mode: PipelineMode,
     queue: Queue,
     draft: SettingsDraft,
     log: RunLog,
@@ -367,8 +365,7 @@ struct ModeState {
 impl ModeState {
     fn new(mode: PipelineMode) -> Self {
         Self {
-            mode,
-            queue: Queue::default(),
+            queue: Queue::new(mode),
             draft: SettingsDraft::new(mode),
             log: RunLog::new(mode),
             scan: ScanView::Idle,
@@ -380,8 +377,9 @@ impl ModeState {
     }
 
     fn view(&self, job: Option<(&JobSnapshot, StdInstant)>, now: StdInstant) -> ModeView {
-        let inputs = self.draft.meta_inputs(self.mode);
-        let rows = self.queue.rows(job.map(|(job, _)| job), &inputs, now);
+        let rows = self
+            .queue
+            .rows(job.map(|(job, _)| job), self.draft.preview_bitrate(), now);
         let batch = job.and_then(|(job, started_at)| batch(job, started_at, now));
         let directory = self.queue.directory();
         let directory_str = directory.map(DirectoryIdentity::as_str);
@@ -451,6 +449,7 @@ pub struct Core<P, I, L, S> {
     extract: ModeState,
     next_scan_id: u64,
     assets_token: u64,
+    languages: LanguageView,
     language_store: Box<dyn LanguageStore>,
     snapshot: Option<JobSnapshot>,
     job_started_at: Option<Instant>,
@@ -474,8 +473,9 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
     pub fn spawn(runtime: Handle, publisher: P, ports: Ports<I, L, S>) -> CoreHandle {
         let defaults = EffectiveSettings::defaults();
         let (inbox_tx, inbox) = mpsc::unbounded_channel();
+        let languages = LanguageView::load(ports.languages.as_ref());
         let mut last_published = ViewState::new(defaults.clone());
-        last_published.languages = LanguageView::load(ports.languages.as_ref());
+        last_published.languages = languages.clone();
         let core = Core {
             publisher,
             inspector: Arc::new(ports.inspector),
@@ -487,6 +487,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             extract: ModeState::new(PipelineMode::Extract),
             next_scan_id: 0,
             assets_token: 0,
+            languages,
             language_store: ports.languages,
             snapshot: None,
             job_started_at: None,
@@ -559,7 +560,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             } => self.inspected(mode, token, reply, result),
             Msg::AssetsInspected { token, assets } => {
                 if self.assets_token == token {
-                    self.remux.queue.set_assets(assets);
+                    self.remux.queue.set_assets(Some(assets));
                     self.touch(PipelineMode::Remux);
                 }
             }
@@ -678,7 +679,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
     fn dispatch(&mut self, intent: Intent, reply: Reply) {
         match intent {
             Intent::DismissLanguageWarning => {
-                self.last_published.languages.warning = None;
+                self.languages.warning = None;
                 self.dirty = true;
                 self.answer(reply, Ok(true));
             }
@@ -689,7 +690,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 if self.busy() {
                     return self.answer(reply, Err(DRAFT_REFUSED.into()));
                 }
-                let view = &mut self.last_published.languages;
+                let view = &mut self.languages;
                 match intent {
                     Intent::OpenLanguages if view.pending.is_none() => {
                         view.pending = Some(view.active.clone());
@@ -697,8 +698,12 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                     Intent::EditLanguages(prefs) if view.pending.is_some() => {
                         view.pending = Some(prefs);
                     }
-                    Intent::SaveLanguages | Intent::CancelLanguages if view.pending.is_some() => {
+                    Intent::SaveLanguages | Intent::CancelLanguages => {
+                        let Some(pending) = view.pending.take() else {
+                            return self.answer(reply, Ok(false));
+                        };
                         if view.close(
+                            pending,
                             intent == Intent::SaveLanguages,
                             self.language_store.as_ref(),
                         ) {
@@ -711,10 +716,6 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                     _ => return self.answer(reply, Ok(false)),
                 }
                 self.dirty = true;
-                self.answer(reply, Ok(true));
-            }
-            Intent::RefreshAssets => {
-                self.refresh_assets();
                 self.answer(reply, Ok(true));
             }
             Intent::ScanDirectory {
@@ -743,7 +744,13 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 let _ = reply.send(Ok(self.view_visible(visible)));
             }
             Intent::EditDraft { mode, changes } => {
-                let _ = reply.send(self.change_draft(mode, |draft| draft.edit(changes)));
+                let assets_committed = changes.assets_dir.is_some();
+                let result = self.change_draft(mode, |draft| draft.edit(changes));
+                if assets_committed && result.is_ok() {
+                    self.refresh_assets();
+                    self.touch(mode);
+                }
+                let _ = reply.send(result);
             }
             Intent::StepDraft {
                 mode,
@@ -782,7 +789,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 title,
                 offset,
             } => {
-                let preferred = self.last_published.languages.active.subtitle.clone();
+                let preferred = self.languages.active.subtitle.clone();
                 let answer = self.edit_queue(mode, |q| {
                     if mode == PipelineMode::Extract {
                         return Err("Track Assignments are for remux only.".into());
@@ -807,8 +814,8 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                             .unwrap_or_default()
                             .to_string_lossy();
                         let detected = detect_sub_lang(&stem);
-                        assignment.language = Some(if detected == "und" {
-                            preferred.unwrap_or(detected)
+                        assignment.language = Some(if is_undetermined(&detected) {
+                            preferred.unwrap_or_else(|| "und".into())
                         } else {
                             lang_mkv_tag(&detected).to_owned()
                         });
@@ -861,14 +868,9 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             return Err(DRAFT_REFUSED.into());
         }
         let draft = &mut self.mode(mode).draft;
-        let inputs = draft.meta_inputs(mode);
+        let bitrate = draft.preview_bitrate().to_owned();
         let changed = change(draft)?;
-        let next = draft.meta_inputs(mode);
-        if next.assets_dir != inputs.assets_dir {
-            self.assets_token += 1;
-            self.remux.queue.set_assets(AssetsSubtitles::default());
-        }
-        if next != inputs {
+        if draft.preview_bitrate() != bitrate {
             self.touch(mode);
         }
         self.dirty |= changed;
@@ -886,6 +888,9 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             .map(str::trim)
             .filter(|d| !d.is_empty())
         else {
+            self.remux
+                .queue
+                .set_assets(Some(AssetsSubtitles::default()));
             return;
         };
         let releases = self.remux.queue.releases();
@@ -894,6 +899,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         }
         let inspector = Arc::clone(&self.inspector);
         let path = dir.into();
+        self.remux.queue.set_assets(None);
         self.spawn_msg(
             async move { inspector.inspect_assets_subtitles(path, releases).await },
             move |assets| Msg::AssetsInspected { token, assets },
@@ -990,7 +996,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 if mode == PipelineMode::Extract {
                     manifest.subtitle_candidates.clear();
                 }
-                let languages = self.last_published.languages.active.clone();
+                let languages = self.languages.active.clone();
                 let queue = &mut self.mode(mode).queue;
                 queue.set_languages(&languages);
                 queue.accept(manifest, dir);
@@ -1067,6 +1073,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 settings: run.settings.clone(),
             });
         self.last_published.busy = self.busy();
+        self.last_published.languages.clone_from(&self.languages);
         self.last_published
             .telemetry
             .clone_from(&self.telemetry.view);
@@ -1135,8 +1142,9 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             job_error,
             state.queue.assignments().get(&row.id).cloned(),
             matched_subs.unwrap_or(&MatchedSubtitles::default()),
+            state.queue.assets_pending(),
             state.queue.release_candidates(&row.release),
-            &self.last_published.languages.active,
+            &self.languages.active,
         ))
     }
 

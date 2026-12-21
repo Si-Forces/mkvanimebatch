@@ -115,6 +115,7 @@ pub fn inspector_view(
     job_error: Option<&str>,
     assignment: Option<TrackAssignment>,
     matched_subs: &MatchedSubtitles,
+    assets_pending: bool,
     candidates: &[String],
     languages: &LanguagePreferences,
 ) -> InspectorView {
@@ -161,7 +162,9 @@ pub fn inspector_view(
             .unwrap_or_else(|| "Unknown".into())
     };
     let subtitle_warning = if remux {
-        let selected = matched_subs.selected().filter(|_| assignment.is_none());
+        let selected = matched_subs
+            .selected()
+            .filter(|_| assignment.is_none() && !assets_pending);
         fallback_warning(
             languages.subtitle.as_deref(),
             selected.map(|m| m.language.as_str()),
@@ -192,6 +195,7 @@ pub fn inspector_view(
             meta,
             assignment.as_ref(),
             matched_subs,
+            assets_pending,
             candidates,
         )
     } else {
@@ -240,19 +244,26 @@ fn subtitle_section(
     meta: Option<&InspectionMetadata>,
     assignment: Option<&TrackAssignment>,
     matched_subs: &MatchedSubtitles,
+    assets_pending: bool,
     candidates: &[String],
 ) -> (Vec<Rung>, Vec<Choice>) {
     let assigned = assignment.map(|assignment| assignment.asset_path.to_string_lossy());
     let assets_dir = draft.assets_dir.as_deref().unwrap_or_default().trim();
-    let ladder = subtitle_ladder(matched_subs, meta, assigned.as_deref(), assets_dir)
-        .into_iter()
-        .map(|mut rung| {
-            if rung.key != "embedded" {
-                rung.detail = pretty_path(&rung.detail);
-            }
-            rung
-        })
-        .collect();
+    let ladder = subtitle_ladder(
+        matched_subs,
+        meta,
+        assigned.as_deref(),
+        assets_dir,
+        assets_pending,
+    )
+    .into_iter()
+    .map(|mut rung| {
+        if rung.key != "embedded" {
+            rung.detail = pretty_path(&rung.detail);
+        }
+        rung
+    })
+    .collect();
 
     let choice = |value: &str, label: String| Choice {
         value: value.into(),
@@ -287,7 +298,7 @@ mod tests {
     use super::*;
     use crate::job::DirectoryIdentity;
     use crate::queue::test_support::manifest_of;
-    use crate::queue::{MetaInputs, Queue};
+    use crate::queue::Queue;
     use mkv_core::domain::{AudioTrack, MkvTrack, TrackProperties};
     use mkv_core::pipeline::PipelineMode;
     use std::time::Instant;
@@ -337,33 +348,36 @@ mod tests {
         manifest
             .subtitle_candidates
             .insert("Season 1".into(), candidates.clone());
-        let mut queue = Queue::default();
-        queue.accept(
-            manifest,
-            DirectoryIdentity::from_display_canonical("/anime"),
-        );
+        let dir = DirectoryIdentity::from_display_canonical("/anime");
+        let mut extract = Queue::new(PipelineMode::Extract);
+        extract.accept(manifest.clone(), dir.clone());
+        let mut queue = Queue::new(PipelineMode::Remux);
+        queue.accept(manifest, dir);
         let languages = LanguagePreferences {
             video: Some("jpn".into()),
             audio: Some("eng".into()),
             subtitle: Some("eng".into()),
         };
         queue.set_languages(&languages);
-        let row = &queue.rows(None, &MetaInputs::default(), Instant::now())[0];
+        extract.set_languages(&languages);
+        let row = &extract.rows(None, "", Instant::now())[0];
         assert_eq!(row.meta_tone, Tone::Warn);
         assert_eq!(
             row.meta,
             "ASS · Indonesian (ind) · No English ASS/SSA subtitle. Using Indonesian. · 2 fonts"
         );
-        let (entry, matched) = queue.entry_with_subtitles(&row.id).unwrap();
+        let remux_row = &queue.rows(None, draft.preview_bitrate(), Instant::now())[0];
+        let (entry, matched) = queue.entry_with_subtitles(&remux_row.id).unwrap();
         let view = inspector_view(
             true,
             &draft,
             2,
-            row,
+            remux_row,
             Some(entry),
             None,
             None,
             matched,
+            false,
             &candidates,
             &languages,
         );
@@ -386,7 +400,7 @@ mod tests {
 
         // English SRT is ineligible for Extract. The remaining ASS track still gets extracted.
         let extract_draft = SettingsDraft::new(PipelineMode::Extract);
-        let no_subs = MatchedSubtitles::default();
+        let (entry, no_subs) = extract.entry_with_subtitles(&row.id).unwrap();
         let ext = inspector_view(
             false,
             &extract_draft,
@@ -395,7 +409,8 @@ mod tests {
             Some(entry),
             None,
             None,
-            &no_subs,
+            no_subs,
+            false,
             &[],
             &languages,
         );
@@ -460,6 +475,7 @@ mod tests {
                 None,
                 None,
                 &no_subs,
+                false,
                 &[],
                 languages,
             )

@@ -30,14 +30,20 @@ static MARKERS: LazyLock<Regex> = LazyLock::new(|| {
 static TRACK_SUFFIX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^_track\d+(?:$|[._ \[(])").unwrap());
 
+fn is_descriptor(label: &str) -> bool {
+    ["forced", "signs", "full", "sdh", "cc", "hi"]
+        .iter()
+        .any(|s| label.eq_ignore_ascii_case(s))
+}
+
+fn is_bare_language(tag: &str) -> bool {
+    BARE_LANGS.iter().any(|code| tag.eq_ignore_ascii_case(code))
+}
+
 fn without_descriptors(mut tag: &str) -> &str {
     while let Some((base, label)) = tag.rsplit_once('-') {
         // CC can be a real region (en-CC) or a caption label (es-419-CC).
-        if !["forced", "signs", "full", "sdh", "cc", "hi"]
-            .iter()
-            .any(|s| label.eq_ignore_ascii_case(s))
-            || filename_code(tag).is_some()
-        {
+        if !is_descriptor(label) || filename_code(tag).is_some() {
             break;
         }
         tag = base;
@@ -47,9 +53,13 @@ fn without_descriptors(mut tag: &str) -> &str {
 
 fn marker_language<'a>(stem: &str, caps: &Captures<'a>) -> Option<&'a str> {
     let full = caps.get(0).unwrap();
+    let tail = &stem[full.end()..];
     if let Some(bracket) = caps.get(1).or_else(|| caps.get(2)) {
         // A leading [CR] marks a Crunchyroll release. A trailing [cr] still means Cree.
-        if full.start() == 0 && stem.starts_with("[CR] ") {
+        if full.start() == 0
+            && full.as_str().eq_ignore_ascii_case("[CR]")
+            && tail.starts_with([' ', '.', '_'])
+        {
             return None;
         }
         let tag = without_descriptors(bracket.as_str().trim());
@@ -63,17 +73,17 @@ fn marker_language<'a>(stem: &str, caps: &Captures<'a>) -> Option<&'a str> {
         };
     }
 
-    let tail = &stem[full.end()..];
     if let Some(suffix) = caps.name("suffix") {
         let tag = without_descriptors(suffix.as_str());
         let rest = tail.trim_start();
-        return (tag.contains('-')
+        return ((tag.contains('-') || is_bare_language(tag))
             && (rest.is_empty() || rest.starts_with(['.', '_', '[', '(']))
             && filename_code(tag).is_some())
         .then_some(tag);
     }
 
-    let tag = without_descriptors(caps.get(4).unwrap().as_str());
+    let raw = caps.get(4)?.as_str();
+    let tag = without_descriptors(raw);
     let track = caps.get(3).is_some() || TRACK_SUFFIX.is_match(tail);
     if track || tag.contains('-') {
         // "Hi-Fi Girl" starts with a valid tag. Require punctuation before the title.
@@ -83,10 +93,17 @@ fn marker_language<'a>(stem: &str, caps: &Captures<'a>) -> Option<&'a str> {
         if !tail.is_empty() && !tail.starts_with(['.', '_', ' ', '[', '(']) {
             return None;
         }
-        if filename_code(tag).is_some() || tag.eq_ignore_ascii_case("und") {
+        if filename_code(tag).is_some() {
             return Some(tag);
         }
-    } else if tail.is_empty() && BARE_LANGS.iter().any(|code| tag.eq_ignore_ascii_case(code)) {
+    } else if is_bare_language(tag)
+        && (tail.is_empty()
+            || (raw != tag && tail.starts_with(['.', '_', ' ', '[', '(']))
+            || tail
+                .strip_prefix('.')
+                .and_then(|s| s.split('.').next())
+                .is_some_and(is_descriptor))
+    {
         return Some(tag);
     }
     None
