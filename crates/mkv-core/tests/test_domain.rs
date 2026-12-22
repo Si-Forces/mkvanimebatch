@@ -472,6 +472,7 @@ fn test_detect_sub_lang_structured_tags_and_release_word_collisions() {
         ("Show 01 Take It", "und"),
         ("No-Game No-Life - 01", "und"),
         ("Show 01.en-forced", "en"),
+        ("Show 01.eng_forced", "eng"),
         ("Show 01.en-forced.v2", "en"),
         ("Show 01 en-forced", "en"),
         ("Show 01.en.forced", "en"),

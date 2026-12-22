@@ -635,6 +635,16 @@ mod tests {
     }
 
     #[test]
+    fn audio_description_and_commentary_flags_are_distinct() {
+        let described = parse(&make_audio_track_buf(&[0x55, 0xAC, 0x81, 1]));
+        assert!(described.properties.flag_visual_impaired);
+        assert!(!described.properties.flag_commentary);
+        let commentary = parse(&make_audio_track_buf(&[0x55, 0xAF, 0x81, 1]));
+        assert!(commentary.properties.flag_commentary);
+        assert!(!commentary.properties.flag_visual_impaired);
+    }
+
+    #[test]
     fn test_audio_channels_spec_default() {
         // Audio (0xE1) with length 0: Channels omitted, defaults to 1 per RFC 9559 §21.1.
         let mono = parse(&make_audio_track_buf(&[0xE1, 0x80]));

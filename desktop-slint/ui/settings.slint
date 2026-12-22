@@ -395,6 +395,7 @@ export component SettingsSheet inherits GlassPane {
 
                     HorizontalLayout {
                         padding-top: 14px;
+                        padding-bottom: 14px;
                         spacing: 12px;
                         VerticalLayout {
                             horizontal-stretch: 1;
@@ -407,14 +408,18 @@ export component SettingsSheet inherits GlassPane {
                                 min-width: 0px;
                             }
                         }
-                        Button {
-                            text: "Edit…";
-                            accessible-label: "Edit Language Preferences";
-                            enabled: !root.busy;
-                            clicked => { Languages.open-dialog(); }
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                text: "Edit…";
+                                accessible-label: "Edit Language Preferences";
+                                enabled: !root.busy;
+                                clicked => { Languages.open-dialog(); }
+                            }
                         }
                     }
 
+                    Divider { }
                     if !root.remux: VerticalLayout {
                         padding-top: 14px;
                         Caption {

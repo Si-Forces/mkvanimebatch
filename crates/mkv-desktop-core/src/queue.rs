@@ -159,7 +159,17 @@ impl Queue {
             self.index = index;
             self.assignments.clear();
         }
-        self.sub_index = SubIndex::from_candidates(manifest.subtitle_candidates.values().flatten());
+        if self.mode == PipelineMode::Remux {
+            // Releases can share the same ancestor subtitle paths.
+            let mut seen = HashSet::new();
+            self.sub_index = SubIndex::from_candidates(
+                manifest
+                    .subtitle_candidates
+                    .values()
+                    .flatten()
+                    .filter(|path| seen.insert(*path)),
+            );
+        }
         self.manifest = Some(manifest);
         self.directory = Some(directory);
         self.assets = Some(AssetsSubtitles::default());

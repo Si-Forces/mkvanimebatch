@@ -375,6 +375,7 @@ export component InspectorPane inherits Rectangle {
                             Labelled {
                                 label: "Language";
                                 LanguagePicker {
+                                    popup-bottom: root.absolute-position.y + root.height;
                                     label: "Language";
                                     field: manual;
                                     code: root.language;

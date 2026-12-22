@@ -27,7 +27,7 @@ export global Languages {
             self.fields.video = code;
         } else if field == LanguageField.audio {
             self.fields.audio = code;
-        } else {
+        } else if field == LanguageField.subtitle {
             self.fields.subtitle = code;
         }
         self.edit(self.fields);
@@ -43,7 +43,13 @@ export component LanguagePicker inherits ClickArea {
     in property <LanguageField> field;
     in property <string> label;
     in property <string> code;
+    in property <length> popup-bottom;
     callback selected(string);
+
+    // Keep the field visible even when Slint would slide the popup over it.
+    private property <length> above: self.absolute-position.y;
+    private property <length> below: self.popup-bottom - self.above - self.height;
+    private property <length> popup-height: min(242px, max(self.above, self.below) - 8px);
 
     height: 34px;
     horizontal-stretch: 1;
@@ -88,9 +94,9 @@ export component LanguagePicker inherits ClickArea {
 
     popup := PopupWindow {
         x: root.width - self.width;
-        y: root.height;
+        y: root.below >= root.popup-height + 8px ? root.height : -root.popup-height;
         width: max(324px, root.width);
-        height: 242px;
+        height: root.popup-height;
         close-policy: close-on-click-outside;
         forward-focus: search;
 
@@ -224,6 +230,7 @@ export component LanguageDialog inherits Rectangle {
                     Row {
                         Caption { text: "Video language tag"; color: Theme.fg; vertical-alignment: center; accessible-role: none; }
                         LanguagePicker {
+                            popup-bottom: root.absolute-position.y + root.height;
                             label: "Video language tag";
                             field: video;
                             code: Languages.fields.video;
@@ -234,6 +241,7 @@ export component LanguageDialog inherits Rectangle {
                     Row {
                         Caption { text: "Audio language"; color: Theme.fg; vertical-alignment: center; accessible-role: none; }
                         LanguagePicker {
+                            popup-bottom: root.absolute-position.y + root.height;
                             label: "Audio language";
                             field: audio;
                             code: Languages.fields.audio;
@@ -244,6 +252,7 @@ export component LanguageDialog inherits Rectangle {
                     Row {
                         Caption { text: "Subtitle language"; color: Theme.fg; vertical-alignment: center; accessible-role: none; }
                         LanguagePicker {
+                            popup-bottom: root.absolute-position.y + root.height;
                             label: "Subtitle language";
                             field: subtitle;
                             code: Languages.fields.subtitle;

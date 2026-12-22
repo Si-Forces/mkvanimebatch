@@ -9,7 +9,8 @@ use crate::presentation::{
 use crate::queue::Row;
 use crate::snapshot::ItemStatus;
 use mkv_core::assets::MatchedSubtitles;
-use mkv_core::language::{canonical, LanguagePreferences};
+use mkv_core::domain::{detect_sub_lang, lang_mkv_tag};
+use mkv_core::language::{canonical, is_undetermined, LanguagePreferences};
 use mkv_core::manifest::{AudioSelection, InspectionMetadata, ManifestItem};
 use mkv_core::request::{AssignmentKind, TrackAssignment};
 
@@ -57,6 +58,19 @@ pub struct SubtitleFields<'a> {
     pub title: &'a str,
     /// Offset in milliseconds.
     pub offset: &'a str,
+}
+
+pub(crate) fn initial_subtitle_language(
+    path: &std::path::Path,
+    preferred: Option<String>,
+) -> String {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let detected = detect_sub_lang(&stem);
+    if is_undetermined(&detected) {
+        preferred.unwrap_or_else(|| "und".into())
+    } else {
+        lang_mkv_tag(&detected).to_owned()
+    }
 }
 
 pub fn subtitle_assignment(id: &str, path: &str, fields: SubtitleFields<'_>) -> TrackAssignment {
@@ -138,7 +152,9 @@ pub fn inspector_view(
         None => "Unknown".into(),
     };
     let mut audio_warning = String::new();
-    let audio = if remux {
+    let audio = if inspection_error.is_some() {
+        "Inspection failed".into()
+    } else if remux {
         let source_language = meta.and_then(|m| m.video_language.as_deref());
         if video_tag.is_some() || source_language.is_some() {
             if let Some(tag) = languages.video.as_deref().or(source_language) {
@@ -152,11 +168,7 @@ pub fn inspector_view(
                     format!("{lang} audio unavailable")
                 });
         }
-        if inspection_error.is_some() {
-            "Inspection failed".into()
-        } else {
-            remux_audio_text(meta, draft.bitrate.as_deref().unwrap_or_default().trim())
-        }
+        remux_audio_text(meta, draft.preview_bitrate())
     } else {
         meta.map(extract_subtitle_text)
             .unwrap_or_else(|| "Unknown".into())
@@ -248,7 +260,7 @@ fn subtitle_section(
     candidates: &[String],
 ) -> (Vec<Rung>, Vec<Choice>) {
     let assigned = assignment.map(|assignment| assignment.asset_path.to_string_lossy());
-    let assets_dir = draft.assets_dir.as_deref().unwrap_or_default().trim();
+    let assets_dir = draft.preview_assets_dir();
     let ladder = subtitle_ladder(
         matched_subs,
         meta,

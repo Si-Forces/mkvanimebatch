@@ -232,6 +232,10 @@ impl SettingsDraft {
         self.edit(changes)
     }
 
+    pub(crate) fn preview_assets_dir(&self) -> &str {
+        self.assets_dir.as_deref().unwrap_or_default().trim()
+    }
+
     pub(crate) fn preview_bitrate(&self) -> &str {
         self.bitrate.as_deref().unwrap_or_default().trim()
     }

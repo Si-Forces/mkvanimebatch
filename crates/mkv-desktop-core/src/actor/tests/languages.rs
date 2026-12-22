@@ -135,6 +135,20 @@ async fn assets_results_follow_committed_folder_and_ignore_late_lookups() {
         preview.subtitle_warning,
         "English subtitle unavailable. Using Japanese."
     );
+
+    // Enter on the same folder must leave the chosen subtitle visible.
+    edit("/slow").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let settled = core.state().await.unwrap().remux.inspector.unwrap();
+    assert!(settled.ladder[4].chosen);
+    for same_dir in ["/slow", " /slow "] {
+        edit(same_dir).await.unwrap();
+        tokio::time::sleep(PUBLISH_INTERVAL * 2).await;
+        assert_eq!(
+            core.state().await.unwrap().remux.inspector.unwrap(),
+            settled
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]

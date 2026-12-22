@@ -321,10 +321,13 @@ export component App inherits Window {
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                     }
-                    Button {
-                        text: "Dismiss";
-                        accessible-label: "Dismiss language preferences warning";
-                        clicked => { Languages.dismiss(); }
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: "Dismiss";
+                            accessible-label: "Dismiss language preferences warning";
+                            clicked => { Languages.dismiss(); }
+                        }
                     }
                 }
             }

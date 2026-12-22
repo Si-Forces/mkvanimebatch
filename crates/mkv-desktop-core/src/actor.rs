@@ -9,7 +9,8 @@ use crate::coordinator::Phase;
 use crate::draft::{DraftChanges, SettingsDraft, StepField};
 use crate::inspection::{EngineInspector, Inspector};
 use crate::inspector::{
-    inspected_row, inspector_view, subtitle_assignment, InspectorView, SubtitleFields,
+    initial_subtitle_language, inspected_row, inspector_view, subtitle_assignment, InspectorView,
+    SubtitleFields,
 };
 use crate::job::{DirectoryIdentity, JobDone, JobSink, JobStarted, JobState};
 use crate::language::LanguageStore;
@@ -24,8 +25,7 @@ use crate::queue::{Direction, Queue, Row};
 use crate::snapshot::JobSnapshot;
 use crate::telemetry::{EngineSampler, Sampler, TelemetryData, TelemetryView};
 use mkv_core::assets::{AssetsSubtitles, MatchedSubtitles};
-use mkv_core::domain::{detect_sub_lang, lang_mkv_tag};
-use mkv_core::language::{is_undetermined, LanguagePreferences};
+use mkv_core::language::LanguagePreferences;
 use mkv_core::log_line::{LogKind, LogLine};
 use mkv_core::manifest::InspectionManifest;
 use mkv_core::pipeline::{JobEvent, PipelineMode};
@@ -679,9 +679,9 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
     fn dispatch(&mut self, intent: Intent, reply: Reply) {
         match intent {
             Intent::DismissLanguageWarning => {
-                self.languages.warning = None;
-                self.dirty = true;
-                self.answer(reply, Ok(true));
+                let dismissed = self.languages.warning.take().is_some();
+                self.dirty |= dismissed;
+                self.answer(reply, Ok(dismissed));
             }
             Intent::OpenLanguages
             | Intent::EditLanguages(_)
@@ -744,9 +744,12 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 let _ = reply.send(Ok(self.view_visible(visible)));
             }
             Intent::EditDraft { mode, changes } => {
-                let assets_committed = changes.assets_dir.is_some();
+                let assets_changed = changes
+                    .assets_dir
+                    .as_deref()
+                    .is_some_and(|dir| dir.trim() != self.remux.draft.preview_assets_dir());
                 let result = self.change_draft(mode, |draft| draft.edit(changes));
-                if assets_committed && result.is_ok() {
+                if assets_changed && result == Ok(true) {
                     self.refresh_assets();
                     self.touch(mode);
                 }
@@ -808,17 +811,8 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                         .get(&id)
                         .is_none_or(|a| a.asset_path != assignment.asset_path)
                     {
-                        let stem = assignment
-                            .asset_path
-                            .file_stem()
-                            .unwrap_or_default()
-                            .to_string_lossy();
-                        let detected = detect_sub_lang(&stem);
-                        assignment.language = Some(if is_undetermined(&detected) {
-                            preferred.unwrap_or_else(|| "und".into())
-                        } else {
-                            lang_mkv_tag(&detected).to_owned()
-                        });
+                        assignment.language =
+                            Some(initial_subtitle_language(&assignment.asset_path, preferred));
                     }
                     Ok(q.assign(assignment))
                 });
@@ -880,19 +874,13 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
     fn refresh_assets(&mut self) {
         self.assets_token += 1;
         let token = self.assets_token;
-        let Some(dir) = self
-            .remux
-            .draft
-            .assets_dir
-            .as_deref()
-            .map(str::trim)
-            .filter(|d| !d.is_empty())
-        else {
+        let dir = self.remux.draft.preview_assets_dir();
+        if dir.is_empty() {
             self.remux
                 .queue
                 .set_assets(Some(AssetsSubtitles::default()));
             return;
-        };
+        }
         let releases = self.remux.queue.releases();
         if releases.is_empty() {
             return;

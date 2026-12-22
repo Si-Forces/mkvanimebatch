@@ -102,6 +102,10 @@ impl LanguageField {
         let mut options = Vec::new();
         // A short code like "fi" also occurs in names. Put the exact match first for Enter.
         let exact = canonical(&query).or_else(|| named(&query));
+        // Regional tags need Custom in the Inspector. Keep full catalog names searchable.
+        if matches!(self, Self::Manual) && query.contains('-') && named(&query).is_none() {
+            options.push(("custom", self.label("custom")));
+        }
         if let Some(code) = exact {
             options.push((code, self.label(code)));
         }
@@ -111,8 +115,7 @@ impl LanguageField {
         };
         for &code in extras {
             let text = self.label(code);
-            if text.to_lowercase().starts_with(&query) || (code == "custom" && query.contains('-'))
-            {
+            if text.to_lowercase().starts_with(&query) {
                 options.push((code, text));
             }
         }

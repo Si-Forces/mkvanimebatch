@@ -18,9 +18,9 @@ const BARE_LANGS: &[&str] = &[
 
 static MARKERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)\[([^\[\]]+)\]|\(([^()]+)\)|",
-        r"(?:(?:^|[._\s])(track\d+)[._]|[._]|^)",
-        r"([a-z]{2,3}(?:-[a-z0-9]{1,8})*)|",
+        r"(?i)\[(?<bracket>[^\[\]]+)\]|\((?<paren>[^()]+)\)|",
+        r"(?:(?:^|[._\s])(?<track>track\d+)[._]|[._]|^)",
+        r"(?<tag>[a-z]{2,3}(?:-[a-z0-9]{1,8})*)|",
         r"\s(?<suffix>[a-z]{2,3}(?:-[a-z0-9]{1,8})+)",
     ))
     .unwrap()
@@ -54,7 +54,7 @@ fn without_descriptors(mut tag: &str) -> &str {
 fn marker_language<'a>(stem: &str, caps: &Captures<'a>) -> Option<&'a str> {
     let full = caps.get(0).unwrap();
     let tail = &stem[full.end()..];
-    if let Some(bracket) = caps.get(1).or_else(|| caps.get(2)) {
+    if let Some(bracket) = caps.name("bracket").or_else(|| caps.name("paren")) {
         // A leading [CR] marks a Crunchyroll release. A trailing [cr] still means Cree.
         if full.start() == 0
             && full.as_str().eq_ignore_ascii_case("[CR]")
@@ -67,7 +67,7 @@ fn marker_language<'a>(stem: &str, caps: &Captures<'a>) -> Option<&'a str> {
             return Some("ind");
         }
         return match filename_code(tag) {
-            Some(_) if tag.contains('-') || caps.get(2).is_some() => Some(tag),
+            Some(_) if tag.contains('-') || caps.name("paren").is_some() => Some(tag),
             Some(code) => Some(code),
             None => named(tag),
         };
@@ -82,9 +82,9 @@ fn marker_language<'a>(stem: &str, caps: &Captures<'a>) -> Option<&'a str> {
         .then_some(tag);
     }
 
-    let raw = caps.get(4)?.as_str();
+    let raw = caps.name("tag")?.as_str();
     let tag = without_descriptors(raw);
-    let track = caps.get(3).is_some() || TRACK_SUFFIX.is_match(tail);
+    let track = caps.name("track").is_some() || TRACK_SUFFIX.is_match(tail);
     if track || tag.contains('-') {
         // "Hi-Fi Girl" starts with a valid tag. Require punctuation before the title.
         if !track && full.start() == 0 && !tail.is_empty() && !tail.starts_with(['.', '_']) {
@@ -100,8 +100,8 @@ fn marker_language<'a>(stem: &str, caps: &Captures<'a>) -> Option<&'a str> {
         && (tail.is_empty()
             || (raw != tag && tail.starts_with(['.', '_', ' ', '[', '(']))
             || tail
-                .strip_prefix('.')
-                .and_then(|s| s.split('.').next())
+                .strip_prefix(['.', '_'])
+                .and_then(|s| s.split(['.', '_']).next())
                 .is_some_and(is_descriptor))
     {
         return Some(tag);

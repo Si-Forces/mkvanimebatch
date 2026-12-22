@@ -208,7 +208,9 @@ A Track Assignment tells the tool which subtitle file to use for one episode. `-
 
 ## How files are chosen
 
-This section describes Remux. Extract reads only what is inside each video: the best embedded ASS or SSA subtitle (ranked by format and language as below), the chapters, the cover, and the fonts.
+Extract reads only embedded ASS or SSA subtitles, chapters, cover art, and fonts. With **Automatic**, Extract prefers ASS over SSA, then ranks by language. With an explicit subtitle preference, a matching SSA track beats an ASS track in another language. Format breaks ties and takes priority again if no language matches.
+
+The rules below describe Remux.
 
 ### Subtitles
 

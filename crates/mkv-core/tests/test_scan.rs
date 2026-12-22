@@ -465,7 +465,7 @@ fn numeric_subtitle_regions_are_not_episode_numbers() {
         "Show 01.es-419.v2.srt",
         "Show 01 [es-419] [1080p].ass",
         "[es-419] Show 01.ass",
-        "Show 01 [es-419] [English].srt",
+        "Show 01 [es-419] [Spanish].ass",
         "[es-419] Show 01 [English].ass",
         "Show 01 [es-419].spa.srt",
         "Show 01.es-419.en-150.srt",
