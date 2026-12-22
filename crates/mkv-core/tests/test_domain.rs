@@ -439,6 +439,7 @@ fn test_detect_sub_lang_brackets() {
     assert_eq!(detect_sub_lang("EP01[English]"), "eng");
     assert_eq!(detect_sub_lang("EP01[ENG]"), "eng");
     assert_eq!(detect_sub_lang("EP01[Japanese]"), "jpn");
+    assert_eq!(detect_sub_lang("Show 01 [NORWEGIAN BOKMÅL]"), "nob");
 }
 
 #[test]
@@ -520,6 +521,9 @@ fn test_detect_sub_lang_structured_tags_and_release_word_collisions() {
         ("[CR].Show.01", "und"),
         ("[Cr]_Show_01", "und"),
         ("[Cr] Show 01", "und"),
+        ("[Group] [CR] Show 01", "und"),
+        ("Show 01 [CR]", "und"),
+        ("[Group] [cr] Show 01", "cre"),
         ("Show 01 [cr]", "cre"),
         ("Show 01 (hi)", "hi"),
         ("Show 01 [French]", "fra"),
@@ -529,6 +533,21 @@ fn test_detect_sub_lang_structured_tags_and_release_word_collisions() {
         ("Show 01_en-GB_track3", "en-GB"),
         ("Show 01_track3_hi-IN", "hi-IN"),
         ("Show 01_track3.xyz", "und"),
+    ] {
+        assert_eq!(detect_sub_lang(stem), expected, "{stem}");
+    }
+}
+
+#[test]
+fn test_detect_sub_lang_normalizes_compound_filename_tags() {
+    for (stem, expected) in [
+        ("Show 01.eng-GB", "en-GB"),
+        ("Show 01 [fre-CA]", "fr-CA"),
+        ("Show 01 (spa-MX)", "es-MX"),
+        ("Show 01_chi-Hant_track3", "zh-Hant"),
+        ("Show 01 en-gb", "en-GB"),
+        ("Show 01_track2.zh-hans", "zh-Hans"),
+        ("Show 01 [eng-gb-forced]", "en-GB"),
     ] {
         assert_eq!(detect_sub_lang(stem), expected, "{stem}");
     }

@@ -23,10 +23,10 @@ Asset resolution, episode numbering, and track/cover/chapter/font conventions en
    - `domain::format_ep` zero-pads the integer part and keeps numeric fractional suffixes (1–2 digits, e.g., `01.5`, `02.25`) verbatim.
    - `parse_episode` rejects audio-channel layout numbers (`1.0`, or `2`/`4`/`5`/`6`/`7` with `.0`/`.1`) in bracketed, bare, compact-dash, or qualifier positions unless zero-padded (`04.1`) or preceded by a spaced dash (`Show - 5.1`), and strips technical tails (`10-bit`, `1080p`).
 
-3. **Tracks and language tags**
+3. **Tracks and language tags**:
    - Remux keeps the first video stream and its flags. Keep original leaves its language alone (so a video track omitting both language elements previews and remuxes with Matroska's `eng` default). An explicit video language overrides only that output track's tag.
    - Exclude audio identified by `FlagCommentary`, `FlagVisualImpaired` or the commentary/audio description name heuristic whenever regular audio exists. Prefer the requested audio language within the eligible pool, falling back to Automatic. For matches, prefer stereo dialogue, then stereo, then original order.
-   - Match ISO 639 aliases and BCP-47 primary subtags. Preserve the effective audio and subtitle tags including region or script, even during FLAC conversion. Write known unknowns as `und`.
+   - Match ISO 639 aliases and BCP-47 primary subtags. Normalize compound tags inferred from filenames (for example, `eng-gb` becomes `en-GB`). Preserve the effective audio and subtitle tags including region or script, even during FLAC conversion. Explicitly write `und` for audio and subtitles identified as untagged or undetermined.
    - A nonempty `LanguageIETF` overrides `Language` in both probes. For audio and subtitle tracks, native EBML treats missing elements as unknown. Under RFC 9559 §5.1.4.1.19 the `mkvmerge -J` fallback reports omitted language as `eng`, indistinguishable from explicit English in JSON.
 
 4. **Cover precedence**:

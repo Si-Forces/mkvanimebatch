@@ -124,8 +124,10 @@ fn language_choices_are_searchable_staged_and_shared_across_settings() {
         .codes
         .iter()
         .any(|c| matches!(c.as_str(), "und" | "mul" | "mis" | "zxx")));
-    let regional = languages.invoke_search(LanguageField::Manual, "pt-BR".into());
-    assert_eq!(regional.codes.row_data(0).unwrap(), "custom");
+    for (query, code) in [("pt-BR", "custom"), ("afro-asiatic", "afa")] {
+        let hits = languages.invoke_search(LanguageField::Manual, query.into());
+        assert_eq!(hits.codes.row_data(0).unwrap(), code, "{query}");
+    }
     // Enter should prefer the plain name over matches like Old English or Portuguese-based creoles.
     for (query, code) in [
         ("English", "eng"),
@@ -540,18 +542,20 @@ fn committing_an_assets_directory_refreshes_the_subtitle_preview() {
     std::fs::create_dir_all(&mirrored).unwrap();
     std::fs::write(parent.join("Show 01.eng.ass"), "[Script Info]").unwrap();
     std::fs::write(mirrored.join("Show 02.eng.ass"), "[Script Info]").unwrap();
-    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    let gate = Arc::new(tokio::sync::Notify::new());
     let mut inspector = FakeInspector::default().with("/anime", &["Show 01", "Show 02", "Show 03"]);
-    inspector.old_assets = Some(gate.clone());
-    for item in &mut inspector
-        .manifests
-        .lock()
-        .unwrap()
-        .get_mut("/anime")
-        .unwrap()
-        .items
+    inspector.missing_assets = Some(gate.clone());
     {
-        item.release = "Show/Season 1".into();
+        let mut manifests = inspector.manifests.lock().unwrap();
+        let manifest = manifests.get_mut("/anime").unwrap();
+        for item in &mut manifest.items {
+            item.release = "Show/Season 1".into();
+        }
+        // The saved English preference must beat this adjacent Japanese file.
+        manifest.subtitle_candidates.insert(
+            "Show/Season 1".into(),
+            vec!["Show/Season 1/Show 02.jpn.ass".into()],
+        );
     }
     let test = harness(inspector, LanguageFile(Some(dir.path().to_owned())));
     let app = &test.app;
@@ -573,34 +577,36 @@ fn committing_an_assets_directory_refreshes_the_subtitle_preview() {
         press(app, &[Key::Escape]);
         assert!(!app.get_sheet_open());
     };
-    let old = dir.path().join("old");
-    std::fs::create_dir(&old).unwrap();
-    commit(&old);
+    let wait_for_preview = |source: &str| {
+        test.rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while !test.core.state().await.unwrap().remux.rows[0]
+                    .meta
+                    .contains(source)
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("assets preview did not settle");
+        });
+        test.publisher.flush();
+    };
+    commit(&dir.path().join("missing"));
     app.invoke_inspect("Show 01".into());
+    let languages = app.global::<Languages>();
+    languages.invoke_open_dialog();
+    languages.invoke_choose(LanguageField::Subtitle, "eng".into());
+    languages.invoke_save();
     test.flush();
     assert_eq!(app.get_sub_ladder().row_data(4).unwrap().tag, "Pending");
+    gate.notify_one();
+    wait_for_preview("No subs");
+    assert_eq!(app.get_sub_ladder().row_data(4).unwrap().tag, "None");
+
     commit(&assets);
-    test.rt.block_on(async {
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while !test.core.state().await.unwrap().remux.rows[0]
-                .meta
-                .contains("Assets dir fallback")
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("assets preview did not settle");
-    });
-    test.publisher.flush();
+    wait_for_preview("Assets dir fallback");
     assert!(app.get_sub_ladder().row_data(4).unwrap().chosen);
-    // The first folder returns no matches after the new preview has appeared.
-    test.rt.block_on(async {
-        tokio::time::timeout(std::time::Duration::from_secs(2), gate.wait())
-            .await
-            .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    });
     app.invoke_inspect("Show 02".into());
     test.flush();
     let mirrored = app.get_sub_ladder().row_data(4).unwrap();

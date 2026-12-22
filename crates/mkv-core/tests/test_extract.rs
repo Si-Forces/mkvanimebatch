@@ -226,6 +226,28 @@ fn test_subtitle_extraction_filename_format() {
     assert_eq!(path, out.join("Extras_eng_track2.ass"));
 }
 
+#[test]
+fn preferred_extract_ignores_srt_and_keeps_the_matching_ssa_region() {
+    let subtitle = |id, codec: &str, lang: &str| MkvTrack {
+        id: Some(id),
+        properties: TrackProperties {
+            codec_id: Some(codec.into()),
+            language_ietf: Some(lang.into()),
+            ..Default::default()
+        },
+        ..ass_subtitle_track()
+    };
+    let inspected = inspected(vec![
+        video_track(),
+        subtitle(1, "S_TEXT/UTF8", "en"),
+        subtitle(2, "S_TEXT/ASS", "id"),
+        subtitle(3, "S_TEXT/SSA", "en-GB"),
+    ]);
+    let out = Path::new("/out");
+    let selected = select_subtitle_for_extraction(&inspected, "Show - 01", out, None, Some("eng"));
+    assert_eq!(selected, Some((3, out.join("Show - 01_en-GB_track3.ass"))));
+}
+
 fn font_attachment(id: u32, name: &str) -> MkvAttachment {
     MkvAttachment {
         id: Some(id),

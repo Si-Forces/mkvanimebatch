@@ -51,6 +51,10 @@ async fn language_save_during_scan_updates_previews_and_keeps_manual_tag() {
     assign("Show 01.ind.ass").await.unwrap();
     let assigned = core.state().await.unwrap().remux.inspector.unwrap();
     assert_eq!(assigned.language_choice, "ind");
+    assign("Show 01.fre-ca.ass").await.unwrap();
+    let regional = core.state().await.unwrap().remux.inspector.unwrap();
+    assert_eq!(regional.language_choice, "custom");
+    assert_eq!(regional.custom_language, "fr-CA");
     assign("Show 01.und-Latn.ass").await.unwrap();
     let before = core.state().await.unwrap().remux.inspector.unwrap();
     assert_eq!(before.language_choice, "eng");

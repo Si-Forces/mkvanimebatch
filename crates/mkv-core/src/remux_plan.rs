@@ -332,6 +332,28 @@ mod tests {
     }
 
     #[test]
+    fn preferred_tracks_and_inferred_subtitle_language_reach_the_planned_job() {
+        let dir = tempdir().unwrap();
+        let video = create_parsed_file(dir.path().join("Show - 01.mkv"));
+        write_subtitle(&dir.path().join("Show - 01.ind.ass"));
+        write_subtitle(&dir.path().join("Show - 01.eng-gb.srt"));
+        let config = PipelineConfig {
+            input_dir: dir.path().to_path_buf(),
+            languages: LanguagePreferences {
+                video: Some("jpn".into()),
+                subtitle: Some("eng".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let work = planned(plan_video(&config, &inspections_of(&video), &video));
+        assert_eq!(work.selection.video_lang.as_deref(), Some("jpn"));
+        assert_eq!(work.job.subtitle_mkv_lang, "en-GB");
+        assert_eq!(work.job.subtitle_label, "English");
+    }
+
+    #[test]
     fn an_assignment_finds_its_video_in_a_nested_release_directory() {
         let dir = tempdir().unwrap();
         let video = create_parsed_file(dir.path().join("Season 1").join("Show - 01.mkv"));

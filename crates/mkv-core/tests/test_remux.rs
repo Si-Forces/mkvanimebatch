@@ -134,6 +134,58 @@ fn test_select_tracks() {
     assert_eq!(selection.audio_channels, 2);
 }
 
+#[test]
+fn remux_tags_the_kept_video_and_preserves_unknown_source_tracks() {
+    let mut job = job(
+        Path::new("/dummy/video.mkv"),
+        PathBuf::from("/dummy/out.mkv"),
+        None,
+    );
+    job.embedded_sub_id = Some(3);
+    job.subtitle_mkv_lang = "und".into();
+    let mut tracks = selection();
+    tracks.video_id = Some(2);
+    tracks.video_lang = Some("jpn".into());
+    tracks.audio_lang = "und".into();
+    let args = build_mkvmerge_args(
+        &job,
+        &tracks,
+        None,
+        &FontInfo::default(),
+        Path::new("/dummy/out.mkv"),
+        0,
+    );
+    let source = options_for(&args, "/dummy/video.mkv");
+    assert!(!args.iter().any(|arg| arg == "--disable-language-ietf"));
+    for tag in ["2:jpn", "1:und", "3:und"] {
+        assert!(has_pair(source, "--language", tag), "{args:?}");
+    }
+}
+
+#[test]
+fn transcoded_audio_keeps_und_and_regional_languages() {
+    let mut tracks = selection();
+    tracks.audio_codec = "A_FLAC".into();
+    for lang in ["und", "en-GB"] {
+        tracks.audio_lang = lang.into();
+        let args = build_mkvmerge_args(
+            &subtitle_job(),
+            &tracks,
+            Some(Path::new("/dummy/audio.opus")),
+            &FontInfo::default(),
+            Path::new("/dummy/out.mkv"),
+            0,
+        );
+        let opus = options_for(&args, "/dummy/audio.opus");
+        assert!(
+            has_pair(opus, "--language", &format!("0:{lang}")),
+            "{args:?}"
+        );
+        let source = options_for(&args, "/dummy/video.mkv");
+        assert!(!source.iter().any(|arg| arg == "--language"), "{args:?}");
+    }
+}
+
 /// ffmpeg copies the source chapters into the transcoded Ogg file, so the Opus input always
 /// drops them; the source drops its own only when an external chapter file replaces them.
 #[test]
@@ -350,6 +402,22 @@ fn test_custom_track_assignment_remux_args() {
         "--track-name",
         "0:Default English"
     ));
+}
+
+#[test]
+fn custom_language_is_trimmed_and_blank_or_whitespace_fields_fall_back() {
+    let mut job = subtitle_job();
+    job.custom_title = Some("   ".into());
+    for (custom, lang, title) in [
+        ("  ind  ", "0:ind", "0:Indonesian"),
+        ("   ", "0:eng", "0:Default English"),
+    ] {
+        job.custom_language = Some(custom.into());
+        let args = mkvmerge_args(&job, None, 0);
+        let sub = options_for(&args, "/dummy/sub.ass");
+        assert!(has_pair(sub, "--language", lang), "{args:?}");
+        assert!(has_pair(sub, "--track-name", title), "{args:?}");
+    }
 }
 
 #[tokio::test]

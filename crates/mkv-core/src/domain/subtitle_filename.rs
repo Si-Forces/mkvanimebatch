@@ -1,8 +1,9 @@
 //! Subtitle-only language markers shared by episode matching and output tagging.
 
 use super::{parse_episode, EpisodeInfo, OFFSET_TAG_RE};
-use crate::language::{filename_code, named};
+use crate::language::{canonical, filename_code, named};
 use regex::{Captures, Regex};
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -51,35 +52,40 @@ fn without_descriptors(mut tag: &str) -> &str {
     tag
 }
 
-fn marker_language<'a>(stem: &str, caps: &Captures<'a>) -> Option<&'a str> {
+fn marker_language<'a>(stem: &str, caps: &Captures<'a>) -> Option<Cow<'a, str>> {
     let full = caps.get(0).unwrap();
     let tail = &stem[full.end()..];
     if let Some(bracket) = caps.name("bracket").or_else(|| caps.name("paren")) {
-        // A leading [CR] marks a Crunchyroll release. A trailing [cr] still means Cree.
-        if full.start() == 0
-            && full.as_str().eq_ignore_ascii_case("[CR]")
-            && tail.starts_with([' ', '.', '_'])
+        // Uppercase [CR] marks a release source. A trailing [cr] still means Cree.
+        if full.as_str() == "[CR]"
+            || (full.start() == 0
+                && full.as_str().eq_ignore_ascii_case("[CR]")
+                && tail.starts_with([' ', '.', '_']))
         {
             return None;
         }
         let tag = without_descriptors(bracket.as_str().trim());
         if tag.eq_ignore_ascii_case("indo") {
-            return Some("ind");
+            return Some(Cow::Borrowed("ind"));
         }
-        return match filename_code(tag) {
-            Some(_) if tag.contains('-') || caps.name("paren").is_some() => Some(tag),
-            Some(code) => Some(code),
-            None => named(tag),
-        };
+        // Square brackets have historically expanded short codes for Automatic ranking.
+        if caps.name("bracket").is_some() && !tag.contains('-') {
+            if let Some(code) = canonical(tag) {
+                return Some(Cow::Borrowed(code));
+            }
+        }
+        return filename_code(tag).or_else(|| named(tag).map(Cow::Borrowed));
     }
 
     if let Some(suffix) = caps.name("suffix") {
         let tag = without_descriptors(suffix.as_str());
         let rest = tail.trim_start();
-        return ((tag.contains('-') || is_bare_language(tag))
+        if (tag.contains('-') || is_bare_language(tag))
             && (rest.is_empty() || rest.starts_with(['.', '_', '[', '(']))
-            && filename_code(tag).is_some())
-        .then_some(tag);
+        {
+            return filename_code(tag);
+        }
+        return None;
     }
 
     let raw = caps.name("tag")?.as_str();
@@ -93,10 +99,9 @@ fn marker_language<'a>(stem: &str, caps: &Captures<'a>) -> Option<&'a str> {
         if !tail.is_empty() && !tail.starts_with(['.', '_', ' ', '[', '(']) {
             return None;
         }
-        if filename_code(tag).is_some() {
-            return Some(tag);
-        }
-    } else if is_bare_language(tag)
+        return filename_code(tag);
+    }
+    if is_bare_language(tag)
         && (tail.is_empty()
             || (raw != tag && tail.starts_with(['.', '_', ' ', '[', '(']))
             || tail
@@ -104,12 +109,12 @@ fn marker_language<'a>(stem: &str, caps: &Captures<'a>) -> Option<&'a str> {
                 .and_then(|s| s.split(['.', '_']).next())
                 .is_some_and(is_descriptor))
     {
-        return Some(tag);
+        return Some(Cow::Borrowed(tag));
     }
     None
 }
 
-fn markers(stem: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+fn markers(stem: &str) -> impl Iterator<Item = (Range<usize>, Cow<'_, str>)> {
     MARKERS.captures_iter(stem).filter_map(move |caps| {
         let tag = marker_language(stem, &caps)?;
         Some((caps.get(0).unwrap().range(), tag))
@@ -126,9 +131,9 @@ fn without_offset(stem: &str) -> &str {
 pub fn detect_sub_lang(stem: &str) -> String {
     let tag = markers(without_offset(stem))
         .last()
-        .map_or("und", |(_, tag)| tag);
+        .map_or(Cow::Borrowed("und"), |(_, tag)| tag);
     if tag.contains('-') {
-        tag.to_owned()
+        tag.into_owned()
     } else {
         tag.to_ascii_lowercase()
     }

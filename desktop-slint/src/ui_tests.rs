@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 struct FakeInspector {
     manifests: Arc<Mutex<HashMap<String, InspectionManifest>>>,
     scan_gate: Option<Arc<tokio::sync::Notify>>,
-    old_assets: Option<Arc<tokio::sync::Barrier>>,
+    missing_assets: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl FakeInspector {
@@ -81,12 +81,14 @@ impl Inspector for FakeInspector {
         assets_dir: std::path::PathBuf,
         releases: Vec<String>,
     ) -> mkv_core::assets::AssetsSubtitles {
-        let old = assets_dir.ends_with("old");
-        let assets = mkv_core::assets::inspect_assets_subtitles(assets_dir, releases).await;
-        if let Some(gate) = self.old_assets.as_ref().filter(|_| old) {
-            gate.wait().await;
+        if let Some(gate) = self
+            .missing_assets
+            .as_ref()
+            .filter(|_| assets_dir.ends_with("missing"))
+        {
+            gate.notified().await;
         }
-        assets
+        mkv_core::assets::inspect_assets_subtitles(assets_dir, releases).await
     }
 
     async fn clear_cache(&self) -> Result<(), String> {

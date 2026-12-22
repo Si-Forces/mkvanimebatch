@@ -87,7 +87,7 @@ fn test_refused_plan_exits_1_with_the_error_on_stderr() {
 }
 
 #[test]
-fn test_plan_json_keeps_v2_source_audio_summary_without_selected_audio() {
+fn test_plan_json_keeps_v2_source_metadata_without_desktop_track_previews() {
     use mkv_core::domain::{MkvTrack, TrackProperties};
     use mkv_core::scan::{MkvmergeMetadata, PersistentInspectCache};
 

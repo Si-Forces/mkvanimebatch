@@ -1,6 +1,7 @@
 //! Shared language picker, tag matching and track labels.
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// Canonical ISO 639-2/T codes. None means keep the video tag or rank tracks automatically.
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,23 +52,21 @@ pub fn is_undetermined(tag: &str) -> bool {
         .is_some_and(|p| p.eq_ignore_ascii_case("und"))
 }
 
-/// Validate inferred subtags against the IANA registry before handing them to mkvmerge.
-pub(crate) fn filename_code(tag: &str) -> Option<&'static str> {
+/// Keep plain ISO codes for ranking and normalize inferred compound tags for mkvmerge.
+pub(crate) fn filename_code(tag: &str) -> Option<Cow<'_, str>> {
     let (code, aliases) = if is_undetermined(tag) {
         ("und", "")
     } else {
         let (code, aliases, _) = lookup(tag)?;
         (code, aliases)
     };
-    if let Some((_, subtags)) = tag.split_once('-') {
-        // BCP 47 uses the two-letter primary when one exists, even for filenames like eng-GB.
-        let primary = aliases.split_ascii_whitespace().next().unwrap_or(code);
-        let parsed = language_tags::LanguageTag::parse(&format!("{primary}-{subtags}")).ok()?;
-        if !parsed.is_valid() {
-            return None;
-        }
-    }
-    Some(code)
+    let Some((_, subtags)) = tag.split_once('-') else {
+        return Some(Cow::Borrowed(tag));
+    };
+    // BCP 47 uses the two-letter primary when one exists, even for filenames like eng-GB.
+    let primary = aliases.split_ascii_whitespace().next().unwrap_or(code);
+    let parsed = language_tags::LanguageTag::parse(&format!("{primary}-{subtags}")).ok()?;
+    parsed.is_valid().then(|| Cow::Owned(parsed.into_string()))
 }
 
 pub(crate) fn label(tag: &str) -> Option<&'static str> {
@@ -75,8 +74,15 @@ pub(crate) fn label(tag: &str) -> Option<&'static str> {
 }
 
 pub fn named(name: &str) -> Option<&'static str> {
+    let matches = |candidate: &str| {
+        if candidate.is_ascii() {
+            candidate.eq_ignore_ascii_case(name)
+        } else {
+            candidate.to_lowercase() == name.to_lowercase()
+        }
+    };
     languages()
-        .find(|lang| lang.names.split("; ").any(|n| n.eq_ignore_ascii_case(name)))
+        .find(|lang| lang.names.split("; ").any(matches))
         .map(|lang| lang.code)
 }
 

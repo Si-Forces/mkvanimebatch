@@ -76,6 +76,8 @@ pub enum Intent {
         id: String,
         direction: Direction,
     },
+    /// A new or replaced file gets its language from the filename or subtitle preference.
+    /// Only edits to the same path apply `language` and `custom_language` from the form.
     AssignSubtitle {
         mode: PipelineMode,
         id: String,

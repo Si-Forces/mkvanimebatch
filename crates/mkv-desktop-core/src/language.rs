@@ -56,6 +56,7 @@ impl LanguageView {
         view
     }
 
+    /// Persist even unchanged choices on Save or first launch. Return whether previews changed.
     pub(crate) fn close(
         &mut self,
         pending: LanguagePreferences,
@@ -66,15 +67,17 @@ impl LanguageView {
             return false;
         }
         self.setup = false;
-        self.active = if save {
+        let next = if save {
             pending
         } else {
             LanguagePreferences::default()
         };
+        let changed = self.active != next;
+        self.active = next;
         self.warning = store.save(&self.active).err().map(|_| {
             "Could not save language preferences. Changes apply for this session only.".into()
         });
-        true
+        changed
     }
 }
 
@@ -102,8 +105,9 @@ impl LanguageField {
         let mut options = Vec::new();
         // A short code like "fi" also occurs in names. Put the exact match first for Enter.
         let exact = canonical(&query).or_else(|| named(&query));
-        // Regional tags need Custom in the Inspector. Keep full catalog names searchable.
-        if matches!(self, Self::Manual) && query.contains('-') && named(&query).is_none() {
+        // Prefer Custom for regional tags, but keep hyphenated catalog matches first.
+        let mut matches = matching_languages(&query).peekable();
+        if matches!(self, Self::Manual) && query.contains('-') && matches.peek().is_none() {
             options.push(("custom", self.label("custom")));
         }
         if let Some(code) = exact {
@@ -120,7 +124,7 @@ impl LanguageField {
             }
         }
         let start = options.len();
-        for lang in matching_languages(&query).filter(|l| Some(l.code) != exact) {
+        for lang in matches.filter(|l| Some(l.code) != exact) {
             options.push((lang.code, format!("{} ({})", lang.name, lang.code)));
         }
         if !query.is_empty() {

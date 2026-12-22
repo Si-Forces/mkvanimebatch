@@ -164,7 +164,7 @@ async fn manual_subtitle_defaults_to_its_assigned_language_or_filename() {
             assignment("01", "first.srt", Some("eng")),
             assignment("02", "second.pt-BR.srt", None),
             assignment("03", "third.srt", None),
-            assignment("04", "fourth.srt", Some("")),
+            assignment("04", "fourth.jpn.srt", Some("")),
         ]),
         ..Default::default()
     })
@@ -173,7 +173,7 @@ async fn manual_subtitle_defaults_to_its_assigned_language_or_filename() {
         ("01", "en", "English"),
         ("02", "pt-BR", "Portuguese"),
         ("03", "und", "Undetermined"),
-        ("04", "und", "Undetermined"),
+        ("04", "ja", "Japanese"),
     ] {
         let mkv = output.path().join(format!("Show - {ep}.mkv"));
         let metadata = probe_video_mkvmerge(&mkv).await.unwrap();
@@ -213,24 +213,34 @@ async fn remux_does_not_turn_omitted_audio_or_subtitle_languages_into_english() 
             ])
             .arg(&raw),
     );
+    let raw_flac = tmp.path().join("raw-flac.mkv");
+    media_command(
+        Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&raw)
+            .args(["-c:v", "copy", "-c:a", "flac"])
+            .arg(&raw_flac),
+    );
     let sub = tmp.path().join("embedded.srt");
     fs::write(&sub, b"1\n00:00:00,000 --> 00:00:00,900\nDIALOGUE\n").unwrap();
     // With IETF disabled on the fixture, mkvmerge omits both elements for default English.
-    media_command(
-        Command::new("mkvmerge")
-            .arg("-o")
-            .arg(input.join("Show - 01.mkv"))
-            .args([
-                "--disable-language-ietf",
-                "--language",
-                "0:eng",
-                "--language",
-                "1:eng",
-            ])
-            .arg(&raw)
-            .args(["--language", "0:eng"])
-            .arg(&sub),
-    );
+    for (episode, source) in [("01", &raw), ("03", &raw_flac)] {
+        media_command(
+            Command::new("mkvmerge")
+                .arg("-o")
+                .arg(input.join(format!("Show - {episode}.mkv")))
+                .args([
+                    "--disable-language-ietf",
+                    "--language",
+                    "0:eng",
+                    "--language",
+                    "1:eng",
+                ])
+                .arg(source)
+                .args(["--language", "0:eng"])
+                .arg(&sub),
+        );
+    }
     // Explicit und on video stays und under Keep original, unlike omitted video language.
     media_command(
         Command::new("mkvmerge")
@@ -256,18 +266,30 @@ async fn remux_does_not_turn_omitted_audio_or_subtitle_languages_into_english() 
     run_media(BatchRequest {
         input_dir: input,
         out_dir: Some(output.clone()),
+        languages: LanguagePreferences {
+            audio: Some("eng".into()),
+            ..Default::default()
+        },
         ..Default::default()
     })
     .await;
-    let omitted = probe_video_mkvmerge(&output.join("Show - 01.mkv"))
-        .await
-        .unwrap();
-    assert_eq!(
-        canonical(omitted.tracks[0].properties.language()),
-        Some("eng")
-    );
-    assert_eq!(omitted.tracks[1].properties.language(), "und");
-    assert_eq!(omitted.tracks[2].properties.language(), "und");
+    for (episode, codec) in [("01", "A_PCM/INT/LIT"), ("03", "A_OPUS")] {
+        let result = probe_video_mkvmerge(&output.join(format!("Show - {episode}.mkv")))
+            .await
+            .unwrap();
+        let track = |kind: &str| {
+            &result
+                .tracks
+                .iter()
+                .find(|t| t.track_type == kind)
+                .unwrap()
+                .properties
+        };
+        assert_eq!(canonical(track("video").language()), Some("eng"));
+        assert_eq!(track("audio").codec_id.as_deref(), Some(codec));
+        assert_eq!(track("audio").language(), "und");
+        assert_eq!(track("subtitles").language(), "und");
+    }
 
     let explicit = probe_video_mkvmerge(&output.join("Show - 02.mkv"))
         .await
