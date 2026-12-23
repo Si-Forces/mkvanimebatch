@@ -218,7 +218,8 @@ fn setup_buttons_remember_the_saved_choices_or_defaults_on_upgrade() {
 
 #[test]
 fn corrupt_preferences_warn_until_dismissed_or_explicitly_replaced() {
-    let dir = saved_defaults();
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("languages");
     let invalid = "video=original\naudio=bad-code\nsubtitle=auto\n";
     std::fs::write(&path, invalid).unwrap();
@@ -229,23 +230,39 @@ fn corrupt_preferences_warn_until_dismissed_or_explicitly_replaced() {
         assert!(!languages.get_open());
         assert!(languages.get_fields().audio.is_empty());
         assert!(languages.get_warning().contains("defaults"));
+        app.set_sheet_open(true);
+        languages.invoke_open_dialog();
+        languages.invoke_choose(LanguageField::Audio, "eng".into());
+        languages.invoke_cancel();
+        test.flush();
+        assert!(!languages.get_open());
+        assert!(languages.get_fields().audio.is_empty());
+        assert!(!languages.get_warning().is_empty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
         languages.invoke_dismiss();
         test.flush();
         assert!(languages.get_warning().is_empty());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
     }
-    let test = launch(&dir);
-    let app = &test.app;
-    let languages = app.global::<Languages>();
-    assert!(!languages.get_warning().is_empty());
-    app.set_sheet_open(true);
-    languages.invoke_open_dialog();
-    languages.invoke_choose(LanguageField::Audio, "eng".into());
-    languages.invoke_save();
-    test.flush();
-    assert!(languages.get_warning().is_empty());
-    let next = launch(&dir);
-    assert_eq!(next.app.global::<Languages>().get_fields().audio, "eng");
+    for audio in ["", "eng"] {
+        std::fs::write(&path, invalid).unwrap();
+        let test = launch(&dir);
+        let languages = test.app.global::<Languages>();
+        assert!(!languages.get_warning().is_empty());
+        test.app.set_sheet_open(true);
+        languages.invoke_open_dialog();
+        if !audio.is_empty() {
+            languages.invoke_choose(LanguageField::Audio, audio.into());
+        }
+        languages.invoke_save();
+        test.flush();
+        assert!(languages.get_warning().is_empty());
+        let next = launch(&dir);
+        let restored = next.app.global::<Languages>();
+        assert!(!restored.get_open());
+        assert!(restored.get_warning().is_empty());
+        assert_eq!(restored.get_fields().audio, audio);
+    }
 }
 
 #[test]
