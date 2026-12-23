@@ -203,10 +203,9 @@ impl Queue {
 
     /// None means an assets lookup is in flight. An empty index is a completed lookup.
     pub(crate) fn set_assets(&mut self, assets: Option<AssetsSubtitles>) {
+        let has_subs = |a: &AssetsSubtitles| a.values().any(|index| !index.is_empty());
         let previous = std::mem::replace(&mut self.assets, assets);
-        if previous.as_ref().is_some_and(|a| !a.is_empty())
-            || self.assets.as_ref().is_some_and(|a| !a.is_empty())
-        {
+        if previous.as_ref().is_some_and(has_subs) || self.assets.as_ref().is_some_and(has_subs) {
             self.refresh_matches();
         }
     }

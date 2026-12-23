@@ -134,6 +134,23 @@ impl MatchedSubtitles {
     pub fn selected(&self) -> Option<&SubtitleMatch> {
         self.candidates.first().filter(|_| !self.unnumbered)
     }
+
+    /// Whether an in-flight `--assets-dir` lookup could still change the automatic winner.
+    pub fn awaits_assets(&self, preferred: Option<&str>) -> bool {
+        if self.unnumbered {
+            return false;
+        }
+        let preferred = preferred.and_then(canonical);
+        let non_assets = self
+            .candidates
+            .iter()
+            .find(|entry| !matches!(entry.source, SubtitleSource::Assets(_)));
+        match (non_assets, preferred) {
+            (None, _) => true,
+            (Some(selected), Some(preferred)) => canonical(&selected.language) != Some(preferred),
+            (Some(_), None) => false,
+        }
+    }
 }
 
 /// Releases without their own mirrored directory share the assets root's index.

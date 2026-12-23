@@ -704,15 +704,18 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                         let Some(pending) = view.pending.take() else {
                             return self.answer(reply, Ok(false));
                         };
+                        let previous_subtitle = view.active.subtitle.clone();
                         if view.close(
                             pending,
                             intent == Intent::SaveLanguages,
                             self.language_store.as_ref(),
                         ) {
                             self.remux.queue.set_languages(&view.active);
-                            self.extract.queue.set_languages(&view.active);
                             self.remux.changed = true;
-                            self.extract.changed = true;
+                            if view.active.subtitle != previous_subtitle {
+                                self.extract.queue.set_languages(&view.active);
+                                self.extract.changed = true;
+                            }
                         }
                     }
                     _ => return self.answer(reply, Ok(false)),
@@ -746,10 +749,11 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 let _ = reply.send(Ok(self.view_visible(visible)));
             }
             Intent::EditDraft { mode, changes } => {
-                let assets_changed = changes
-                    .assets_dir
-                    .as_deref()
-                    .is_some_and(|dir| dir.trim() != self.remux.draft.preview_assets_dir());
+                let assets_changed = mode == PipelineMode::Remux
+                    && changes
+                        .assets_dir
+                        .as_deref()
+                        .is_some_and(|dir| dir.trim() != self.remux.draft.preview_assets_dir());
                 let result = self.change_draft(mode, |draft| draft.edit(changes));
                 if assets_changed && result == Ok(true) {
                     self.refresh_assets();

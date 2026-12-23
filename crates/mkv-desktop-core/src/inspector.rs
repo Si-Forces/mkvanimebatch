@@ -11,7 +11,7 @@ use crate::snapshot::ItemStatus;
 use mkv_core::assets::MatchedSubtitles;
 use mkv_core::domain::{detect_sub_lang, lang_mkv_tag};
 use mkv_core::language::{canonical, is_undetermined, LanguagePreferences};
-use mkv_core::manifest::{AudioSelection, InspectionMetadata, ManifestItem};
+use mkv_core::manifest::{AudioSelection, ManifestItem};
 use mkv_core::request::{AssignmentKind, TrackAssignment};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -173,10 +173,15 @@ pub fn inspector_view(
         meta.map(extract_subtitle_text)
             .unwrap_or_else(|| "Unknown".into())
     };
-    let subtitle_warning = if remux {
+    let awaiting = assets_pending
+        && assignment.is_none()
+        && matched_subs.awaits_assets(languages.subtitle.as_deref());
+    let subtitle_warning = if inspection_error.is_some() {
+        String::new()
+    } else if remux {
         let selected = matched_subs
             .selected()
-            .filter(|_| assignment.is_none() && !assets_pending);
+            .filter(|_| assignment.is_none() && !awaiting);
         fallback_warning(
             languages.subtitle.as_deref(),
             selected.map(|m| m.language.as_str()),
@@ -201,15 +206,29 @@ pub fn inspector_view(
         ),
     };
     let (ladder, options) = if remux {
-        subtitle_section(
-            draft,
-            row,
-            meta,
-            assignment.as_ref(),
+        let assigned = assignment
+            .as_ref()
+            .map(|assignment| assignment.asset_path.to_string_lossy());
+        let mut ladder = subtitle_ladder(
             matched_subs,
+            meta,
+            assigned.as_deref(),
+            draft.preview_assets_dir(),
             assets_pending,
+            inspection_error.is_some() || awaiting,
+        );
+        for rung in &mut ladder {
+            if rung.key != "embedded" {
+                rung.detail = pretty_path(&rung.detail);
+            }
+        }
+        let options = subtitle_options(
+            &row.release,
+            matched_subs.unnumbered,
+            assigned.as_deref(),
             candidates,
-        )
+        );
+        (ladder, options)
     } else {
         (Vec::new(), Vec::new())
     };
@@ -250,59 +269,35 @@ pub fn inspector_view(
     }
 }
 
-fn subtitle_section(
-    draft: &SettingsDraft,
-    row: &Row,
-    meta: Option<&InspectionMetadata>,
-    assignment: Option<&TrackAssignment>,
-    matched_subs: &MatchedSubtitles,
-    assets_pending: bool,
+fn subtitle_options(
+    release: &str,
+    unnumbered: bool,
+    assigned: Option<&str>,
     candidates: &[String],
-) -> (Vec<Rung>, Vec<Choice>) {
-    let assigned = assignment.map(|assignment| assignment.asset_path.to_string_lossy());
-    let assets_dir = draft.preview_assets_dir();
-    let ladder = subtitle_ladder(
-        matched_subs,
-        meta,
-        assigned.as_deref(),
-        assets_dir,
-        assets_pending,
-    )
-    .into_iter()
-    .map(|mut rung| {
-        if rung.key != "embedded" {
-            rung.detail = pretty_path(&rung.detail);
-        }
-        rung
-    })
-    .collect();
-
+) -> Vec<Choice> {
     let choice = |value: &str, label: String| Choice {
         value: value.into(),
         label,
     };
-    let automatic = if matched_subs.unnumbered {
+    let automatic = if unnumbered {
         "Automatic (skipped — no episode #)"
     } else {
         "Automatic (follow the ladder)"
     };
     let mut options = vec![choice("", automatic.into())];
     for path in candidates {
-        let tier = match candidate_tier(path, &row.release) {
+        let tier = match candidate_tier(path, release) {
             Tier::Same => "Same folder",
             Tier::Ancestor => "Parent folder",
         };
         options.push(choice(path, format!("{} ({tier})", pretty_path(path))));
     }
     if let Some(path) =
-        assigned.filter(|path| !path.is_empty() && !candidates.iter().any(|c| c == path.as_ref()))
+        assigned.filter(|path| !path.is_empty() && !candidates.iter().any(|c| c == path))
     {
-        options.push(choice(
-            &path,
-            format!("{} (Custom file)", pretty_path(&path)),
-        ));
+        options.push(choice(path, format!("{} (Custom file)", pretty_path(path))));
     }
-    (ladder, options)
+    options
 }
 
 #[cfg(test)]

@@ -60,18 +60,22 @@ impl LanguageStore for LanguageFile {
         let Some(dir) = &self.0 else {
             return LanguageLoad::Absent;
         };
-        let loaded = match fs::read_to_string(dir.join(FILE)) {
+        match fs::read_to_string(dir.join(FILE)) {
             Ok(text) => match parse(&text) {
                 Some(prefs) => LanguageLoad::Loaded(prefs),
-                None => LanguageLoad::Corrupt("Invalid language preferences".into()),
+                None => {
+                    tracing::warn!(
+                        "Cannot load language preferences: Invalid language preferences"
+                    );
+                    LanguageLoad::Corrupt
+                }
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => LanguageLoad::Absent,
-            Err(e) => LanguageLoad::Corrupt(e.to_string()),
-        };
-        if let LanguageLoad::Corrupt(reason) = &loaded {
-            tracing::warn!("Cannot load language preferences: {reason}");
+            Err(e) => {
+                tracing::warn!("Cannot load language preferences: {e}");
+                LanguageLoad::Corrupt
+            }
         }
-        loaded
     }
 
     fn save(&self, prefs: &LanguagePreferences) -> Result<(), String> {

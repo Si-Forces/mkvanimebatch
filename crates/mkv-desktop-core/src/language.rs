@@ -12,7 +12,7 @@ pub trait LanguageStore: Send + 'static {
 pub enum LanguageLoad {
     Loaded(LanguagePreferences),
     Absent,
-    Corrupt(String),
+    Corrupt,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -47,7 +47,7 @@ impl LanguageView {
                 view.setup = true;
                 view.pending = Some(LanguagePreferences::default());
             }
-            LanguageLoad::Corrupt(_) => {
+            LanguageLoad::Corrupt => {
                 view.warning = Some(
                     "Saved language preferences could not be read. Using defaults for this session. Saving in Settings will overwrite the file.".into(),
                 );
@@ -131,5 +131,41 @@ impl LanguageField {
             options[start..].sort_by_key(|(_, label)| !label.to_lowercase().starts_with(&query));
         }
         options
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_excludes_special_codes_and_ranks_exact_and_plain_names_first() {
+        let global = LanguageField::Audio.search("");
+        assert!(!global
+            .iter()
+            .any(|(code, _)| matches!(*code, "und" | "mul" | "mis" | "zxx")));
+
+        for (query, expected) in [("pt-BR", "custom"), ("afro-asiatic", "afa")] {
+            let hits = LanguageField::Manual.search(query);
+            assert_eq!(hits[0].0, expected, "{query}");
+        }
+
+        // Enter should prefer the plain name over entries like Old English or creoles.
+        for (query, expected) in [
+            ("English", "eng"),
+            ("Chinese", "zho"),
+            ("French", "fra"),
+            ("Greek", "ell"),
+            ("portu", "por"),
+            ("Turkish", "tur"),
+            ("Persian", "fas"),
+            ("Norwegian", "nor"),
+            ("Romanian", "ron"),
+            ("fre", "fra"),
+            ("fi", "fin"),
+        ] {
+            let hits = LanguageField::Audio.search(query);
+            assert_eq!(hits[0].0, expected, "{query}");
+        }
     }
 }

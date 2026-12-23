@@ -119,30 +119,6 @@ fn language_choices_are_searchable_staged_and_shared_across_settings() {
     assert!(!languages.get_setup());
     assert!(languages.get_open());
     let original = languages.get_summary();
-    let global = languages.invoke_search(LanguageField::Audio, "".into());
-    assert!(!global
-        .codes
-        .iter()
-        .any(|c| matches!(c.as_str(), "und" | "mul" | "mis" | "zxx")));
-    for (query, code) in [("pt-BR", "custom"), ("afro-asiatic", "afa")] {
-        let hits = languages.invoke_search(LanguageField::Manual, query.into());
-        assert_eq!(hits.codes.row_data(0).unwrap(), code, "{query}");
-    }
-    // Enter should prefer the plain name over matches like Old English or Portuguese-based creoles.
-    for (query, code) in [
-        ("English", "eng"),
-        ("Chinese", "zho"),
-        ("French", "fra"),
-        ("Greek", "ell"),
-        ("portu", "por"),
-        ("Turkish", "tur"),
-        ("Persian", "fas"),
-        ("Norwegian", "nor"),
-        ("Romanian", "ron"),
-    ] {
-        let hits = languages.invoke_search(LanguageField::Audio, query.into());
-        assert_eq!(hits.codes.row_data(0).unwrap(), code, "{query}");
-    }
     for (field, query, label) in [
         (LanguageField::Video, "Japanese", "Japanese (jpn)"),
         (LanguageField::Audio, "fre", "French (fra)"),

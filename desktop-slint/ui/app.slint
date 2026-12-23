@@ -276,7 +276,9 @@ export component App inherits Window {
                         return accept;
                     }
                     if Languages.open {
-                        Languages.cancel();
+                        if !root.busy {
+                            Languages.cancel();
+                        }
                         return accept;
                     }
                     if root.sheet-open {
@@ -526,7 +528,7 @@ export component App inherits Window {
             }
 
             if root.sheet-open: Rectangle {
-                y: warning.visible ? panes.y : 0px;
+                y: panes.y;
                 height: parent.height - self.y;
                 background: Theme.dim;
                 TouchArea {

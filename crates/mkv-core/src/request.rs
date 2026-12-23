@@ -229,7 +229,9 @@ impl TrackAssignment {
 pub struct BatchRequest {
     /// Pipeline execution mode (Extract or Remux)
     pub mode: PipelineMode,
-    /// One language selection for the entire batch. The CLI keeps Automatic defaults.
+    /// One language selection for the entire batch. Callers supply canonical ISO 639-2/T codes
+    /// (validated at load/UI boundaries; not re-checked by `validate`). The CLI keeps Automatic
+    /// defaults.
     #[serde(default)]
     pub languages: LanguagePreferences,
     /// Root directory containing MKV media files

@@ -91,7 +91,7 @@ The Windows MKVToolNix installer does not add itself to `PATH`: add `C:\Program 
 
 On first launch, including after an upgrade, choose your languages and select **Save preferences**, or select **Use defaults**. You can edit them later in **Settings → Language Preferences → Edit…** in either mode. Search by English name or language code and press **Enter** to confirm the highlighted option. **Save** updates both queues and inspectors without rescanning. **Cancel** discards edits. To return to the original behavior, choose **Restore defaults** and **Save**.
 
-- **Video language tag** labels the first video track in the new MKV. **Keep original** leaves its tag alone. The source file and video stream stay intact.
+- **Video language tag** labels the first video track in the new MKV. **Keep original** leaves its tag alone (tracks with no language tag use Matroska’s `eng` default). The source file and video stream stay intact.
 - **Audio language** prefers a matching soundtrack in Remux. **Automatic** favors Japanese.
 - **Subtitle language** applies to both modes. **Automatic** favors the usual source and format first. Choosing Indonesian explicitly lets an embedded Indonesian track beat an English file beside the video. Extract considers only embedded ASS and SSA tracks.
 

@@ -173,7 +173,7 @@ pub(crate) fn inspected_meta(
     let fonts = meta.fonts_count.unwrap_or(0);
     if remux {
         let audio = remux_audio_text(Some(meta), bitrate);
-        let source = if assets_pending && !assigned && !subs.unnumbered {
+        let source = if assets_pending && !assigned && subs.awaits_assets(preferred_subtitle) {
             "Checking assets…".into()
         } else {
             subtitle_source_text(subs, assigned)
@@ -350,6 +350,7 @@ pub fn subtitle_ladder(
     assignment: Option<&str>,
     assets_dir: &str,
     assets_pending: bool,
+    withhold_auto: bool,
 ) -> Vec<Rung> {
     let mut details: [String; 5] = Default::default();
     details[0] = assignment.unwrap_or_default().into();
@@ -365,7 +366,7 @@ pub fn subtitle_ladder(
     }
     let winner = if assignment.is_some() {
         Some(0)
-    } else if assets_pending {
+    } else if withhold_auto {
         None
     } else {
         subs.selected()
@@ -732,13 +733,13 @@ mod tests {
         let index = SubIndex::from_candidates(["Season 1/Show - 01.ass", "Show - 01.ass"]);
         let assets = SubIndex::from_candidates(["/assets/Show - 01.eng.ass"]);
         let subs = index.match_episode("Show - 01.mkv", "Season 1", &[], Some(&assets), None);
-        let ladder = subtitle_ladder(&subs, None, Some("/custom.ass"), "/assets", false);
+        let ladder = subtitle_ladder(&subs, None, Some("/custom.ass"), "/assets", false, false);
         assert_eq!(subtitle_source_text(&subs, true), "Manual subs");
         assert_eq!((ladder[0].chosen, ladder[0].tag), (true, "Used"));
         assert_eq!(ladder[1].tag, "Found");
         assert_eq!(ladder[3].tag, "Found");
 
-        let ladder = subtitle_ladder(&subs, None, None, "/assets", false);
+        let ladder = subtitle_ladder(&subs, None, None, "/assets", false, false);
         assert!(subtitle_source_text(&subs, false).starts_with("Same folder subs"));
         assert_eq!((ladder[1].chosen, ladder[1].tag), (true, "Auto"));
         assert_eq!(ladder[4].tag, "Fallback");
@@ -749,7 +750,7 @@ mod tests {
             subtitle_source_text(&preferred, false),
             "Assets dir fallback · English (eng)"
         );
-        let ladder = subtitle_ladder(&preferred, None, None, "/assets", false);
+        let ladder = subtitle_ladder(&preferred, None, None, "/assets", false, false);
         assert!(ladder[4].chosen);
         assert_eq!(ladder[4].detail, "/assets/Show - 01.eng.ass");
         assert_eq!(

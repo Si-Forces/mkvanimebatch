@@ -153,6 +153,162 @@ async fn assets_results_follow_committed_folder_and_ignore_late_lookups() {
             settled
         );
     }
+
+    // Clearing the scanned directory cancels an in-flight assets lookup.
+    edit("").await.unwrap();
+    edit("/slow").await.unwrap();
+    core.dispatch(Intent::ScanDirectory {
+        mode: REMUX,
+        path: String::new(),
+        no_cache: false,
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let reset = core.state().await.unwrap().remux;
+    assert!(reset.rows.is_empty());
+    assert!(reset.inspector.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn pending_assets_keep_confirmed_winners_and_failed_inspections_skip_fallback_warnings() {
+    let mut failed = manifest_item("Show 03.mkv", "Show 03.mkv", ".", None);
+    failed.metadata = Default::default();
+    failed.inspection_error = Some("Failed to probe video".into());
+    let mut manifest = InspectionManifest {
+        items: vec![
+            manifest_item("Show 01.mkv", "Show 01.mkv", ".", None),
+            manifest_item("Show 02.mkv", "Show 02.mkv", ".", None),
+            failed,
+        ],
+        ..manifest_of(&[])
+    };
+    manifest.subtitle_candidates.insert(
+        ".".into(),
+        vec![
+            "Show 01.ind.ass".into(),
+            "Show 02.eng.ass".into(),
+            "Show 03.ind.ass".into(),
+        ],
+    );
+    let inspector = FakeInspector::default().with("/anime", manifest);
+    let (core, _) = spawn_core(inspector, FakeLauncher::default(), FakeSampler::default());
+    let edit_assets = |dir: &str| {
+        core.dispatch(Intent::EditDraft {
+            mode: REMUX,
+            changes: DraftChanges {
+                assets_dir: Some(dir.into()),
+                ..Default::default()
+            },
+        })
+    };
+    core.dispatch(Intent::ScanDirectory {
+        mode: REMUX,
+        path: "/anime".into(),
+        no_cache: true,
+    })
+    .await
+    .unwrap();
+
+    // Automatic: an adjacent match already beats --assets-dir, so keep it confirmed while pending.
+    edit_assets("/slow").await.unwrap();
+    tokio::time::sleep(PUBLISH_INTERVAL * 2).await;
+    let auto_pending = core.state().await.unwrap().remux;
+    assert!(auto_pending.rows[0]
+        .meta
+        .contains("Same folder subs · Indonesian (ind)"));
+    let insp = auto_pending.inspector.unwrap();
+    assert_eq!(rung(&insp, 1), (true, "Auto", "Show 01.ind.ass"));
+    assert_eq!(insp.ladder[4].tag, "Pending");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let auto_done = core.state().await.unwrap().remux.inspector.unwrap();
+    assert_eq!(rung(&auto_done, 1), (true, "Auto", "Show 01.ind.ass"));
+    assert_eq!(auto_done.ladder[4].tag, "Fallback");
+
+    // Explicit English: pending lookup withholds Show 01 (Indonesian), but keeps Show 02 (English).
+    core.dispatch(Intent::OpenLanguages).await.unwrap();
+    core.dispatch(Intent::EditLanguages(LanguagePreferences {
+        subtitle: Some("eng".into()),
+        ..Default::default()
+    }))
+    .await
+    .unwrap();
+    core.dispatch(Intent::SaveLanguages).await.unwrap();
+    edit_assets("").await.unwrap();
+    edit_assets("/slow").await.unwrap();
+    tokio::time::sleep(PUBLISH_INTERVAL * 2).await;
+    let pref_pending = core.state().await.unwrap().remux;
+    assert!(pref_pending.rows[0].meta.contains("Checking assets"));
+    assert!(pref_pending.rows[1]
+        .meta
+        .contains("Same folder subs · English (eng)"));
+    let insp1 = pref_pending.inspector.unwrap();
+    assert_eq!(rung(&insp1, 1), (false, "Found", "Show 01.ind.ass"));
+    assert_eq!(insp1.ladder[4].tag, "Pending");
+    assert!(insp1.subtitle_warning.is_empty());
+
+    core.dispatch(Intent::Inspect {
+        mode: REMUX,
+        id: Some("Show 02.mkv".into()),
+    })
+    .await
+    .unwrap();
+    let insp2 = core.state().await.unwrap().remux.inspector.unwrap();
+    assert_eq!(rung(&insp2, 1), (true, "Auto", "Show 02.eng.ass"));
+    assert_eq!(insp2.ladder[4].tag, "Pending");
+    assert!(insp2.subtitle_warning.is_empty());
+
+    // Clearing assets settles Show 01 onto its confirmed Indonesian fallback with a warning.
+    edit_assets("").await.unwrap();
+    core.dispatch(Intent::Inspect {
+        mode: REMUX,
+        id: Some("Show 01.mkv".into()),
+    })
+    .await
+    .unwrap();
+    let fallback = core.state().await.unwrap().remux.inspector.unwrap();
+    assert_eq!(rung(&fallback, 1), (true, "Auto", "Show 01.ind.ass"));
+    assert_eq!(
+        fallback.subtitle_warning,
+        "English subtitle unavailable. Using Indonesian."
+    );
+
+    // Failed inspection: keep discoverable external files for manual use without claiming fallback.
+    core.dispatch(Intent::Inspect {
+        mode: REMUX,
+        id: Some("Show 03.mkv".into()),
+    })
+    .await
+    .unwrap();
+    let failed_view = core.state().await.unwrap().remux;
+    assert_eq!(
+        failed_view.rows[2].meta,
+        "Inspection failed: Failed to probe video"
+    );
+    let insp3 = failed_view.inspector.unwrap();
+    assert_eq!(insp3.audio, "Inspection failed");
+    assert!(insp3.audio_warning.is_empty());
+    assert!(insp3.subtitle_warning.is_empty());
+    assert_eq!(rung(&insp3, 1), (false, "Found", "Show 03.ind.ass"));
+    assert!(insp3
+        .options
+        .iter()
+        .any(|choice| choice.value == "Show 03.ind.ass"));
+
+    core.dispatch(Intent::AssignSubtitle {
+        mode: REMUX,
+        id: "Show 03.mkv".into(),
+        path: "Show 03.ind.ass".into(),
+        language: String::new(),
+        custom_language: String::new(),
+        title: String::new(),
+        offset: String::new(),
+    })
+    .await
+    .unwrap();
+    let assigned = core.state().await.unwrap().remux.inspector.unwrap();
+    assert_eq!(rung(&assigned, 0), (true, "Used", "Show 03.ind.ass"));
+    assert!(assigned.subtitle_warning.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
