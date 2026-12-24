@@ -51,18 +51,18 @@ fn assert_preview(row: &Row, expected: &str) {
     );
 }
 
-fn episode(id: &str, summary: &str, selected: AudioSelection) -> mkv_core::manifest::ManifestItem {
+fn episode(id: &str, summary: &str, tracks: Vec<AudioTrack>) -> mkv_core::manifest::ManifestItem {
     let mut item = manifest_item(id, id, ".", None);
     item.metadata.audio_summary = Some(summary.into());
-    item.metadata.selected_audio = selected;
+    item.metadata.audio_tracks = tracks;
     item
 }
 
 fn flac_episodes() -> InspectionManifest {
     InspectionManifest {
         items: vec![
-            episode(MONO, "FLAC 1.0", track("FLAC 1.0", "A_FLAC", Some(1))),
-            episode(STEREO, "FLAC 2.0", track("FLAC 2.0", "A_FLAC", Some(2))),
+            episode(MONO, "FLAC 1.0", vec![track(1, "jpn", "A_FLAC", 1)]),
+            episode(STEREO, "FLAC 2.0", vec![track(1, "jpn", "A_FLAC", 2)]),
         ],
         ..manifest_of(&[])
     }
@@ -72,16 +72,16 @@ fn flac_episodes() -> InspectionManifest {
 async fn selected_track_and_mono_cap_under_hifi() {
     let mut manifest = flac_episodes();
     manifest.items.extend([
-        episode("Show - 03.mkv", "FLAC", track("FLAC", "A_FLAC", None)),
+        episode("Show - 03.mkv", "FLAC", vec![track(1, "jpn", "A_FLAC", 0)]),
         episode(
             "Show - 04.mkv",
             "FLAC 2.0 / FLAC 1.0",
-            track("FLAC 1.0", "A_FLAC", Some(1)),
+            vec![track(1, "eng", "A_FLAC", 2), track(2, "jpn", "A_FLAC", 1)],
         ),
         episode(
             "Show - 05.mkv",
             "FLAC 1.0 / AAC 2.0",
-            track("AAC 2.0", "A_AAC", Some(2)),
+            vec![track(1, "eng", "A_FLAC", 1), track(2, "jpn", "A_AAC", 2)],
         ),
     ]);
     let (core, _, _) = scan(manifest).await;
@@ -103,7 +103,10 @@ async fn selected_track_and_mono_cap_under_hifi() {
     assert_eq!(view.rows.len(), previews.len());
     for (row, expected) in view.rows.iter().zip(previews) {
         assert_preview(row, expected);
-        assert_eq!(inspect(&core, &row.id).await.audio, expected);
+        assert_eq!(
+            inspect(&core, &row.id).await.audio,
+            format!("{expected} · Japanese (jpn)")
+        );
     }
 }
 
@@ -130,7 +133,10 @@ async fn completed_previews_follow_preset_and_manual_edits_without_rescanning() 
     let after_run = published(&core).await;
     assert_eq!(after_run.rows[0].status, ItemStatus::Completed);
     assert_preview(&after_run.rows[0], "FLAC 1.0 → Opus 256k");
-    assert_eq!(after_run.inspector.unwrap().audio, "FLAC 1.0 → Opus 256k");
+    assert_eq!(
+        after_run.inspector.unwrap().audio,
+        "FLAC 1.0 → Opus 256k · Japanese (jpn)"
+    );
     let scans = inspector.inspect_calls();
 
     core.dispatch(Intent::SetPreset {
@@ -144,7 +150,10 @@ async fn completed_previews_follow_preset_and_manual_edits_without_rescanning() 
     assert_eq!(balanced.rows[0].status, ItemStatus::Completed);
     assert_preview(&balanced.rows[0], "FLAC 1.0 → Opus 192k");
     assert_preview(&balanced.rows[1], "FLAC 2.0 → Opus 192k");
-    assert_eq!(balanced.inspector.unwrap().audio, "FLAC 1.0 → Opus 192k");
+    assert_eq!(
+        balanced.inspector.unwrap().audio,
+        "FLAC 1.0 → Opus 192k · Japanese (jpn)"
+    );
 
     core.dispatch(Intent::EditDraft {
         mode: REMUX,
@@ -160,8 +169,14 @@ async fn completed_previews_follow_preset_and_manual_edits_without_rescanning() 
     assert_eq!(custom.draft.bitrate.as_deref(), Some("320k"));
     assert_preview(&custom.rows[0], "FLAC 1.0 → Opus 256k");
     assert_preview(&custom.rows[1], "FLAC 2.0 → Opus 320k");
-    assert_eq!(custom.inspector.unwrap().audio, "FLAC 1.0 → Opus 256k");
-    assert_eq!(inspect(&core, STEREO).await.audio, "FLAC 2.0 → Opus 320k");
+    assert_eq!(
+        custom.inspector.unwrap().audio,
+        "FLAC 1.0 → Opus 256k · Japanese (jpn)"
+    );
+    assert_eq!(
+        inspect(&core, STEREO).await.audio,
+        "FLAC 2.0 → Opus 320k · Japanese (jpn)"
+    );
     assert_eq!(inspector.inspect_calls(), scans);
     let log = core.log(REMUX).await.unwrap();
     assert!(log.lines.iter().any(|line| line.text == cap_note));
@@ -180,7 +195,7 @@ async fn distinguishes_silent_failed_and_missing_inspection() {
     assert_preview(&view.rows[0], "No audio");
     assert_eq!(view.inspector.unwrap().audio, "No audio");
     assert_eq!(view.rows[1].meta, format!("Inspection failed: {error}"));
-    assert!(view.rows[1].meta_error);
+    assert_eq!(view.rows[1].meta_tone, crate::presentation::Tone::Err);
     let failed = inspect(&core, "failed").await;
     assert_eq!(failed.audio, "Inspection failed");
     assert_eq!(failed.error.as_deref(), Some(error));

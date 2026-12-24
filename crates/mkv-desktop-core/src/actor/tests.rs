@@ -6,14 +6,17 @@ use crate::snapshot::test_support::{
     batch_complete, batch_start, effective_settings, item_complete, item_start,
 };
 use crate::snapshot::ItemStatus;
+use mkv_core::assets::SubIndex;
+use mkv_core::domain::{AudioTrack, MkvTrack, TrackProperties};
 use mkv_core::log_line::LogLine;
-use mkv_core::manifest::{AudioSelection, SelectedAudio};
+use mkv_core::manifest::AudioSelection;
 use mkv_core::request::BatchRequest;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 mod audio;
+mod languages;
 
 const REMUX: PipelineMode = PipelineMode::Remux;
 const EXTRACT: PipelineMode = PipelineMode::Extract;
@@ -95,6 +98,20 @@ impl Inspector for FakeInspector {
                 .unwrap_or_else(|| Err(format!("Missing directory: {path}")));
             entry.map(|m| (m, DirectoryIdentity::from_display_canonical(path)))
         }
+    }
+
+    async fn inspect_assets_subtitles(
+        &self,
+        dir: std::path::PathBuf,
+        releases: std::collections::HashSet<String>,
+    ) -> AssetsSubtitles {
+        let name = dir.file_name().unwrap().to_string_lossy();
+        if name == "slow" {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let index = SubIndex::from_candidates([format!("{name}/Show 01.eng.ass")]);
+        let index = Arc::new(index);
+        releases.into_iter().map(|r| (r, index.clone())).collect()
     }
 
     async fn clear_cache(&self) -> Result<(), String> {
@@ -218,6 +235,10 @@ fn spawn_core(
             inspector,
             launcher,
             sampler,
+            languages: LanguageStore {
+                loaded: Ok(Some(Default::default())),
+                save: Box::new(|_| Ok(())),
+            },
         },
     );
     (core, publisher)
@@ -262,7 +283,7 @@ async fn test_scan_queue_selection_assignment_and_inspector() {
             mode: REMUX,
             id: "ep1".into(),
             path: "/subs/ep1.ass".into(),
-            language: "eng".into(),
+            language: String::new(),
             custom_language: String::new(),
             title: "Dialogue".into(),
             offset: "500".into(),
@@ -293,7 +314,7 @@ async fn test_scan_queue_selection_assignment_and_inspector() {
             mode: EXTRACT,
             id: "ep1".into(),
             path: "/subs/ep1.ass".into(),
-            language: "eng".into(),
+            language: String::new(),
             custom_language: String::new(),
             title: String::new(),
             offset: String::new(),
@@ -366,6 +387,8 @@ async fn test_run_lifecycle_locks_queues_and_stop_retries_on_failure() {
     assert!(state.busy);
     assert_eq!(state.run.phase, Phase::Running);
     assert_eq!(state.run.mode, Some(REMUX));
+    let save = Intent::SaveLanguages(Default::default());
+    assert!(core.dispatch(save).await.is_err());
 
     // Queue edits, draft edits, scans of running mode, and second Run are refused while running.
     assert!(core
@@ -489,12 +512,30 @@ async fn test_telemetry_cadence_visibility_and_busy_clock_ticks() {
     launcher.end_job(0);
 }
 
-fn track(label: &str, codec: &str, channels: Option<u32>) -> AudioSelection {
-    AudioSelection::Track(SelectedAudio {
-        label: label.into(),
+fn track(id: u32, lang: &str, codec: &str, channels: u32) -> AudioTrack {
+    AudioTrack {
+        id,
+        pos: id,
+        audio_idx: (id - 1) as usize,
+        lang: lang.into(),
         codec: codec.into(),
         channels,
-    })
+        commentary: false,
+        name: String::new(),
+    }
+}
+
+fn subtitle(id: u32, format: &str, language: &str) -> MkvTrack {
+    MkvTrack {
+        id: Some(id),
+        track_type: "subtitles".into(),
+        codec: None,
+        properties: TrackProperties {
+            codec_id: Some(format!("S_TEXT/{format}")),
+            language: Some(language.into()),
+            ..Default::default()
+        },
+    }
 }
 
 fn manifest_item(
@@ -510,9 +551,9 @@ fn manifest_item(
         metadata: mkv_core::manifest::InspectionMetadata {
             audio_summary: Some("FLAC 2.0".into()),
             has_flac: Some(true),
-            sub_summary: embedded_sub.map(str::to_string),
+            subtitle_tracks: Vec::from_iter(embedded_sub.map(|lang| subtitle(2, "ASS", lang))),
             fonts_count: Some(2),
-            selected_audio: track("FLAC 2.0", "A_FLAC", Some(2)),
+            audio_tracks: vec![track(1, "jpn", "A_FLAC", 2)],
             ..Default::default()
         },
         inspection_error: None,
@@ -528,12 +569,7 @@ fn rung(insp: &InspectorView, at: usize) -> (bool, &'static str, &str) {
 async fn unnumbered_movie_with_only_embedded_subtitles_needs_assignment_for_remux() {
     let manifest = InspectionManifest {
         version: 2,
-        items: vec![manifest_item(
-            "Movie.mkv",
-            "Movie.mkv",
-            ".",
-            Some("ASS (ENG)"),
-        )],
+        items: vec![manifest_item("Movie.mkv", "Movie.mkv", ".", Some("eng"))],
         subtitle_candidates: Default::default(),
     };
     let inspector = FakeInspector::default().with("/anime", manifest);
@@ -553,14 +589,14 @@ async fn unnumbered_movie_with_only_embedded_subtitles_needs_assignment_for_remu
     assert!(row.meta.contains("Needs assignment"), "{}", row.meta);
     let insp = view.inspector.unwrap();
     assert!(insp.ladder[2].found);
-    assert_eq!(rung(&insp, 2), (false, "Skipped", "ASS (ENG)"));
+    assert_eq!(rung(&insp, 2), (false, "Skipped", "ASS · English (eng)"));
     assert_eq!(insp.options[0].label, "Automatic (skipped — no episode #)");
 
     scan(EXTRACT).await.unwrap();
     let extract = core.state().await.unwrap().extract;
-    assert_eq!(extract.rows[0].meta, "ASS (ENG) · 2 fonts");
+    assert_eq!(extract.rows[0].meta, "ASS · English (eng) · 2 fonts");
     let insp = extract.inspector.unwrap();
-    assert_eq!(insp.audio, "ASS (ENG)");
+    assert_eq!(insp.audio, "ASS · English (eng)");
     assert!(insp.ladder.is_empty() && insp.options.is_empty());
 }
 
@@ -572,7 +608,7 @@ async fn unnumbered_video_skips_automatic_sources_even_with_a_manual_assignment(
     let manifest = InspectionManifest {
         version: 2,
         items: vec![
-            manifest_item("NCOP.mkv", "NCOP.mkv", ".", Some("ASS (ENG)")),
+            manifest_item("NCOP.mkv", "NCOP.mkv", ".", Some("eng")),
             bonus,
         ],
         subtitle_candidates: std::collections::BTreeMap::from([(
@@ -608,14 +644,14 @@ async fn unnumbered_video_skips_automatic_sources_even_with_a_manual_assignment(
     );
     assert_eq!(initial.options[1].value, "Opening.ass");
     assert_eq!(rung(&initial, 0), (false, "None", ""));
-    assert_eq!(rung(&initial, 2), (false, "Skipped", "ASS (ENG)"));
+    assert_eq!(rung(&initial, 2), (false, "Skipped", "ASS · English (eng)"));
     assert_eq!(rung(&initial, 4), (false, "Skipped", "shared › assets"));
 
     core.dispatch(Intent::AssignSubtitle {
         mode: REMUX,
         id: "NCOP.mkv".into(),
         path: "Opening.ass".into(),
-        language: "eng".into(),
+        language: String::new(),
         custom_language: String::new(),
         title: String::new(),
         offset: String::new(),
@@ -626,7 +662,7 @@ async fn unnumbered_video_skips_automatic_sources_even_with_a_manual_assignment(
     assert!(assigned.rows[0].meta.contains("Manual subs"));
     let insp = assigned.inspector.unwrap();
     assert_eq!(rung(&insp, 0), (true, "Used", "Opening.ass"));
-    assert_eq!(rung(&insp, 2), (false, "Skipped", "ASS (ENG)"));
+    assert_eq!(rung(&insp, 2), (false, "Skipped", "ASS · English (eng)"));
     assert_eq!(rung(&insp, 4), (false, "Skipped", "shared › assets"));
 
     core.dispatch(Intent::ClearTrack {
@@ -660,9 +696,9 @@ async fn test_remux_subtitle_preview_matches_per_episode_not_release_wide() {
     let manifest = InspectionManifest {
         version: 2,
         items: vec![
-            manifest_item("Show - 01.mkv", "Show - 01.mkv", ".", Some("ASS (ENG)")),
-            manifest_item("Show - 02.mkv", "Show - 02.mkv", ".", Some("ASS (ENG)")),
-            manifest_item("Show - 03.mkv", "Show - 03.mkv", ".", Some("ASS (ENG)")),
+            manifest_item("Show - 01.mkv", "Show - 01.mkv", ".", Some("eng")),
+            manifest_item("Show - 02.mkv", "Show - 02.mkv", ".", Some("eng")),
+            manifest_item("Show - 03.mkv", "Show - 03.mkv", ".", Some("eng")),
         ],
         subtitle_candidates: std::collections::BTreeMap::from([(
             ".".into(),
@@ -703,7 +739,7 @@ async fn test_remux_subtitle_preview_matches_per_episode_not_release_wide() {
     let insp1 = state.remux.inspector.unwrap();
     assert_eq!(insp1.id, "Show - 01.mkv");
     assert_eq!(rung(&insp1, 1), (true, "Auto", "Show - 01.ass"));
-    assert_eq!(rung(&insp1, 2), (false, "Found", "ASS (ENG)"));
+    assert_eq!(rung(&insp1, 2), (false, "Found", "ASS · English (eng)"));
 
     // Episode 02 & 03 inspectors: Same folder is None; Embedded wins; dropdown still offers ep 01's sub.
     for id in ["Show - 02.mkv", "Show - 03.mkv"] {
@@ -718,7 +754,7 @@ async fn test_remux_subtitle_preview_matches_per_episode_not_release_wide() {
         let insp = core.state().await.unwrap().remux.inspector.unwrap();
         assert_eq!(insp.id, id);
         assert_eq!(rung(&insp, 1), (false, "None", ""));
-        assert_eq!(rung(&insp, 2), (true, "Auto", "ASS (ENG)"));
+        assert_eq!(rung(&insp, 2), (true, "Auto", "ASS · English (eng)"));
         assert!(insp
             .options
             .iter()
@@ -736,7 +772,7 @@ async fn test_remux_subtitle_preview_multi_match_ancestors_manual_override_and_f
                 "Show/Season 1/Show - 01.mkv",
                 "Show - 01.mkv",
                 release,
-                Some("ASS (ENG)"),
+                Some("eng"),
             ),
             manifest_item(
                 "Show/Season 1/Show - 02.mkv",
@@ -838,7 +874,7 @@ async fn test_remux_subtitle_preview_multi_match_ancestors_manual_override_and_f
     assert_eq!(insp2.ladder[2].tag, "None");
     assert_eq!(rung(&insp2, 3), (true, "Auto", "Show › Show - 02.eng.ass"));
 
-    // Ep 03: configuring assets_dir flips No subs to Assets dir fallback.
+    // Ep 03: a configured assets folder alone is not a match.
     core.dispatch(Intent::EditDraft {
         mode: REMUX,
         changes: DraftChanges {
@@ -855,13 +891,8 @@ async fn test_remux_subtitle_preview_multi_match_ancestors_manual_override_and_f
     .await
     .unwrap();
     let with_assets = core.state().await.unwrap();
-    assert!(with_assets.remux.rows[2]
-        .meta
-        .contains("Assets dir fallback"));
-    assert_eq!(
-        with_assets.remux.inspector.unwrap().ladder[4].tag,
-        "Fallback"
-    );
+    assert!(with_assets.remux.rows[2].meta.contains("No subs"));
+    assert_eq!(with_assets.remux.inspector.unwrap().ladder[4].tag, "None");
 
     // An Unnumbered Video can still use any release candidate manually.
     core.dispatch(Intent::Inspect {
@@ -960,8 +991,8 @@ async fn test_rescan_updates_per_episode_subtitle_preview_and_extract_stays_unaf
     let initial = InspectionManifest {
         version: 2,
         items: vec![
-            manifest_item("Show - 01.mkv", "Show - 01.mkv", ".", Some("ASS (ENG)")),
-            manifest_item("Show - 02.mkv", "Show - 02.mkv", ".", Some("ASS (ENG)")),
+            manifest_item("Show - 01.mkv", "Show - 01.mkv", ".", Some("eng")),
+            manifest_item("Show - 02.mkv", "Show - 02.mkv", ".", Some("eng")),
         ],
         subtitle_candidates: std::collections::BTreeMap::new(),
     };
@@ -1011,8 +1042,8 @@ async fn test_rescan_updates_per_episode_subtitle_preview_and_extract_stays_unaf
         InspectionManifest {
             version: 2,
             items: vec![
-                manifest_item("Show - 01.mkv", "Show - 01.mkv", ".", Some("ASS (ENG)")),
-                manifest_item("Show - 02.mkv", "Show - 02.mkv", ".", Some("ASS (ENG)")),
+                manifest_item("Show - 01.mkv", "Show - 01.mkv", ".", Some("eng")),
+                manifest_item("Show - 02.mkv", "Show - 02.mkv", ".", Some("eng")),
             ],
             subtitle_candidates: std::collections::BTreeMap::from([(
                 ".".into(),
@@ -1049,8 +1080,8 @@ async fn test_rescan_updates_per_episode_subtitle_preview_and_extract_stays_unaf
     .await
     .unwrap();
     let extract = core.state().await.unwrap().extract;
-    assert_eq!(extract.rows[0].meta, "ASS (ENG) · 2 fonts");
-    assert_eq!(extract.rows[1].meta, "ASS (ENG) · 2 fonts");
+    assert_eq!(extract.rows[0].meta, "ASS · English (eng) · 2 fonts");
+    assert_eq!(extract.rows[1].meta, "ASS · English (eng) · 2 fonts");
     let ext_insp = extract.inspector.unwrap();
     assert!(ext_insp.ladder.is_empty() && ext_insp.options.is_empty());
 }

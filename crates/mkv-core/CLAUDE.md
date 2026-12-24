@@ -6,7 +6,7 @@
 - **Asset/chapter ordering** (`assets.rs`): remux prepares per-directory asset resolution before probing so unselected videos needed by leftover chapter claims get probed before `claim_release_chapters`.
 - **Concurrency** (ADR-0011, ADR-0013): `workers` caps in-flight items (`default_workers()` uses `available_parallelism().clamp(1, 16)`); `io_jobs` gates only `mkvmerge`/`mkvextract` and promotion so FLAC→Opus transcoding overlaps with other items' muxing.
 - **External tools** (`media_tool.rs`): route external tools through `MediaToolRunner` with `kill_on_drop(true)`. Exit code 1 from MKVToolNix is success with warnings; exit code 1 from `ffmpeg` is a failure.
-- **Subtitle precedence** (ADR-0004, ADR-0008): manual > adjacent external > embedded > nearest-ancestor external > `--assets-dir`; source tier beats language.
+- **Subtitle precedence** (ADR-0004, ADR-0008): manual always wins. Automatic ranks adjacent external > embedded > nearest-ancestor external > `--assets-dir` before language. An explicit desktop language match outranks all four automatic tiers.
 - **Staging & fonts**: stage outputs in `TempDir`s inside the destination and move with `promote_file`. `FontRegistry` hashes existing fonts lazily by size; `FontClaimsGuard` (`fonts.rs`) releases unpromoted BLAKE2b-deduped claims on drop.
 
 ## CLI & regression tests

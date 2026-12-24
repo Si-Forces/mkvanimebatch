@@ -87,7 +87,7 @@ fn test_refused_plan_exits_1_with_the_error_on_stderr() {
 }
 
 #[test]
-fn test_plan_json_keeps_v2_source_audio_summary_without_selected_audio() {
+fn test_plan_json_keeps_v2_source_metadata_without_desktop_track_previews() {
     use mkv_core::domain::{MkvTrack, TrackProperties};
     use mkv_core::scan::{MkvmergeMetadata, PersistentInspectCache};
 
@@ -141,12 +141,18 @@ fn test_plan_json_keeps_v2_source_audio_summary_without_selected_audio() {
     assert_eq!(items.len(), 1);
     assert!(items[0]["inspection_error"].is_null(), "{items:?}");
 
-    let metadata = items[0]["metadata"].as_object().unwrap();
-    assert_eq!(metadata["audio_summary"], "FLAC 0.0 / AAC 2.0");
-    assert_eq!(metadata["has_flac"], true);
-    assert!(
-        !metadata.contains_key("selected_audio"),
-        "v2 --plan JSON must not expose selected_audio: {metadata:?}"
+    assert_eq!(
+        items[0]["metadata"],
+        serde_json::json!({
+            "resolution": null,
+            "video_codec": "HEVC",
+            "video_tag": null,
+            "audio_summary": "FLAC 0.0 / AAC 2.0",
+            "has_flac": true,
+            "sub_summary": null,
+            "fonts_count": 0,
+        }),
+        "v2 --plan JSON must not expose desktop track previews"
     );
 }
 

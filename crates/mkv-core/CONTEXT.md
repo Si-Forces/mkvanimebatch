@@ -13,7 +13,10 @@ Parses, indexes, scores, probes, and executes anime fansub batch remuxing and ex
 | **Episode Info** | Parsed episode identity: optional season, `EpisodeType` (`Episode`, `Part`, `Ova`, `Special`), and episode number (with 1–2 digit fractional suffixes preserved). |
 | **Unnumbered Video** | A discovered video whose filename carries no Episode Info (such as a movie, bonus, or creditless opening). _Avoid_: unparsed episode, unparseable video. |
 | **Item ID** | Canonical relative POSIX path of a discovered video inside `--input-dir` (backslashes → `/`, `.` dropped, repeated separators collapsed, significant whitespace preserved). |
-| **Subtitle Source** | Precedence tier for subtitles: manual Track Assignment → adjacent external → embedded → ancestor external → `--assets-dir` fallback. |
+| **Subtitle Source** | A manual Track Assignment wins. Automatic checks adjacent external, embedded, nearest ancestor external and `--assets-dir` in order. An explicit subtitle preference prioritizes matching languages across those four sources. |
+| **Language Preferences** | Independent choices for the Remux video tag and audio language, and the subtitle language in both modes. Each can retain the engine default. |
+| **Selected Subtitle Track** | The single subtitle chosen for an episode. Remux can use a file or an embedded track. Extract considers embedded ASS and SSA only. |
+| **Language Fallback** | The engine uses Automatic ranking when no eligible audio or subtitle matches an explicit preference. The chosen track retains its own language. |
 | **Episode / Directory Cover** | Episode covers (`<stem>_cover`, `<stem>.cover`, adjacent `<stem>.<ext>`) vs. directory covers (`cover.<ext>`, `folder.<ext>`). Nearest directory wins, then exact season before open, then kind. |
 | **Font Registry** | Transactional font deduplicator (`fonts.rs`) using lazy size-indexed BLAKE2b hashing and RAII `FontClaimsGuard` to avoid duplicate extraction and race conditions. |
 | **Sidecar** | Per-video extract output (subtitle, chapters, cover) placed beside the output video; distinct from shared Extracted Fonts. |

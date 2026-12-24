@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek};
 use std::path::Path;
 
-use crate::domain::{lang_mkv_tag, MkvTrack, TrackProperties};
+use crate::domain::{MkvTrack, TrackProperties};
 use crate::scan::{MkvAttachment, MkvChapter, MkvmergeMetadata};
 
 // EBML and Matroska IDs
@@ -29,6 +29,8 @@ const ID_TRACK_TYPE: u32 = 0x83;
 const ID_CODEC_ID: u32 = 0x86;
 const ID_LANGUAGE: u32 = 0x22B59C;
 const ID_LANGUAGE_IETF: u32 = 0x22B59D;
+const ID_FLAG_VISUAL_IMPAIRED: u32 = 0x55AC;
+const ID_FLAG_COMMENTARY: u32 = 0x55AF;
 const ID_TRACK_NAME: u32 = 0x536E;
 const ID_VIDEO: u32 = 0xE0;
 const ID_PIXEL_WIDTH: u32 = 0xB0;
@@ -442,6 +444,8 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut EbmlReader<R>, len: u64) -> io
     let mut codec_id: Option<String> = None;
     let mut language: Option<String> = None;
     let mut language_ietf: Option<String> = None;
+    let mut flag_commentary = false;
+    let mut flag_visual_impaired = false;
     let mut track_name: Option<String> = None;
     let mut pixel_width: Option<u32> = None;
     let mut pixel_height: Option<u32> = None;
@@ -463,6 +467,8 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut EbmlReader<R>, len: u64) -> io
             ID_LANGUAGE_IETF => {
                 language_ietf = Some(read_string(reader, child_len)?);
             }
+            ID_FLAG_COMMENTARY => flag_commentary = read_uint(reader, child_len)? != 0,
+            ID_FLAG_VISUAL_IMPAIRED => flag_visual_impaired = read_uint(reader, child_len)? != 0,
             ID_TRACK_NAME => {
                 track_name = Some(read_string(reader, child_len)?);
             }
@@ -517,16 +523,12 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut EbmlReader<R>, len: u64) -> io
         _ => None,
     };
 
-    let resolved_language = language.or_else(|| {
-        language_ietf.map(|ietf| {
-            let base = ietf.split('-').next().unwrap_or(&ietf);
-            lang_mkv_tag(base).to_string()
-        })
-    });
-
     let properties = TrackProperties {
         codec_id: codec_id.clone(),
-        language: resolved_language,
+        language,
+        language_ietf,
+        flag_commentary,
+        flag_visual_impaired,
         track_name,
         audio_channels: channels,
         pixel_dimensions,
@@ -606,20 +608,17 @@ mod tests {
 
     #[test]
     fn test_track_language_priority() {
-        // (Language, LanguageIETF, expected): ISO 639-2 `Language` wins; otherwise the
-        // BCP 47 primary subtag is mapped through `lang_mkv_tag`.
+        // (Language, LanguageIETF, expected)
         let cases = [
-            (Some("jpn"), Some("en-US"), Some("jpn")),
-            (None, Some("id-ID"), Some("ind")),
-            (None, Some("en-US"), Some("eng")),
-            (None, Some("ja"), Some("jpn")),
-            (Some("ind"), None, Some("ind")),
-            (None, None, None),
+            (Some("jpn"), Some("en-US"), "en-US"),
+            (None, Some("id-ID"), "id-ID"),
+            (Some("ind"), None, "ind"),
+            (None, None, "und"),
         ];
         for (lang, lang_ietf, expected) in cases {
             let track = parse(&make_track_buf(lang, lang_ietf));
             assert_eq!(
-                track.properties.language.as_deref(),
+                track.properties.language(),
                 expected,
                 "Language={lang:?} LanguageIETF={lang_ietf:?}"
             );
@@ -631,6 +630,14 @@ mod tests {
         let mut buf = vec![0x83, 0x81, 0x02];
         buf.extend_from_slice(audio_block);
         buf
+    }
+
+    #[test]
+    fn audio_description_and_commentary_flags_are_read() {
+        let described = parse(&make_audio_track_buf(&[0x55, 0xAC, 0x81, 1])).properties;
+        assert!(described.flag_visual_impaired && !described.flag_commentary);
+        let commentary = parse(&make_audio_track_buf(&[0x55, 0xAF, 0x81, 1])).properties;
+        assert!(commentary.flag_commentary && !commentary.flag_visual_impaired);
     }
 
     #[test]

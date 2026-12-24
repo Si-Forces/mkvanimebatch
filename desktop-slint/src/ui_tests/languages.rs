@@ -1,0 +1,232 @@
+use super::*;
+use std::path::Path;
+
+struct Launched {
+    rt: tokio::runtime::Runtime,
+    app: App,
+    core: CoreHandle,
+    publisher: SlintPublisher,
+}
+
+impl Launched {
+    fn new(dir: &Path, inspector: FakeInspector) -> Self {
+        let store = preferences::store(Some(dir.into()));
+        let (rt, app, core, publisher) = harness_with(inspector, FakeLauncher::default(), store);
+        publisher.push_state(&rt.block_on(core.state()).unwrap());
+        publisher.flush();
+        app.show().unwrap();
+        Self {
+            rt,
+            app,
+            core,
+            publisher,
+        }
+    }
+
+    fn press(&self, keys: &[Key]) {
+        press(&self.app, keys);
+        self.flush();
+    }
+
+    fn flush(&self) {
+        self.rt.block_on(self.core.state()).unwrap();
+        self.publisher.flush();
+    }
+
+    /// Edits the open dialog's choices without saving them.
+    fn choose(&self, codes: [&str; 3]) {
+        let codes = codes.map(slint::SharedString::from);
+        self.app.global::<Languages>().set_codes(codes.into());
+    }
+
+    fn codes(&self) -> Vec<String> {
+        let codes = self.app.global::<Languages>().get_codes();
+        codes.iter().map(String::from).collect()
+    }
+
+    /// The saved choices, as the Settings row shows them.
+    fn summary(&self) -> String {
+        self.app.global::<Languages>().get_summary().into()
+    }
+}
+
+fn launch(dir: &Path) -> Launched {
+    Launched::new(dir, FakeInspector::default())
+}
+
+const DEFAULTS: &str = "Video Keep original  ·  Audio Automatic  ·  Subtitles Automatic";
+const CHOSEN: &str = "Video Japanese  ·  Audio English  ·  Subtitles Finnish";
+
+#[test]
+fn setup_opens_once_and_remembers_the_choices_or_the_defaults() {
+    i_slint_backend_testing::init_no_event_loop();
+    // Focus starts on Use defaults, followed by Save preferences and ×.
+    for (keys, expected) in [
+        (&[Key::Return][..], DEFAULTS),
+        (&[Key::Tab, Key::Return], CHOSEN),
+        (&[Key::Tab, Key::Tab, Key::Return], DEFAULTS),
+        (&[Key::Escape], DEFAULTS),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        // Leaving the window open or closing it saves nothing.
+        assert!(launch(dir.path()).app.global::<Languages>().get_open());
+        let first = launch(dir.path());
+        assert!(first.app.global::<Languages>().get_open());
+        first.choose(["jpn", "eng", "fin"]);
+        // A snapshot published meanwhile must not undo the unsaved choices.
+        first.flush();
+        assert_eq!(first.codes(), ["jpn", "eng", "fin"]);
+        first.press(keys);
+        assert!(!first.app.global::<Languages>().get_open());
+
+        let next = launch(dir.path());
+        assert!(!next.app.global::<Languages>().get_open());
+        assert_eq!(next.summary(), expected, "{keys:?}");
+    }
+}
+
+#[test]
+fn settings_dialog_searches_stages_and_shares_choices_across_modes() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path()).press(&[Key::Escape]);
+    let test = launch(dir.path());
+    let languages = test.app.global::<Languages>();
+
+    // Done has the focus when the sheet opens. The next button is Edit.
+    test.app.set_sheet_open(true);
+    test.press(&[Key::Tab, Key::Return]);
+    assert!(languages.get_open());
+    // From Cancel, tab past Save, × and Video to the Audio picker.
+    test.press(&[Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Return]);
+    for key in ["f", "r", "e"] {
+        let text = slint::SharedString::from(key);
+        test.app
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        test.app
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+    test.press(&[Key::Return]);
+    assert_eq!(test.codes(), ["", "fra", ""]);
+    // Escape closes the picker, then the dialog, then the sheet.
+    test.press(&[Key::Return, Key::Escape]);
+    assert!(languages.get_open());
+    test.press(&[Key::Escape]);
+    assert!(!languages.get_open() && test.app.get_sheet_open());
+    assert_eq!(test.summary(), DEFAULTS);
+    test.press(&[Key::Escape]);
+    assert!(!test.app.get_sheet_open());
+
+    languages.invoke_open_dialog();
+    test.choose(["jpn", "eng", "fin"]);
+    languages.invoke_commit();
+    test.flush();
+    test.app.set_mode(Mode::Extract);
+    test.app.set_sheet_open(true);
+    test.press(&[Key::Tab, Key::Return]);
+    assert_eq!(test.codes(), ["jpn", "eng", "fin"]);
+    languages.invoke_restore_defaults();
+    languages.invoke_commit();
+    test.flush();
+    assert_eq!(test.summary(), DEFAULTS);
+}
+
+#[test]
+fn unreadable_preferences_warn_until_dismissed_or_replaced() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("languages");
+    let corrupt = "video=original\naudio=bad-code\nsubtitle=auto\n";
+    std::fs::write(&file, corrupt).unwrap();
+    let test = launch(dir.path());
+    let languages = test.app.global::<Languages>();
+    assert!(!languages.get_open());
+    assert_eq!(test.summary(), DEFAULTS);
+    assert!(languages.get_warning().contains("could not be read"));
+    languages.invoke_open_dialog();
+    languages.invoke_cancel();
+    languages.invoke_dismiss();
+    test.flush();
+    assert_eq!(languages.get_warning(), "");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), corrupt);
+
+    languages.invoke_open_dialog();
+    languages.invoke_commit();
+    test.flush();
+    assert_eq!(
+        launch(dir.path()).app.global::<Languages>().get_warning(),
+        ""
+    );
+}
+
+#[test]
+fn failed_save_applies_for_the_session_and_keeps_the_previous_file() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = tempfile::tempdir().unwrap();
+    let test = launch(dir.path());
+    test.press(&[Key::Escape]);
+    // A folder in the way of the temporary file makes the save fail.
+    let temp = format!("languages.{}.tmp", std::process::id());
+    std::fs::create_dir(dir.path().join(temp)).unwrap();
+    let languages = test.app.global::<Languages>();
+    languages.invoke_open_dialog();
+    test.choose(["jpn", "eng", "fin"]);
+    languages.invoke_commit();
+    test.flush();
+    assert_eq!(test.summary(), CHOSEN);
+    assert!(languages.get_warning().contains("for this session only"));
+    assert_eq!(launch(dir.path()).summary(), DEFAULTS);
+}
+
+#[test]
+fn inspector_retags_files_keeps_custom_input_and_reverts_edits_while_scanning() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = tempfile::tempdir().unwrap();
+    let inspector = FakeInspector::default().with("/anime", &["Show 01"]);
+    let candidates = vec!["Show 01.eng.ass".into(), "Show 01.ass".into()];
+    let mut manifests = inspector.manifests.lock().unwrap();
+    let manifest = manifests.get_mut("/anime").unwrap();
+    manifest.subtitle_candidates.insert(".".into(), candidates);
+    drop(manifests);
+    let test = Launched::new(dir.path(), inspector);
+    test.press(&[Key::Escape]);
+    let scan = Intent::ScanDirectory {
+        mode: PipelineMode::Remux,
+        path: "/anime".into(),
+        no_cache: false,
+    };
+    test.rt.block_on(test.core.dispatch(scan)).unwrap();
+    test.publisher.flush();
+    let app = &test.app;
+    let retag = |language: &str, custom: &str| {
+        app.set_sub_language(language.into());
+        app.set_sub_custom(custom.into());
+        app.invoke_subtitle_options_changed();
+        test.flush();
+    };
+
+    app.invoke_choose_subtitle(1);
+    test.flush();
+    assert_eq!(app.get_sub_language(), "eng");
+    app.invoke_choose_subtitle(2);
+    test.flush();
+    assert_eq!(app.get_sub_language(), "und");
+    retag("hin", "");
+    assert_eq!(app.get_remux_inspector().language, "hin");
+    // "fil" alone is a listed language, but the user is still typing.
+    for partial in ["fil", "fil-", "fil-PH"] {
+        retag("custom", partial);
+        assert_eq!(app.get_sub_language(), "custom");
+    }
+    assert_eq!(app.get_remux_inspector().custom_language, "fil-PH");
+    retag("eng", "fil-PH");
+    assert_eq!(app.get_sub_custom(), "");
+
+    let mut head = app.get_remux_head();
+    head.selection_locked = true;
+    app.set_remux_head(head);
+    retag("fra", "");
+    assert_eq!(app.get_sub_language(), "eng");
+}

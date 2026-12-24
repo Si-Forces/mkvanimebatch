@@ -19,6 +19,7 @@ use crate::extract::{extract_mkv_file, extract_output_dir};
 use crate::fonts::FontRegistry;
 use crate::inspect::inspect_videos;
 use crate::item_id::ItemId;
+use crate::language::LanguagePreferences;
 use crate::media_tool::{warning_log_line, MediaToolRunner, SubprocessRunner};
 use crate::remux::{execute_remux_job, RemuxOptions};
 use crate::remux_plan::{remux_output_file, PreparedDir, RemuxPlan, RemuxPlanner, RemuxWork};
@@ -129,6 +130,7 @@ pub struct PipelineConfig {
     pub fonts_dir: Option<PathBuf>,
     pub assets_dir: Option<PathBuf>,
     pub mode: PipelineMode,
+    pub languages: LanguagePreferences,
     pub dry_run: bool,
     pub no_cache: bool,
     pub cache: Option<Arc<PersistentInspectCache>>,
@@ -168,6 +170,7 @@ impl Default for PipelineConfig {
             fonts_dir: None,
             assets_dir: None,
             mode: PipelineMode::Remux,
+            languages: LanguagePreferences::default(),
             dry_run: false,
             no_cache: false,
             cache: None,
@@ -261,7 +264,7 @@ fn fonts_dir_for(
 
 /// Mirrors `mkv_dir`'s position under `input_dir` inside `assets`, falling back to the
 /// assets root when no mirrored directory exists.
-fn release_assets_dir(assets: &Path, mkv_dir: &Path, input_dir: &Path) -> PathBuf {
+pub(crate) fn release_assets_dir(assets: &Path, mkv_dir: &Path, input_dir: &Path) -> PathBuf {
     if let Some(rel) = relative_to(mkv_dir, input_dir) {
         let candidate = assets.join(rel);
         if candidate.is_dir() {
@@ -507,12 +510,13 @@ pub(crate) fn prepare_release_dirs<'a>(
             .assets_dir
             .as_deref()
             .map(|assets| release_assets_dir(assets, mkv_dir, &config.input_dir));
-        let prepared = preparer.prepare(
+        let mut prepared = preparer.prepare(
             mkv_dir,
             &config.input_dir,
             config.fonts_dir.as_deref(),
             resolved_assets_dir.as_deref(),
         );
+        prepared.resolver.preferred_subtitle = config.languages.subtitle.clone();
         let font_info = preparer.fonts(&prepared.fonts_dir);
 
         prepared_dirs.insert(
@@ -990,6 +994,7 @@ impl BatchPipeline {
                 let runner = Arc::clone(&self.media_tool_runner);
                 let cache = Arc::clone(&cache);
                 let no_cache = self.config.no_cache;
+                let preferred = self.config.languages.subtitle.clone();
 
                 async move {
                     let cache = if no_cache { None } else { Some(&*cache) };
@@ -1014,6 +1019,7 @@ impl BatchPipeline {
                             &inspected,
                             &font_registry,
                             Some(&target_out_dir),
+                            preferred.as_deref(),
                             Some(&on_progress),
                             &*runner,
                         ) => match res {
@@ -1163,6 +1169,7 @@ impl BatchPipeline {
             self.config.out_dir.as_deref(),
             self.config.assets_dir.as_deref(),
             self.config.track_assignments.as_deref().unwrap_or_default(),
+            &self.config.languages,
             &prepared_dirs,
             &all_inspections,
         );

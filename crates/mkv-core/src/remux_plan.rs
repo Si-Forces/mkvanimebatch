@@ -9,6 +9,7 @@ use crate::assets::AssetResolver;
 use crate::domain::{output_stem, resolve_output_dir};
 use crate::fonts::FontInfo;
 use crate::item_id::ItemId;
+use crate::language::LanguagePreferences;
 use crate::remux::{select_tracks, PlannedJob, TrackSelection};
 use crate::request::TrackAssignment;
 use crate::scan::{InspectionResult, ParsedFile};
@@ -53,6 +54,7 @@ pub(crate) struct RemuxPlanner<'a> {
     input_dir: &'a Path,
     out_dir: Option<&'a Path>,
     assets_dir: Option<&'a Path>,
+    languages: &'a LanguagePreferences,
     /// Keyed by the target's [`ItemId`]. Every target was already proven to match exactly one
     /// discovered item.
     assignments: HashMap<ItemId, &'a TrackAssignment>,
@@ -66,6 +68,7 @@ impl<'a> RemuxPlanner<'a> {
         out_dir: Option<&'a Path>,
         assets_dir: Option<&'a Path>,
         assignments: &'a [TrackAssignment],
+        languages: &'a LanguagePreferences,
         prepared_dirs: &'a HashMap<&'a Path, PreparedDir>,
         inspections: &'a HashMap<PathBuf, InspectionResult>,
     ) -> Self {
@@ -73,6 +76,7 @@ impl<'a> RemuxPlanner<'a> {
             input_dir,
             out_dir,
             assets_dir,
+            languages,
             assignments: assignments
                 .iter()
                 .map(|assignment| (assignment.target_id(), assignment))
@@ -159,7 +163,7 @@ impl<'a> RemuxPlanner<'a> {
                 custom_language: assignment.and_then(|a| a.language.clone()),
                 custom_title: assignment.and_then(|a| a.title.clone()),
             },
-            selection: select_tracks(inspected),
+            selection: select_tracks(inspected, self.languages),
             font_info: Arc::clone(&dir_prep.font_info),
         }))
     }
@@ -278,6 +282,7 @@ mod tests {
             config.out_dir.as_deref(),
             config.assets_dir.as_deref(),
             config.track_assignments.as_deref().unwrap_or_default(),
+            &config.languages,
             &prepared_dirs,
             inspections,
         );
@@ -321,6 +326,28 @@ mod tests {
         assert_eq!(job.custom_language.as_deref(), Some("ind"));
         assert_eq!(job.custom_title.as_deref(), Some("Bahasa Indonesia"));
         assert_eq!(job.custom_offset_ms, Some(-1250));
+    }
+
+    #[test]
+    fn preferred_tracks_and_inferred_subtitle_language_reach_the_planned_job() {
+        let dir = tempdir().unwrap();
+        let video = create_parsed_file(dir.path().join("Show - 01.mkv"));
+        write_subtitle(&dir.path().join("Show - 01.ind.ass"));
+        write_subtitle(&dir.path().join("Show - 01.eng-gb.srt"));
+        let config = PipelineConfig {
+            input_dir: dir.path().to_path_buf(),
+            languages: LanguagePreferences {
+                video: Some("jpn".into()),
+                subtitle: Some("eng".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let work = planned(plan_video(&config, &inspections_of(&video), &video));
+        assert_eq!(work.selection.video_lang.as_deref(), Some("jpn"));
+        assert_eq!(work.job.subtitle_mkv_lang, "en-GB");
+        assert_eq!(work.job.subtitle_label, "English");
     }
 
     #[test]

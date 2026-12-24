@@ -59,6 +59,7 @@ pub(crate) fn tone(tone: Tone) -> RowTone {
     match tone {
         Tone::Info => RowTone::Info,
         Tone::Ok => RowTone::Ok,
+        Tone::Warn => RowTone::Warn,
         Tone::Err => RowTone::Err,
         Tone::Mute => RowTone::Mute,
     }
@@ -100,7 +101,7 @@ pub(crate) fn map_rows(
                 num: format!("{:02}", index + 1).into(),
                 name: row.name.as_str().into(),
                 meta: row.meta.as_str().into(),
-                meta_error: row.meta_error,
+                meta_tone: tone(row.meta_tone),
                 label: label.into(),
                 tone: if row.selected {
                     tone(row.tone)

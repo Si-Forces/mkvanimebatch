@@ -68,7 +68,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             }
         }
         let unflagged = state.draft.invalid.take().is_some();
-        let request = match state.draft.request(mode) {
+        let mut request = match state.draft.request(mode) {
             Ok(request) => request,
             Err((field, error)) => {
                 state.draft.invalid = Some(field);
@@ -78,6 +78,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         };
         let captured = Captured::of(&state.queue);
         self.dirty |= unflagged;
+        request.languages = self.languages.active.clone();
         self.set_outcome(mode, None);
         self.attempt += 1;
         let attempt = self.attempt;
