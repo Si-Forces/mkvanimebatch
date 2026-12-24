@@ -57,14 +57,18 @@ fn marker_language<'a>(stem: &str, caps: &Captures<'a>) -> Option<Cow<'a, str>> 
     let tail = &stem[full.end()..];
     if let Some(bracket) = caps.name("bracket").or_else(|| caps.name("paren")) {
         // Uppercase [CR] marks a release source. A trailing [cr] still means Cree.
-        if full.as_str() == "[CR]"
-            || (full.start() == 0
-                && full.as_str().eq_ignore_ascii_case("[CR]")
-                && tail.starts_with([' ', '.', '_']))
-        {
+        if full.as_str() == "[CR]" {
             return None;
         }
         let tag = without_descriptors(bracket.as_str().trim());
+        // A leading [SSA] or [sam] names the release group. Keep common codes like [ENG].
+        if full.start() == 0
+            && !tag.contains('-')
+            && canonical(tag).is_some()
+            && !is_bare_language(tag)
+        {
+            return None;
+        }
         if tag.eq_ignore_ascii_case("indo") {
             return Some(Cow::Borrowed("ind"));
         }

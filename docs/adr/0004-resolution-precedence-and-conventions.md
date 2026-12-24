@@ -19,7 +19,8 @@ Asset resolution, episode numbering, and track/cover/chapter/font conventions en
 
 2. **Episode numbering & fractional suffixes**:
    - Strip all recognized subtitle language markers before episode parsing so a numeric region such as `es-419` cannot become an episode. The rightmost marker supplies the language. Recognize explicit track markers after spaces as well as separators.
-   - Require a dot or underscore between a leading unbracketed language tag and the title. Allow a space before a trailing hyphenated tag. Validate inferred BCP-47 subtags against the IANA registry and strip trailing subtitle descriptors while preserving valid regions.
+   - Bracketed codes match the full ISO catalog, except that a leading code outside the common bare-suffix list names a release group (`[SSA]`, `[sam]`), not a language. Uppercase `[CR]` marks a release source in any position.
+   - Accept a leading unbracketed tag when it is hyphenated and followed by a dot or underscore (`es-419.Show 01`), or when a track marker or subtitle descriptor follows. Other bare codes there are title words (`No.Game.No.Life`). Allow a space before a trailing hyphenated tag. Validate inferred BCP-47 subtags against the IANA registry and strip trailing subtitle descriptors while preserving valid regions.
    - `domain::format_ep` zero-pads the integer part and keeps numeric fractional suffixes (1–2 digits, e.g., `01.5`, `02.25`) verbatim.
    - `parse_episode` rejects audio-channel layout numbers (`1.0`, or `2`/`4`/`5`/`6`/`7` with `.0`/`.1`) in bracketed, bare, compact-dash, or qualifier positions unless zero-padded (`04.1`) or preceded by a spaced dash (`Show - 5.1`), and strips technical tails (`10-bit`, `1080p`).
 

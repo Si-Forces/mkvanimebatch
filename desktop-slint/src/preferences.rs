@@ -60,19 +60,24 @@ impl LanguageStore for LanguageFile {
         let Some(dir) = &self.0 else {
             return LanguageLoad::Absent;
         };
-        match fs::read_to_string(dir.join(FILE)) {
+        let path = dir.join(FILE);
+        match fs::read_to_string(&path) {
             Ok(text) => match parse(&text) {
                 Some(prefs) => LanguageLoad::Loaded(prefs),
                 None => {
                     tracing::warn!(
-                        "Cannot load language preferences: Invalid language preferences"
+                        "Cannot load language preferences from {}: invalid content",
+                        path.display()
                     );
                     LanguageLoad::Corrupt
                 }
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => LanguageLoad::Absent,
             Err(e) => {
-                tracing::warn!("Cannot load language preferences: {e}");
+                tracing::warn!(
+                    "Cannot load language preferences from {}: {e}",
+                    path.display()
+                );
                 LanguageLoad::Corrupt
             }
         }
@@ -82,7 +87,9 @@ impl LanguageStore for LanguageFile {
         self.0
             .as_deref()
             .ok_or_else(|| "No user configuration directory".to_owned())
-            .and_then(|dir| write(dir, prefs).map_err(|e| e.to_string()))
+            .and_then(|dir| {
+                write(dir, prefs).map_err(|e| format!("{}: {e}", dir.join(FILE).display()))
+            })
             .inspect_err(|reason| tracing::warn!("Cannot save language preferences: {reason}"))
     }
 }

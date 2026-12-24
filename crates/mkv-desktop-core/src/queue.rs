@@ -179,7 +179,7 @@ impl Queue {
     }
 
     /// Release paths for assets inspection, including releases with no adjacent subtitles.
-    pub fn releases(&self) -> Vec<String> {
+    pub(crate) fn releases(&self) -> Vec<String> {
         let Some(manifest) = &self.manifest else {
             return Vec::new();
         };
@@ -193,7 +193,7 @@ impl Queue {
     }
 
     /// Use the new preferences for this manifest and any pending scan.
-    pub fn set_languages(&mut self, languages: &LanguagePreferences) {
+    pub(crate) fn set_languages(&mut self, languages: &LanguagePreferences) {
         let previous = std::mem::replace(&mut self.languages, languages.clone());
         self.refresh_tracks(&previous);
         if self.mode == PipelineMode::Remux && self.languages.subtitle != previous.subtitle {
