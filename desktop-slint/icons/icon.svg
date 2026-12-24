@@ -1,17 +1,110 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- App icon master: the title-bar brand mark on a transparent
-       background, so it looks the same on any panel or theme. Regenerate the PNG/ICO/ICNS files from this file. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">
+  <!-- Master for the PNG files and the 32 px and larger entries of icon.ico. -->
   <defs>
-    <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#3ddbb4"/><stop offset="0.5" stop-color="#3b8cf6"/><stop offset="1" stop-color="#b05cf6"/>
+    <linearGradient id="b2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#a89aff"/>
+      <stop offset="1" stop-color="#6862d4"/>
     </linearGradient>
+    <linearGradient id="b1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6ae4ff"/>
+      <stop offset="1" stop-color="#228ee0"/>
+    </linearGradient>
+    <linearGradient id="shell" x1="0" y1="0" x2=".85" y2="1">
+      <stop offset="0" stop-color="#6dfad9"/>
+      <stop offset=".5" stop-color="#19cfba"/>
+      <stop offset="1" stop-color="#037c8c"/>
+    </linearGradient>
+    <linearGradient id="hi" x1=".5" y1="0" x2=".5" y2=".5">
+      <stop offset="0" stop-color="#d2fff5" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#d2fff5" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="sky" x1=".3" y1="0" x2=".55" y2="1">
+      <stop offset="0" stop-color="#0f143b"/>
+      <stop offset=".34" stop-color="#33358e"/>
+      <stop offset=".62" stop-color="#c95895"/>
+      <stop offset=".80" stop-color="#ff9980"/>
+      <stop offset=".92" stop-color="#ffe099"/>
+    </linearGradient>
+    <linearGradient id="comet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9cf2ff" stop-opacity="0"/>
+      <stop offset=".55" stop-color="#b8f4ff" stop-opacity=".7"/>
+      <stop offset="1" stop-color="#ffffff"/>
+    </linearGradient>
+    <radialGradient id="cglow" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#d4f9ff" stop-opacity=".78"/>
+      <stop offset=".5" stop-color="#8be9ff" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#8be9ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cloud" x1=".5" y1="0" x2=".5" y2="1">
+      <stop offset="0" stop-color="#ffe9c4"/>
+      <stop offset=".48" stop-color="#f79ab0"/>
+      <stop offset="1" stop-color="#75539e"/>
+    </linearGradient>
+    <linearGradient id="water" x1=".5" y1="0" x2=".5" y2="1">
+      <stop offset="0" stop-color="#29245e"/>
+      <stop offset=".5" stop-color="#181b46"/>
+      <stop offset="1" stop-color="#0e1330"/>
+    </linearGradient>
+    <radialGradient id="wglow" cx=".5" cy="0" r=".75">
+      <stop offset="0" stop-color="#ff9a8c" stop-opacity=".36"/>
+      <stop offset=".6" stop-color="#9b66b8" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#181b46" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="cb1">
+      <rect x="11" y="8.2" width="42" height="13" rx="5.5"/>
+    </clipPath>
+    <clipPath id="vp">
+      <rect x="8.8" y="17" width="46.4" height="39.7" rx="8.8"/>
+    </clipPath>
   </defs>
-  <!-- The glyph spans x 2..22, y 2.5..21.2 of its 24-unit box; scale 44 centres it on the canvas to within 0.1 px. -->
-  <g transform="translate(-16 -9.5) scale(44)">
-    <rect x="2" y="2.5" width="20" height="14" rx="3" fill="url(#screen)"/>
-    <rect x="2" y="2.5" width="20" height="5" rx="2.5" fill="#ffffff" opacity="0.14"/>
-    <path d="M9.6 6.3v6.4l5.4-3.2z" fill="#ffffff"/>
-    <rect x="4" y="18.8" width="9" height="2.4" rx="1.2" fill="#f0b400"/>
-    <rect x="14.5" y="18.8" width="5.5" height="2.4" rx="1.2" fill="#ff6fae"/>
+
+  <!-- Stepped Batch Deck cards -->
+  <rect x="17" y="3.5" width="30" height="12" rx="4.5" fill="url(#b2)"/>
+  <rect x="17.5" y="4" width="29" height="11" rx="4" fill="none" stroke="#e4deff" stroke-opacity=".35" stroke-width="1"/>
+
+  <g clip-path="url(#cb1)">
+    <rect x="11" y="8.2" width="42" height="13" fill="url(#b1)"/>
+    <rect x="11.5" y="8.7" width="41" height="12" rx="5" fill="none" stroke="#d4f6ff" stroke-opacity=".4" stroke-width="1"/>
+    <rect x="11" y="12" width="42" height="3" fill="#082438" opacity=".32"/>
+  </g>
+
+  <!-- Primary Mint-Teal Bezel -->
+  <rect x="5" y="13.2" width="54" height="47.3" rx="12" fill="url(#shell)"/>
+  <rect x="5.7" y="13.9" width="52.6" height="45.9" rx="11.3" fill="none" stroke="url(#hi)" stroke-width="1.2"/>
+
+  <!-- Comet Dusk Anime Cinema Viewport -->
+  <g clip-path="url(#vp)">
+    <rect x="8.8" y="17" width="46.4" height="39.7" fill="url(#sky)"/>
+
+    <!-- Clean starfield -->
+    <circle cx="14.5" cy="21.5" r=".85" fill="#ffffff" opacity=".88"/>
+    <circle cx="18.8" cy="26.5" r=".6" fill="#bfefff" opacity=".65"/>
+    <circle cx="38" cy="19.8" r=".7" fill="#ffffff" opacity=".75"/>
+    <circle cx="50.8" cy="32.5" r=".6" fill="#ffe8c2" opacity=".65"/>
+
+    <!-- Shinkai comet streaking cleanly across upper sky -->
+    <path d="M17.5 18.8 L48 26.8 L46.9 28.2 Z" fill="url(#comet)" opacity=".72"/>
+    <line x1="20.2" y1="19.5" x2="47.6" y2="27.2" stroke="url(#comet)" stroke-width="1.45" stroke-linecap="round"/>
+    <circle cx="47.8" cy="27.3" r="5.6" fill="url(#cglow)"/>
+    <path fill="#fffbe6" d="M47.8 23.6Q48.2 26.8 51.4 27.3Q48.2 27.8 47.8 31Q47.4 27.8 44.2 27.3Q47.4 26.8 47.8 23.6Z"/>
+
+    <!-- Backlit billowing anime cumulus clouds -->
+    <path d="M8.8 43.2 Q12.8 37.8 17.8 39.8 Q21.2 37 25.8 40.2 Q28.8 39.8 31.2 43.8 L31.2 47 H8.8 Z" fill="url(#cloud)" opacity=".9"/>
+    <path d="M33.5 43.8 Q37.5 38.2 43 39.6 Q47.2 36.4 52.2 39.2 Q54.2 40.2 55.2 42 V47 H33.5 Z" fill="url(#cloud)" opacity=".94"/>
+
+    <!-- Layered twilight mountain ridges -->
+    <path d="M8.8 45.8 L18.5 41.6 L28 45.2 L39 42 L49.5 44.8 L55.2 43.2 V49.5 H8.8 Z" fill="#3a2f6e"/>
+    <path d="M8.8 47.5 L16.5 45.4 L25.5 47.9 L36.8 45.7 L47 47.9 L55.2 46.2 V50.2 H8.8 Z" fill="#1c1e47"/>
+
+    <!-- Dusk lake reflection -->
+    <rect x="8.8" y="49" width="46.4" height="7.7" fill="url(#water)"/>
+    <rect x="8.8" y="49" width="46.4" height="7.7" fill="url(#wglow)"/>
+    <path d="M36 51.1 Q43.5 50.5 50 51.2 Q43.5 51.9 36 51.1 Z" fill="#ffd9a0" opacity=".55"/>
+    <path d="M39.5 53.3 Q45 52.8 49.5 53.4 Q45 53.9 39.5 53.3 Z" fill="#b8f4ff" opacity=".45"/>
+    <path d="M14 52 Q20 51.5 25 52.1 Q20 52.6 14 52 Z" fill="#ff9eb5" opacity=".35"/>
+
+    <!-- Optically centered bold Play glyph -->
+    <path fill="#101436" opacity=".38" d="M25.2 29.8Q25.2 26.8 27.8 28.3L40.8 35.8Q43.4 37.3 40.8 38.8L27.8 46.3Q25.2 47.8 25.2 44.8Z"/>
+    <path fill="#ffffff" d="M25.2 28.6Q25.2 25.6 27.8 27.1L40.8 34.6Q43.4 36.1 40.8 37.6L27.8 45.1Q25.2 46.6 25.2 43.6Z"/>
   </g>
 </svg>
