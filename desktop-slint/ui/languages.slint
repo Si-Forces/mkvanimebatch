@@ -1,0 +1,274 @@
+import { Button, LineEdit, StandardListView } from "std-widgets.slint";
+import { Caption, ClickArea, GlassPane, Surface, Theme } from "theme.slint";
+import { CapButton, PillButton } from "jobs.slint";
+
+export struct LanguageOptions { items: [StandardListViewItem], codes: [string] }
+
+export global Languages {
+    in property <string> summary;
+    in property <string> warning;
+    // Video, audio and subtitle codes. Empty means the picker's `automatic` choice.
+    in property <[string]> active: ["", "", ""];
+    in property <bool> setup;
+    out property <bool> open;
+    // The dialog's choices, which reach Desktop Core only on save.
+    in-out property <[string]> codes: ["", "", ""];
+
+    pure callback label(automatic: string, code: string) -> string;
+    pure callback search(automatic: string, query: string) -> LanguageOptions;
+    callback save(codes: [string]);
+    callback dismiss();
+
+    public function open-dialog() {
+        self.codes = [self.active[0], self.active[1], self.active[2]];
+        self.open = true;
+    }
+
+    public function restore-defaults() {
+        self.codes = ["", "", ""];
+    }
+
+    public function commit() {
+        self.open = false;
+        self.save(self.codes);
+    }
+
+    // Leaving first-launch setup saves the defaults, so it does not open again.
+    public function cancel() {
+        self.open = false;
+        if self.setup {
+            self.restore-defaults();
+            self.save(self.codes);
+        }
+    }
+}
+
+export component LanguagePicker inherits ClickArea {
+    // The empty code's label. Without one, the picker offers Undetermined and Custom instead.
+    in property <string> automatic;
+    in property <string> label;
+    in property <string> code;
+    in property <length> popup-top;
+    in property <length> popup-bottom;
+    callback selected(string);
+
+    // Keep the field visible even when Slint would slide the popup over it.
+    private property <length> field-y: self.absolute-position.y;
+    private property <length> above: self.field-y - self.popup-top;
+    private property <length> below: self.popup-bottom - self.field-y - self.height;
+    private property <length> popup-height: max(0px, min(242px, max(self.above, self.below) - 8px));
+
+    height: 34px;
+    horizontal-stretch: 1;
+    background: self.hovered && self.enabled ? Theme.hover : Theme.field;
+    border-color: Theme.edge;
+    border-width: 1px;
+    border-radius: 6px;
+    opacity: self.enabled ? 1 : Theme.disabled-opacity;
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: current.text;
+    accessible-expandable: true;
+    accessible-expanded: popup.is-open;
+    accessible-action-expand => { if root.enabled { root.clicked(); } }
+    clicked => {
+        root.focus();
+        popup.show();
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        current := Text {
+            text: Languages.label(root.automatic, root.code);
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+            color: Theme.fg;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Image {
+            source: @image-url("chevron.svg");
+            colorize: Theme.mute;
+            width: 12px;
+            height: 12px;
+            y: (parent.height - self.height) / 2;
+            accessible-role: none;
+        }
+    }
+
+    popup := PopupWindow {
+        x: root.width - self.width;
+        y: root.below >= root.popup-height + 8px ? root.height : -root.popup-height;
+        width: max(324px, root.width);
+        height: root.popup-height;
+        close-policy: close-on-click-outside;
+        forward-focus: search;
+
+        picker := FocusScope {
+            property <LanguageOptions> options: Languages.search(root.automatic, search.text);
+            function choose(index: int) {
+                if root.enabled && index >= 0 && index < self.options.codes.length {
+                    root.selected(self.options.codes[index]);
+                    popup.close();
+                }
+            }
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape {
+                    popup.close();
+                    root.focus();
+                    return accept;
+                }
+                if event.text == Key.Return {
+                    self.choose(results.current-item);
+                    return accept;
+                }
+                if event.text == Key.Tab || event.text == Key.Backtab {
+                    if search.has-focus {
+                        results.focus();
+                    } else {
+                        search.focus();
+                    }
+                    return accept;
+                }
+                if search.has-focus && (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+                    results.set-current-item(results.current-item + (event.text == Key.DownArrow ? 1 : -1));
+                    return accept;
+                }
+                reject
+            }
+            Rectangle {
+                background: Theme.float;
+                border-width: 1px;
+                border-color: Theme.edge;
+                border-radius: 8px;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 4px;
+                    search := LineEdit {
+                        placeholder-text: "Search by language or code";
+                        accessible-label: "Search " + root.label;
+                        edited(_) => {
+                            results.content-y = 0px;
+                            results.current-item = -1;
+                            results.set-current-item(0);
+                        }
+                    }
+                    results := StandardListView {
+                        model: picker.options.items;
+                        accessible-label: root.label + " options";
+                        init => { self.set-current-item(0); }
+                        item-pointer-event(i, event, _) => {
+                            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                                picker.choose(i);
+                            }
+                        }
+                        if self.model.length == 0: Caption {
+                            text: "No matching languages";
+                            color: Theme.mute;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component LanguageDialog inherits Rectangle {
+    background: Theme.dim;
+    TouchArea { }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            let back = event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift);
+            if back && close.has-focus {
+                save.focus();
+                return accept;
+            }
+            if !back && event.text == Key.Tab && save.focused {
+                close.focus();
+                return accept;
+            }
+            reject
+        }
+
+        GlassPane {
+            width: 540px;
+            height: body.preferred-height;
+            accessible-role: groupbox;
+            accessible-label: "Language Preferences";
+            accessible-description: prompt.text;
+
+            body := VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+                HorizontalLayout {
+                    Text {
+                        text: "Language Preferences";
+                        vertical-alignment: center;
+                        color: Theme.fg;
+                        font-size: 16px;
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                        accessible-role: none;
+                    }
+                    close := Button {
+                        text: "×";
+                        width: 32px;
+                        accessible-label: "Close Language Preferences";
+                        clicked => { Languages.cancel(); }
+                    }
+                }
+                prompt := Text {
+                    accessible-role: none;
+                    text: "Choose your preferred track languages. You can change these later in Settings.";
+                    color: Theme.mute;
+                    wrap: word-wrap;
+                }
+                for row[i] in [
+                    { label: "Video language tag", automatic: "Keep original" },
+                    { label: "Audio language", automatic: "Automatic (prefers Japanese)" },
+                    { label: "Subtitle language", automatic: "Automatic (prefers Indonesian)" },
+                ]: HorizontalLayout {
+                    spacing: 16px;
+                    Caption {
+                        width: 130px;
+                        text: row.label;
+                        color: Theme.fg;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                    LanguagePicker {
+                        popup-top: root.absolute-position.y;
+                        popup-bottom: root.absolute-position.y + root.height;
+                        label: row.label;
+                        automatic: row.automatic;
+                        code: Languages.codes[i];
+                        selected(code) => { Languages.codes[i] = code; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if !Languages.setup: PillButton {
+                        text: "Restore defaults";
+                        clicked => { Languages.restore-defaults(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    PillButton {
+                        init => { self.focus(); }
+                        text: Languages.setup ? "Use defaults" : "Cancel";
+                        clicked => { Languages.cancel(); }
+                    }
+                    save := CapButton {
+                        text: Languages.setup ? "Save preferences" : "Save";
+                        clicked => { Languages.commit(); }
+                    }
+                }
+            }
+        }
+    }
+}

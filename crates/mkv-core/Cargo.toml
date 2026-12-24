@@ -20,6 +20,7 @@ parking_lot = "0.12"
 tempfile = "3"
 tokio = { version = "1", features = ["sync", "rt", "process", "macros", "io-util", "time"] }
 tokio-util = "0.7"
+language-tags = "0.3.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread"] }

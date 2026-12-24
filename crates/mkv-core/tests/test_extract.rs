@@ -43,6 +43,7 @@ async fn test_extract_mkv_file_no_work() {
         &font_mgr,
         None,
         None,
+        None,
         &ScriptedRunner::new([]),
     )
     .await
@@ -94,6 +95,7 @@ async fn test_extract_mkv_file_logs_mkvextract_warnings_on_exit_code_1() {
         &font_mgr,
         None,
         None,
+        None,
         &runner,
     )
     .await
@@ -138,7 +140,7 @@ async fn test_extract_mkv_file_fails_on_mkvextract_exit_code_2() {
         }],
     });
 
-    let err = extract_mkv_file(&mkv_path, &inspected, &font_mgr, None, None, &runner)
+    let err = extract_mkv_file(&mkv_path, &inspected, &font_mgr, None, None, None, &runner)
         .await
         .unwrap_err();
 
@@ -189,6 +191,7 @@ async fn test_extract_mkv_file_fails_when_destination_cannot_be_created() {
         &font_mgr,
         Some(&not_a_dir),
         None,
+        None,
         &runner,
     )
     .await
@@ -213,13 +216,36 @@ fn test_subtitle_extraction_filename_format() {
 
     let parsed = EpisodeInfo::new("1", "E", "01");
     let (tid, path) =
-        select_subtitle_for_extraction(&inspected, "Show - 01", out, Some(&parsed)).unwrap();
+        select_subtitle_for_extraction(&inspected, "Show - 01", out, Some(&parsed), None).unwrap();
     assert_eq!(tid, 2);
     assert_eq!(path, out.join("Show - 01_EP01_eng_track2.ass"));
 
-    let (tid, path) = select_subtitle_for_extraction(&inspected, "Extras", out, None).unwrap();
+    let (tid, path) =
+        select_subtitle_for_extraction(&inspected, "Extras", out, None, None).unwrap();
     assert_eq!(tid, 2);
     assert_eq!(path, out.join("Extras_eng_track2.ass"));
+}
+
+#[test]
+fn preferred_extract_ignores_srt_and_keeps_the_matching_ssa_region() {
+    let subtitle = |id, codec: &str, lang: &str| MkvTrack {
+        id: Some(id),
+        properties: TrackProperties {
+            codec_id: Some(codec.into()),
+            language_ietf: Some(lang.into()),
+            ..Default::default()
+        },
+        ..ass_subtitle_track()
+    };
+    let inspected = inspected(vec![
+        video_track(),
+        subtitle(1, "S_TEXT/UTF8", "en"),
+        subtitle(2, "S_TEXT/ASS", "id"),
+        subtitle(3, "S_TEXT/SSA", "en-GB"),
+    ]);
+    let out = Path::new("/out");
+    let selected = select_subtitle_for_extraction(&inspected, "Show - 01", out, None, Some("eng"));
+    assert_eq!(selected, Some((3, out.join("Show - 01_en-GB_track3.ass"))));
 }
 
 fn font_attachment(id: u32, name: &str) -> MkvAttachment {
@@ -246,7 +272,7 @@ async fn extract_fonts(fonts: &[MkvAttachment], content: &'static [u8]) -> Extra
         attachments: fonts.to_vec(),
         chapters: vec![],
     });
-    extract_mkv_file(&mkv_path, &inspected, &font_mgr, None, None, &runner)
+    extract_mkv_file(&mkv_path, &inspected, &font_mgr, None, None, None, &runner)
         .await
         .unwrap()
 }
@@ -360,7 +386,7 @@ async fn test_extract_mkv_file_promotes_chapters_cover_and_fonts_when_subtitle_p
     )
     .side_effect(|args| stage_extract_outputs(args, &[12]))]);
 
-    let err = extract_mkv_file(&mkv_path, &inspected, &font_mgr, None, None, &runner)
+    let err = extract_mkv_file(&mkv_path, &inspected, &font_mgr, None, None, None, &runner)
         .await
         .unwrap_err();
 

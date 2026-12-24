@@ -89,6 +89,16 @@ The Windows MKVToolNix installer does not add itself to `PATH`: add `C:\Program 
 
 ## Desktop app
 
+On first launch, including after an upgrade, choose your languages or select **Use defaults**. You can edit them later in **Settings → Language Preferences** in either mode, without rescanning.
+
+- **Video language tag** labels the first video track in the new MKV. **Keep original** leaves its tag alone (tracks with no language tag use Matroska’s `eng` default). The source file and video stream stay intact.
+- **Audio language** prefers a matching soundtrack in Remux. **Automatic** favors Japanese.
+- **Subtitle language** applies to both modes. **Automatic** favors the usual source and format first. Choosing Indonesian explicitly lets an embedded Indonesian track beat an English file beside the video. Extract considers only embedded ASS and SSA tracks.
+
+Regional tags count as matches for their primary language. If a preference is unavailable, the inspector shows which language will be used instead. A manually assigned subtitle always takes priority and keeps its own tag, which starts from its file name, then your subtitle preference. Use **Custom** for a regional tag such as `pt-BR`.
+
+Preferences are locked during a batch. The CLI always uses Automatic and keeps the original video tag.
+
 1. Pick **Remux** or **Extract** under **Pipeline** in the sidebar.
 2. Click **Open folder…** and choose the release folder. The app scans it, including subfolders, and lists every episode, grouped by folder.
 3. Tick the episodes to process. The arrows on a row change the order they run in.
@@ -198,11 +208,13 @@ A Track Assignment tells the tool which subtitle file to use for one episode. `-
 
 ## How files are chosen
 
-This section describes Remux. Extract reads only what is inside each video: the best embedded ASS or SSA subtitle (ranked by format and language as below), the chapters, the cover, and the fonts.
+Extract reads only embedded ASS or SSA subtitles, chapters, cover art, and fonts. With **Automatic**, Extract prefers ASS over SSA, then ranks by language. With an explicit subtitle preference, a matching SSA track beats an ASS track in another language. Format breaks ties and takes priority again if no language matches.
+
+The rules below describe Remux.
 
 ### Subtitles
 
-For each episode, the first source that has a match wins:
+With **Automatic**, Remux takes the first source that has a match. With an explicit subtitle language, Remux checks all eligible automatic sources for that language first, using the same order for ties and fallback.
 
 1. A manual Track Assignment.
 2. An external subtitle in the video's own folder.
@@ -210,13 +222,13 @@ For each episode, the first source that has a match wins:
 4. An external subtitle in the nearest parent folder (up to `--input-dir`).
 5. An external subtitle in `--assets-dir`.
 
-The source order beats language: an English `.ass` next to the video wins over an embedded Indonesian track. External files match by episode identity parsed from the file name (`S01E02`, `- 02`, `[02]`, `EP02`, `第02話`, OVA and specials, fractional episodes such as `12.5`). Within one folder, a file of the video's known season beats one with no season; a nearer folder still wins first. An episode with no matching subtitle is skipped.
+Under Automatic, an English `.ass` next to the video wins over an embedded Indonesian track. External files match by episode identity parsed from the file name (`S01E02`, `- 02`, `[02]`, `EP02`, `第02話`, OVA and specials, fractional episodes such as `12.5`). Within one folder, a file of the video's known season beats one with no season; a nearer folder still wins first. An episode with no matching subtitle is skipped.
 
-Within one source, any ASS subtitle beats any other format (SSA included). Within one format, subtitles rank by language: Indonesian, then undetermined (`und`), then English, then others. Ties go to names that mark dialogue (`Full`, `Dialogue`, `Main`, and similar).
+Under Automatic, within one source, any ASS subtitle beats any other format (SSA included). Within one format, subtitles rank by language: Indonesian, then undetermined (`und`), then English, then others. Ties go to names that mark dialogue (`Full`, `Dialogue`, `Main`, and similar).
 
 ### Audio
 
-One audio track is kept. Japanese is preferred, then undetermined language (`und`), then any stereo track. Within Japanese and `und`, a stereo track named as dialogue comes first, then any stereo track, then any layout. Remaining ties go to the earliest track. Tracks named like commentary or audio description are used only when every track looks like one. A FLAC track is transcoded to Opus; other codecs are copied.
+Remux keeps one audio track. With Automatic, Japanese is preferred, then undetermined language (`und`), then any stereo track. Within Japanese and `und`, a stereo track named as dialogue comes first, then any stereo track, then any layout. Remaining ties go to the earliest track. A track flagged or named as commentary or audio description is eligible only if no regular audio exists, even with an explicit language choice. A FLAC track is transcoded to Opus; other codecs are copied.
 
 ### Chapters and covers
 

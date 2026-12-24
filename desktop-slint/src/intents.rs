@@ -2,7 +2,7 @@
 
 use crate::inspector::{typed_fields, write_form, SUBTITLE_FILTER};
 use crate::publisher::SlintPublisher;
-use crate::{jobs, settings};
+use crate::{jobs, languages, settings};
 use mkv_anime_batch_ui::{App, Mode};
 use mkv_core::pipeline::PipelineMode;
 use mkv_desktop_core::actor::{CoreHandle, Intent};
@@ -64,7 +64,8 @@ impl Intents {
 
 fn assign_subtitle(send: &Intents, app: &App, path: &str) {
     let inspector = app.get_remux_inspector();
-    if !inspector.shown || app.get_busy() {
+    if !inspector.shown || app.get_remux_head().selection_locked {
+        write_form(app, &inspector);
         return;
     }
     let id = inspector.id.to_string();
@@ -197,7 +198,7 @@ pub(crate) fn wire(
             assign_subtitle(&s, &app, &value);
             return;
         }
-        if app.get_busy() || dialog.swap(true, Ordering::Relaxed) {
+        if app.get_remux_head().selection_locked || dialog.swap(true, Ordering::Relaxed) {
             write_form(&app, &app.get_remux_inspector());
             return;
         }
@@ -230,20 +231,13 @@ pub(crate) fn wire(
     });
 
     let (s, shown) = (intents.clone(), app.as_weak());
-    app.on_choose_language(move |_| {
-        if let Some(app) = shown.upgrade() {
-            let insp = app.get_remux_inspector();
-            if insp.assigned {
-                assign_subtitle(&s, &app, &insp.asset_path);
-            }
-        }
-    });
-
-    let (s, shown) = (intents.clone(), app.as_weak());
     app.on_subtitle_options_changed(move || {
         if let Some(app) = shown.upgrade() {
             let insp = app.get_remux_inspector();
             if insp.assigned {
+                if app.get_sub_language() != "custom" {
+                    app.set_sub_custom(Default::default());
+                }
                 assign_subtitle(&s, &app, &insp.asset_path);
             }
         }
@@ -251,5 +245,6 @@ pub(crate) fn wire(
 
     settings::wire(app, intents.clone(), dialog_open);
     jobs::wire(app, intents.clone());
+    languages::wire(app, intents.clone());
     intents
 }

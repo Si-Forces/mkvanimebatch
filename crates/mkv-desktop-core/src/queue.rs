@@ -6,7 +6,8 @@ use crate::presentation::{
     Bucket, Tone,
 };
 use crate::snapshot::{ItemSnapshot, ItemStatus, JobSnapshot};
-use mkv_core::assets::{MatchedSubtitles, SubIndex};
+use mkv_core::assets::{AssetsSubtitles, MatchedSubtitles, SubIndex};
+use mkv_core::language::{canonical, LanguagePreferences};
 use mkv_core::manifest::{InspectionManifest, ManifestItem};
 use mkv_core::request::TrackAssignment;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -31,7 +32,7 @@ pub struct Row {
     pub label: String,
     pub tone: Tone,
     pub meta: String,
-    pub meta_error: bool,
+    pub meta_tone: Tone,
     pub bucket: Option<Bucket>,
 }
 
@@ -50,7 +51,7 @@ impl Row {
             label: "Queued".into(),
             tone: Tone::Mute,
             meta: String::new(),
-            meta_error: false,
+            meta_tone: Tone::Mute,
             bucket: Some(Bucket::Todo),
         }
     }
@@ -68,6 +69,10 @@ pub struct Queue {
     manifest: Option<InspectionManifest>,
     directory: Option<DirectoryIdentity>,
     index: HashMap<String, usize>,
+    languages: LanguagePreferences,
+    sub_index: SubIndex,
+    /// None while the assets directory is being read.
+    assets: Option<AssetsSubtitles>,
     matched_subs: Vec<MatchedSubtitles>,
     selected: HashSet<String>,
     order: Vec<String>,
@@ -152,30 +157,65 @@ impl Queue {
             self.index = index;
             self.assignments.clear();
         }
-        let sub_indices: HashMap<&str, SubIndex> = manifest
-            .subtitle_candidates
-            .iter()
-            .filter(|(release, candidates)| !release.is_empty() && !candidates.is_empty())
-            .map(|(release, candidates)| (release.as_str(), SubIndex::from_candidates(candidates)))
-            .collect();
-        // Even releases without external subtitles need the video's episode classification.
-        let empty_index = SubIndex::new();
-        self.matched_subs = manifest
-            .items
-            .iter()
-            .map(|item| {
-                sub_indices
-                    .get(item.release.as_str())
-                    .unwrap_or(&empty_index)
-                    .match_episode(&item.name, &item.release)
-            })
-            .collect();
+        // Releases can share the same ancestor subtitles.
+        let mut seen = HashSet::new();
+        let candidates = manifest.subtitle_candidates.values().flatten();
+        self.sub_index = SubIndex::from_candidates(candidates.filter(|path| seen.insert(*path)));
         self.manifest = Some(manifest);
         self.directory = Some(directory);
+        self.refresh();
+    }
+
+    pub(crate) fn releases(&self) -> HashSet<String> {
+        let items = self.manifest.iter().flat_map(|manifest| &manifest.items);
+        items.map(|item| item.release.clone()).collect()
+    }
+
+    pub(crate) fn set_languages(&mut self, languages: &LanguagePreferences) {
+        self.languages.clone_from(languages);
+        self.refresh();
+    }
+
+    pub(crate) fn set_assets(&mut self, assets: Option<AssetsSubtitles>) {
+        self.assets = assets;
+        self.refresh();
+    }
+
+    /// Selects each item's audio and subtitle again from what the scan already found.
+    fn refresh(&mut self) {
+        let Some(manifest) = &mut self.manifest else {
+            return;
+        };
+        let preferred = self.languages.subtitle.as_deref();
+        let select = |item: &mut ManifestItem| {
+            let meta = &mut item.metadata;
+            if !meta.audio_tracks.is_empty() {
+                meta.selected_audio = meta.select_audio(self.languages.audio.as_deref());
+            }
+            let assets = self.assets.as_ref().and_then(|all| all.get(&item.release));
+            let mut subs = self.sub_index.match_episode(
+                &item.name,
+                &item.release,
+                &meta.subtitle_tracks,
+                assets.map(AsRef::as_ref),
+                preferred,
+            );
+            subs.pending = self.assets.is_none();
+            // Assets rank last, so they can only replace a missing or non-matching winner.
+            let settled = subs
+                .selected()
+                .is_some_and(|best| preferred.is_none() || canonical(&best.language) == preferred);
+            subs.withheld = item.inspection_error.is_some() || (subs.pending && !settled);
+            subs
+        };
+        self.matched_subs = manifest.items.iter_mut().map(select).collect();
     }
 
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            languages: std::mem::take(&mut self.languages),
+            ..Self::default()
+        };
     }
 
     pub fn set_selected(&mut self, id: &str, selected: bool) -> bool {
@@ -238,32 +278,20 @@ impl Queue {
             .map(|id| {
                 let selected = self.selected.contains(id);
                 let base = self.entry_with_subtitles(id).map(|(entry, subs)| {
-                    let (meta, meta_error) = match entry.inspection_error.as_deref() {
+                    let (meta, meta_tone) = match entry.inspection_error.as_deref() {
                         Some(error) if !error.is_empty() => {
-                            (format!("Inspection failed: {error}"), true)
+                            (format!("Inspection failed: {error}"), Tone::Err)
                         }
-                        _ => {
-                            let assignment = self
-                                .assignments
-                                .get(id)
-                                .map(|a| a.asset_path.to_string_lossy());
-                            let meta = inspected_meta(
-                                inputs.remux,
-                                &entry.metadata,
-                                subs,
-                                assignment.as_deref(),
-                                &inputs.bitrate,
-                                &inputs.assets_dir,
-                            );
-                            (meta, false)
-                        }
+                        _ => inspected_meta(
+                            inputs.remux,
+                            &entry.metadata,
+                            subs,
+                            self.assignments.contains_key(id),
+                            &inputs.bitrate,
+                            self.languages.subtitle.as_deref(),
+                        ),
                     };
-                    (
-                        entry.name.as_str(),
-                        entry.release.as_str(),
-                        meta,
-                        meta_error,
-                    )
+                    (entry.name.as_str(), entry.release.as_str(), meta, meta_tone)
                 });
                 present(id, true, selected, base, job_item(id), now)
             })
@@ -284,7 +312,7 @@ fn present(
     id: &str,
     in_manifest: bool,
     selected: bool,
-    base: Option<(&str, &str, String, bool)>,
+    base: Option<(&str, &str, String, Tone)>,
     item: Option<&ItemSnapshot>,
     now: Instant,
 ) -> Row {
@@ -298,17 +326,15 @@ fn present(
     let duration_sec = item.and_then(|i| i.duration_sec);
     let reason = item.and_then(|i| i.reason.as_deref());
     let error = item.and_then(|i| i.error.as_deref());
-    let (name, release, base_meta, base_error) = match base {
-        Some((name, release, meta, meta_error)) => (name, release, Some(meta), meta_error),
-        None => (item.map_or(id, |i| i.file.as_str()), "", None, false),
+    let failed = status == ItemStatus::Error;
+    let (name, release, base_meta, base_tone) = match base {
+        Some((name, release, meta, tone)) => (name, release, Some(meta), tone),
+        None => (item.map_or(id, |i| i.file.as_str()), "", None, Tone::Mute),
     };
-    let (meta, meta_error) = match base_meta {
-        Some(_) if status == ItemStatus::Error => (failed_meta(error), true),
-        Some(meta) => (one_line(&meta), base_error),
-        None => (
-            job_only_meta(status, duration_sec, reason, error),
-            status == ItemStatus::Error,
-        ),
+    let meta = match base_meta {
+        Some(_) if failed => failed_meta(error),
+        Some(meta) => one_line(&meta),
+        None => job_only_meta(status, duration_sec, reason, error),
     };
     Row {
         id: id.into(),
@@ -322,7 +348,7 @@ fn present(
         label: status_label(status, progress, elapsed, duration_sec),
         tone: status_tone(status),
         meta,
-        meta_error,
+        meta_tone: if failed { Tone::Err } else { base_tone },
         bucket: bucket(status, selected),
     }
 }

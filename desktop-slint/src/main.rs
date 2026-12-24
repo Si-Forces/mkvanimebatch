@@ -7,6 +7,8 @@ mod diagnostics;
 mod inspector;
 mod intents;
 mod jobs;
+mod languages;
+mod preferences;
 mod publisher;
 mod queue;
 mod renderer;
@@ -96,7 +98,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     let core = Core::spawn(
         runtime.handle().clone(),
         publisher.clone(),
-        Ports::engine(Arc::clone(&scan), InspectCacheState::default(), job.clone()),
+        Ports::engine(
+            Arc::clone(&scan),
+            InspectCacheState::default(),
+            job.clone(),
+            preferences::store(renderer::config_dir()),
+        ),
     );
     run_log::wire(&app, &publisher, run_log::system_clipboard());
     let intents = intents::wire(

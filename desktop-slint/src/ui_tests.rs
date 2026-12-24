@@ -3,9 +3,10 @@
 
 use crate::appearance;
 use crate::intents;
+use crate::preferences;
 use crate::publisher::{install_models, SlintPublisher};
 use crate::run_log;
-use mkv_anime_batch_ui::{App, Mode, QueueFilter, Sheet, StatusTone, Theme};
+use mkv_anime_batch_ui::{App, Languages, Mode, QueueFilter, Sheet, StatusTone, Theme};
 use mkv_core::item_id::ItemId;
 use mkv_core::manifest::{InspectionManifest, InspectionMetadata, ManifestItem};
 use mkv_core::pipeline::PipelineMode;
@@ -14,7 +15,9 @@ use mkv_desktop_core::actor::{ActorSink, Core, CoreHandle, Intent, Ports, ScanVi
 use mkv_desktop_core::control::{Launcher, StopTarget};
 use mkv_desktop_core::inspection::Inspector;
 use mkv_desktop_core::job::{DirectoryIdentity, JobDone, JobSink, JobStarted};
+use mkv_desktop_core::language::LanguageStore;
 use mkv_desktop_core::telemetry::{Sampler, TelemetryData};
+use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model};
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -117,6 +120,18 @@ fn harness(
     launcher: FakeLauncher,
 ) -> (tokio::runtime::Runtime, App, CoreHandle, SlintPublisher) {
     i_slint_backend_testing::init_no_event_loop();
+    let languages = LanguageStore {
+        loaded: Ok(Some(Default::default())),
+        save: Box::new(|_| Ok(())),
+    };
+    harness_with(inspector, launcher, languages)
+}
+
+fn harness_with(
+    inspector: FakeInspector,
+    launcher: FakeLauncher,
+    languages: LanguageStore,
+) -> (tokio::runtime::Runtime, App, CoreHandle, SlintPublisher) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -131,10 +146,21 @@ fn harness(
             inspector,
             launcher,
             sampler: NoSamples,
+            languages,
         },
     );
     let _ = intents::wire(&app, core.clone(), rt.handle().clone(), publisher.clone());
     (rt, app, core, publisher)
+}
+
+fn press(app: &App, keys: &[Key]) {
+    for key in keys {
+        let text: slint::SharedString = (*key).into();
+        app.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
 }
 
 #[test]
@@ -271,23 +297,14 @@ fn confirm_dialog_and_log_copy_work_end_to_end() {
 
     // Clear cache opens confirm dialog with the keyboard in it: Enter on the focused Cancel
     // closes it; Tab then Enter confirms, which clears cache and writes a log line.
-    let press = |keys: &[slint::platform::Key]| {
-        for key in keys {
-            let text: slint::SharedString = (*key).into();
-            app.window()
-                .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
-            app.window()
-                .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
-        }
-    };
     app.set_mode(Mode::Extract);
     app.show().unwrap();
     app.global::<Sheet>().invoke_clear_cache();
     assert!(app.get_dialog_open());
-    press(&[slint::platform::Key::Return]);
+    press(&app, &[Key::Return]);
     assert!(!app.get_dialog_open());
     app.global::<Sheet>().invoke_clear_cache();
-    press(&[slint::platform::Key::Tab, slint::platform::Key::Return]);
+    press(&app, &[Key::Tab, Key::Return]);
     assert!(!app.get_dialog_open());
     rt.block_on(async {
         for _ in 0..100 {
@@ -325,3 +342,5 @@ fn theme_toggle_flips_dark_and_persists_choice() {
     assert!(app.global::<Theme>().get_dark());
     assert_eq!(appearance::load_dark(dir.path()), Some(true));
 }
+
+mod languages;

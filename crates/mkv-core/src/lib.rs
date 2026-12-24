@@ -13,6 +13,7 @@ pub mod extract;
 pub mod fonts;
 mod inspect;
 pub mod item_id;
+pub mod language;
 pub mod log_line;
 pub mod manifest;
 pub mod media_tool;
