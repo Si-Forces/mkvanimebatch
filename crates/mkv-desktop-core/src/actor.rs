@@ -399,7 +399,7 @@ impl ModeState {
             crumbs: list_crumbs(header_dir),
             count_text: count_text(&self.scan, &rows, batch.as_ref()),
             clock: batch_clock(batch.as_ref()),
-            progress: progress_segments(&rows, batch.as_ref()),
+            progress: progress_segments(&rows),
             filters: filter_counts(&rows),
             selected_count: rows.iter().filter(|row| row.selected).count(),
             total_count: rows.len(),

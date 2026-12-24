@@ -10,10 +10,10 @@ Queue rows needed accurate streaming progress, live elapsed timers without per-r
 
 ## Decision
 
-1. **Hybrid Status Ring Progress**:
+1. **Hybrid Status Progress**:
    - Active items start with an indeterminate spinning ring while probing or transcoding.
-   - On the first finite `JobEvent::ItemProgress`, the ring switches to determinate fill driven by stream progress.
-   - On `JobEvent::ItemComplete`, the ring settles to the terminal outcome (green done, red failed, muted skipped/cancelled/planned).
+   - On the first finite `JobEvent::ItemProgress`, a determinate bar under the row text replaces the ring, driven by stream progress.
+   - On `JobEvent::ItemComplete`, the row settles to the terminal outcome (green tick done, red cross failed, muted skipped/cancelled/planned).
 
 2. **Centralized 1 Hz Tick in Desktop Core**:
    - `mkv-desktop-core` advances live elapsed row labels and the bottom-bar batch clock on its 1 Hz busy timer while the window is visible (pausing when hidden or idle), avoiding per-row UI timers and synthetic engine IPC ticks.

@@ -96,14 +96,13 @@ pub(crate) fn limits() -> SheetLimits {
 fn map_presets(draft: &SettingsDraft) -> Vec<PresetItem> {
     let active = draft.preset.as_deref().unwrap_or_default();
     let bitrate = draft.bitrate.as_deref().unwrap_or_default();
-    let complexity = draft.complexity.as_deref().unwrap_or_default();
     get_preset_profiles()
         .into_iter()
         .map(|p| {
             let sub = if p.id == "custom" {
-                format!("Opus {bitrate} · C{complexity}")
+                bitrate
             } else {
-                format!("Opus {} · C{}", p.bitrate, p.complexity)
+                &p.bitrate
             };
             PresetItem {
                 active: p.id == active,

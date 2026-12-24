@@ -1,29 +1,11 @@
-// Episode queue pane: header, filter chips, virtualized episode rows, and status cards.
+// Episode queue pane: header, filter tabs, virtualized episode rows, and status cards.
 import { ListView } from "std-widgets.slint";
 import { CapButton } from "jobs.slint";
+import { QueueRow, RowMark, RowTone } from "types.slint";
 import { Caption, ClickArea, Surface, Theme } from "theme.slint";
 
 export enum Mode { remux, extract }
 export enum QueueFilter { all, todo, done, failed }
-export enum RowTone { info, ok, warn, err, mute }
-export enum RowMark { none, ring, spin, ok, err }
-
-export struct QueueRow {
-    id: string,
-    num: string,
-    name: string,
-    meta: string,
-    meta-tone: RowTone,
-    label: string,
-    tone: RowTone,
-    mark: RowMark,
-    progress: float,
-    selected: bool,
-    shown: bool,
-    head: string,
-    head-count: int,
-    opens: bool,
-}
 
 export struct QueueHead {
     title: string,
@@ -53,9 +35,6 @@ global Spin {
 }
 
 component Ring inherits Rectangle {
-    in property <float> progress;
-    in property <bool> spinning;
-    property <angle> end: spinning ? 90deg : clamp(progress, 0.5, 99.9) / 100 * 360deg;
     width: 20px;
     height: 20px;
 
@@ -75,14 +54,13 @@ component Ring inherits Rectangle {
         stroke: Theme.info;
         stroke-width: 3px;
         stroke-line-cap: round;
-        transform-rotation: root.spinning ? Spin.turn : 0deg;
+        transform-rotation: Spin.turn;
         MoveTo { x: 10; y: 2; }
         ArcTo {
-            x: 10 + 8 * Math.sin(root.end);
-            y: 10 - 8 * Math.cos(root.end);
+            x: 18;
+            y: 10;
             radius-x: 8;
             radius-y: 8;
-            large-arc: root.end > 180deg;
             sweep: true;
         }
     }
@@ -160,31 +138,26 @@ component GroupHead inherits Rectangle {
     in property <int> count;
 
     height: 34px;
-    border-bottom-left-radius: 10px;
-    border-bottom-right-radius: 10px;
-    background: Theme.head;
 
     HorizontalLayout {
-        padding-top: 12px;
-        padding-bottom: 6px;
-        padding-left: 8px;
-        padding-right: 8px;
-        Caption {
+        padding-top: 10px;
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 8px;
+        Text {
             text: root.text;
             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-            color: Theme.mute;
-            font-weight: 600;
-            letter-spacing: 0.66px;
+            color: Theme.fg;
+            font-weight: 650;
             vertical-alignment: center;
             overflow: elide;
-            horizontal-stretch: 1;
         }
         Caption {
             text: root.count;
             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.mute;
-            font-weight: 600;
             vertical-alignment: center;
+            horizontal-stretch: 1;
         }
     }
 }
@@ -224,10 +197,24 @@ component EpRow inherits Rectangle {
         height: 52px;
 
         Rectangle {
-            border-radius: 10px;
-            background: root.inspected ? Theme.accent-soft : body.has-hover ? Theme.hover : transparent;
-            border-width: root.inspected ? 1px : 0px;
-            border-color: Theme.accent-ring;
+            border-radius: 8px;
+            background: root.inspected ? Theme.sel : body.has-hover ? Theme.hover : transparent;
+        }
+
+        // Encode progress, under the text it belongs to.
+        if root.item.mark == RowMark.bar: Rectangle {
+            x: 84px;
+            y: parent.height - 5px;
+            width: parent.width - 96px;
+            height: 2px;
+            border-radius: 1px;
+            background: Theme.info-soft;
+            Rectangle {
+                x: 0;
+                width: parent.width * clamp(root.item.progress, 0, 100) / 100;
+                border-radius: 1px;
+                background: Theme.info;
+            }
         }
 
         HorizontalLayout {
@@ -241,10 +228,10 @@ component EpRow inherits Rectangle {
                     width: 16px;
                     height: 16px;
                     border-radius: 4px;
-                    background: root.item.selected ? Theme.accent : Theme.field;
-                    border-width: root.item.selected ? 0px : 1.5px;
+                    background: !root.item.selected ? transparent : root.locked ? Theme.sel : Theme.accent;
+                    border-width: root.item.selected ? 0px : 1px;
                     border-color: Theme.mute;
-                    opacity: root.locked ? Theme.disabled-opacity : 1;
+                    opacity: root.locked && !root.item.selected ? 0.5 : 1;
                     enabled: !root.locked;
                     accessible-role: checkbox;
                     accessible-checkable: true;
@@ -259,7 +246,7 @@ component EpRow inherits Rectangle {
                         height: 10px;
                         fit: preserve;
                         commands: "M 1.5 5.2 L 4 7.7 L 8.5 2.5";
-                        stroke: Theme.accent-fg;
+                        stroke: root.locked ? Theme.mute : Theme.accent-fg;
                         stroke-width: 1.8px;
                         stroke-line-cap: round;
                         stroke-line-join: round;
@@ -284,8 +271,8 @@ component EpRow inherits Rectangle {
                         wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                         color: root.episode-color;
                         font-family: "Unbounded";
-                        font-size: 15px;
-                        font-weight: 700;
+                        font-size: 14px;
+                        font-weight: 600;
                         letter-spacing: -0.34px;
                         vertical-alignment: center;
                         accessible-role: none;
@@ -308,7 +295,7 @@ component EpRow inherits Rectangle {
                             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                             color: root.item.meta-tone == RowTone.err ? Theme.err
                                 : root.item.meta-tone == RowTone.warn ? Theme.warn
-                                : root.item.selected ? Theme.path : Theme.mute;
+                                : Theme.mute;
                             overflow: elide;
                             accessible-role: none;
                         }
@@ -321,12 +308,9 @@ component EpRow inherits Rectangle {
                 max-width: 150px;
                 spacing: 8px;
                 alignment: end;
-                if root.item.mark == RowMark.ring || root.item.mark == RowMark.spin: VerticalLayout {
+                if root.item.mark == RowMark.spin: VerticalLayout {
                     alignment: center;
-                    Ring {
-                        progress: root.item.progress;
-                        spinning: root.item.mark == RowMark.spin;
-                    }
+                    Ring { }
                 }
                 if root.item.mark == RowMark.ok || root.item.mark == RowMark.err: VerticalLayout {
                     alignment: center;
@@ -339,7 +323,9 @@ component EpRow inherits Rectangle {
                     min-width: min(self.preferred-width, 120px);
                     text: root.item.label;
                     wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                    color: root.tone-color;
+                    // A finished row steps back: its tick is green, its text is not.
+                    color: root.item.tone == RowTone.ok ? Theme.mute : root.tone-color;
+                    font-weight: root.item.tone == RowTone.info || root.item.tone == RowTone.err ? 600 : 450;
                     vertical-alignment: center;
                     overflow: elide;
                 }
@@ -364,38 +350,41 @@ component EpRow inherits Rectangle {
     }
 }
 
-component Chip inherits ClickArea {
+component FilterTab inherits ClickArea {
     in property <string> label;
     in property <int> count;
     in property <bool> on;
+    in property <color> count-color: Theme.mute;
 
-    height: 28px;
-    width: content.preferred-width + 18px;
-    border-radius: 8px;
-    background: on ? Theme.accent : self.hovered ? Theme.hover : Theme.field;
-    border-width: 1px;
-    border-color: on ? Theme.accent : self.hovered ? Theme.accent-ring : Theme.sep;
+    height: 26px;
+    min-width: content.preferred-width + 8px;
+    preferred-width: content.preferred-width + 20px;
+    border-radius: 5px;
+    background: on ? (Theme.dark ? Theme.sel : #ffffff) : self.hovered ? Theme.hover : transparent;
+    drop-shadow-blur: on && !Theme.dark ? 3px : 0px;
+    drop-shadow-offset-y: on && !Theme.dark ? 1px : 0px;
+    drop-shadow-color: on && !Theme.dark ? #1f345030 : transparent;
     accessible-role: radio-button;
     accessible-checkable: true;
     accessible-checked: on;
     accessible-label: label + " " + count;
 
     content := HorizontalLayout {
-        x: 9px;
+        x: (parent.width - self.width) / 2;
         width: self.preferred-width;
-        spacing: 4px;
+        spacing: 5px;
         Caption {
             text: root.label;
             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-            color: root.on ? Theme.accent-fg : Theme.mute;
-            font-weight: 500;
+            color: root.on ? Theme.fg : Theme.mute;
+            font-weight: root.on ? 600 : 500;
             vertical-alignment: center;
             accessible-role: none;
         }
         Caption {
             text: root.count;
             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-            color: root.on ? Theme.accent-fg : Theme.mute;
+            color: root.count-color;
             font-weight: 500;
             vertical-alignment: center;
             accessible-role: none;
@@ -408,13 +397,13 @@ export component LinkButton inherits ClickArea {
     width: label.preferred-width + 8px;
     height: 26px;
     border-radius: 6px;
-    background: self.enabled && self.hovered ? Theme.accent-soft : transparent;
+    background: self.enabled && self.hovered ? Theme.hover : transparent;
     accessible-label: text;
 
     label := Caption {
         text: root.text;
         wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-        color: Theme.accent;
+        color: root.hovered ? Theme.accent : Theme.path;
         opacity: root.enabled ? 1 : Theme.disabled-opacity;
         font-weight: 600;
         horizontal-alignment: center;
@@ -451,11 +440,11 @@ export component QueuePane inherits Rectangle {
             vertical-stretch: 0;
             padding-left: 20px;
             padding-right: 20px;
-            padding-top: 16px;
+            padding-top: 14px;
             padding-bottom: 12px;
-            spacing: 10px;
+            spacing: 4px;
 
-            Text {
+            if root.head.title != "": Text {
                 text: root.head.title;
                 color: Theme.fg;
                 font-size: 20px;
@@ -467,41 +456,61 @@ export component QueuePane inherits Rectangle {
             if root.head.crumbs != "": Caption {
                 text: root.head.crumbs;
                 wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                color: Theme.path;
+                color: Theme.mute;
                 overflow: elide;
             }
 
             if !root.head.card-shown: FlexboxLayout {
+                padding-top: 6px;
                 spacing: 6px;
                 alignment: stretch;
                 cross-axis-alignment: center;
-                Chip {
-                    label: "All";
-                    count: root.counts.all;
-                    on: root.head.filter == QueueFilter.all;
-                    clicked => { root.set-filter(QueueFilter.all); }
-                }
-                Chip {
-                    label: "To do";
-                    count: root.counts.todo;
-                    on: root.head.filter == QueueFilter.todo;
-                    clicked => { root.set-filter(QueueFilter.todo); }
-                }
-                Chip {
-                    label: "Done";
-                    count: root.counts.done;
-                    on: root.head.filter == QueueFilter.done;
-                    clicked => { root.set-filter(QueueFilter.done); }
-                }
-                Chip {
-                    label: "Failed";
-                    count: root.counts.failed;
-                    on: root.head.filter == QueueFilter.failed;
-                    clicked => { root.set-filter(QueueFilter.failed); }
+                Rectangle {
+                    horizontal-stretch: 0;
+                    width: min(tabs.preferred-width, root.width - 40px);
+                    height: 30px;
+                    border-radius: 7px;
+                    background: Theme.dark ? #ffffff0c : #23426512;
+                    tabs := HorizontalLayout {
+                        padding: 2px;
+                        spacing: 1px;
+                        FilterTab {
+                            label: "All";
+                            count: root.counts.all;
+                            on: root.head.filter == QueueFilter.all;
+                            clicked => { root.set-filter(QueueFilter.all); }
+                        }
+                        FilterTab {
+                            label: "To do";
+                            count: root.counts.todo;
+                            on: root.head.filter == QueueFilter.todo;
+                            clicked => { root.set-filter(QueueFilter.todo); }
+                        }
+                        FilterTab {
+                            label: "Done";
+                            count: root.counts.done;
+                            on: root.head.filter == QueueFilter.done;
+                            clicked => { root.set-filter(QueueFilter.done); }
+                        }
+                        FilterTab {
+                            label: "Failed";
+                            count: root.counts.failed;
+                            count-color: root.counts.failed > 0 ? Theme.err : Theme.mute;
+                            on: root.head.filter == QueueFilter.failed;
+                            clicked => { root.set-filter(QueueFilter.failed); }
+                        }
+                    }
                 }
                 Rectangle { horizontal-stretch: 1; }
+                if root.busy: Caption {
+                    text: "Selection locked";
+                    color: Theme.mute;
+                    vertical-alignment: center;
+                }
                 if !root.head.selection-locked: HorizontalLayout {
-                    spacing: 6px;
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+                    spacing: 2px;
                     LinkButton {
                         text: "Select all";
                         clicked => { root.set-all-selected(true); }
@@ -511,12 +520,6 @@ export component QueuePane inherits Rectangle {
                         clicked => { root.set-all-selected(false); }
                     }
                 }
-            }
-
-            if !root.head.card-shown: Caption {
-                text: root.busy ? "Selection is locked while the batch runs." : "Tick to include. Click a row to inspect.";
-                color: Theme.mute;
-                wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
             }
         }
 
@@ -531,8 +534,8 @@ export component QueuePane inherits Rectangle {
             list := ListView {
                 accessible-label: "Episodes";
                 width: parent.width;
-                y: 8px;
-                height: parent.height - 8px;
+                y: 4px;
+                height: parent.height - 4px;
                 visible: !root.head.card-shown;
                 content-y <=> root.list-scroll;
                 for row in root.rows: EpRow {
@@ -555,7 +558,6 @@ export component QueuePane inherits Rectangle {
             }
 
             if root.head.card-shown: Rectangle {
-                background: @radial-gradient(ellipse 360px 240px at self.width / 2 self.height * 0.4, Theme.glow 0%, Theme.content 90%);
                 VerticalLayout {
                     width: min(300px, parent.width - 40px);
                     x: (parent.width - self.width) / 2;

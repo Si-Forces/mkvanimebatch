@@ -3,7 +3,7 @@
 use crate::job::DirectoryIdentity;
 use crate::presentation::{
     bucket, failed_meta, inspected_meta, job_only_meta, one_line, status_label, status_tone,
-    Bucket, Tone,
+    strip_cell, Bucket, StripCell, Tone,
 };
 use crate::snapshot::{ItemSnapshot, ItemStatus, JobSnapshot};
 use mkv_core::assets::{AssetsSubtitles, MatchedSubtitles, SubIndex};
@@ -34,6 +34,7 @@ pub struct Row {
     pub meta: String,
     pub meta_tone: Tone,
     pub bucket: Option<Bucket>,
+    pub cell: StripCell,
 }
 
 #[cfg(test)]
@@ -53,6 +54,7 @@ impl Row {
             meta: String::new(),
             meta_tone: Tone::Mute,
             bucket: Some(Bucket::Todo),
+            cell: StripCell::Queued,
         }
     }
 }
@@ -272,6 +274,7 @@ impl Queue {
     /// job-only participants not present in the manifest.
     pub fn rows(&self, job: Option<&JobSnapshot>, inputs: &MetaInputs, now: Instant) -> Vec<Row> {
         let job_item = |id: &str| job.and_then(|job| job.items.get(id));
+        let batched = job.is_some_and(JobSnapshot::has_batch);
         let mut rows: Vec<Row> = self
             .order
             .iter()
@@ -293,14 +296,14 @@ impl Queue {
                     };
                     (entry.name.as_str(), entry.release.as_str(), meta, meta_tone)
                 });
-                present(id, true, selected, base, job_item(id), now)
+                present(id, true, selected, base, job_item(id), batched, now)
             })
             .collect();
 
         if let Some(job) = job {
             for id in &job.ordered_item_ids {
                 if !self.index.contains_key(id) {
-                    rows.push(present(id, false, true, None, job_item(id), now));
+                    rows.push(present(id, false, true, None, job_item(id), batched, now));
                 }
             }
         }
@@ -314,6 +317,7 @@ fn present(
     selected: bool,
     base: Option<(&str, &str, String, Tone)>,
     item: Option<&ItemSnapshot>,
+    batched: bool,
     now: Instant,
 ) -> Row {
     let status = item.map_or(ItemStatus::Queued, |i| i.status);
@@ -350,6 +354,8 @@ fn present(
         meta,
         meta_tone: if failed { Tone::Err } else { base_tone },
         bucket: bucket(status, selected),
+        // Ticks choose the next batch; once one has run, its own episodes count.
+        cell: strip_cell(status, if batched { item.is_some() } else { selected }),
     }
 }
 
@@ -381,7 +387,9 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::manifest_of;
     use super::*;
-    use crate::snapshot::test_support::{batch_start, begun, item_start};
+    use crate::snapshot::test_support::{
+        batch_complete, batch_start, begun, item_complete, item_start,
+    };
 
     fn dir(path: &str) -> DirectoryIdentity {
         DirectoryIdentity::from_display_canonical(path)
@@ -424,12 +432,21 @@ mod tests {
     fn test_rows_overlay_job_snapshot_and_append_job_only_items() {
         let mut queue = Queue::default();
         queue.accept(manifest_of(&["ep1", "ep2"]), dir("/anime"));
+        let cells = |rows: &[Row]| rows.iter().map(|row| row.cell).collect::<Vec<_>>();
+        assert!(queue.set_selected("ep2", false));
+        let ticked = queue.rows(None, &MetaInputs::default(), Instant::now());
+        assert_eq!(cells(&ticked), [StripCell::Queued, StripCell::Off]);
+
         let mut snap = begun(1);
         snap.apply(&batch_start(&["ep1", "extra"]));
         snap.apply(&item_start("ep1"));
 
         let rows = queue.rows(Some(&snap), &MetaInputs::default(), Instant::now());
         assert_eq!(rows.len(), 3);
+        assert_eq!(
+            cells(&rows),
+            [StripCell::Live, StripCell::Off, StripCell::Queued]
+        );
         assert_eq!(
             (rows[0].id.as_str(), rows[0].status, rows[0].participant),
             ("ep1", ItemStatus::Processing, true)
@@ -445,6 +462,18 @@ mod tests {
                 rows[2].participant
             ),
             ("extra", false, true)
+        );
+
+        // The finished batch stays on the strip while the next one is ticked.
+        snap.apply(&item_complete("ep1", 1.0));
+        snap.apply(&item_complete("extra", 1.0));
+        snap.apply(&batch_complete(true, false));
+        assert!(queue.set_selected("ep1", false));
+        assert!(queue.set_selected("ep2", true));
+        let rows = queue.rows(Some(&snap), &MetaInputs::default(), Instant::now());
+        assert_eq!(
+            cells(&rows),
+            [StripCell::Done, StripCell::Off, StripCell::Done]
         );
     }
 }

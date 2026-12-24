@@ -28,4 +28,4 @@ Duplicating queue reduction, preflight logic, settings parsing, and presentation
    - **Telemetry & Heartbeat (`telemetry.rs`, `actor/timers.rs`)**: polls CPU/RAM/process disk write rate every 1 s while busy (also advancing row elapsed labels and the batch clock on that tick) and every 30 s while idle; paused when `ViewVisible(false)`.
 
 3. **Thin Host Boundary**:
-   - The native host calls `CoreHandle::dispatch(Intent)` directly in-process and renders `ViewState` / `LogBatch`. Views keep only UI-local state (active filter chip, open drawers/sheets/dialogs, theme).
+   - The native host calls `CoreHandle::dispatch(Intent)` directly in-process and renders `ViewState` / `LogBatch`. Views keep only UI-local state (active filter tab, open drawers/sheets/dialogs, theme).

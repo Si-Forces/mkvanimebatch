@@ -8,7 +8,7 @@ use crate::snapshot::{BatchStatus, ItemStatus, JobSnapshot};
 use mkv_core::assets::{MatchedSubtitles, SubtitleMatch};
 use mkv_core::domain::lang_label;
 use mkv_core::language::canonical;
-use mkv_core::manifest::{subtitle_format, AudioSelection, InspectionMetadata};
+use mkv_core::manifest::{subtitle_format, AudioSelection, InspectionMetadata, SelectedAudio};
 use mkv_core::pipeline::PipelineMode;
 use mkv_core::remux::{capped_opus_bitrate, is_flac_audio_codec};
 use mkv_core::request::EffectiveSettings;
@@ -175,9 +175,17 @@ pub(crate) fn inspected_meta(
 ) -> (String, Tone) {
     let fonts = meta.fonts_count.unwrap_or(0);
     if remux {
-        let audio = remux_audio_text(Some(meta), bitrate);
+        let audio = match &meta.selected_audio {
+            AudioSelection::Track(audio) => remux_codec_text(audio, bitrate),
+            _ => remux_audio_text(Some(meta), bitrate),
+        };
         let source = subtitle_source_text(subs, assigned);
-        return (format!("{audio} · {source} · {fonts} fonts"), Tone::Mute);
+        let tone = if subs.unnumbered && !assigned {
+            Tone::Warn
+        } else {
+            Tone::Mute
+        };
+        return (format!("{audio} · {source} · {fonts} fonts"), tone);
     }
     match extract_text(meta, subs, preferred_subtitle) {
         (text, warning) if warning.is_empty() => (format!("{text} · {fonts} fonts"), Tone::Mute),
@@ -268,20 +276,26 @@ pub fn remux_audio_text(meta: Option<&InspectionMetadata>, bitrate: &str) -> Str
     match &meta.selected_audio {
         AudioSelection::Unknown => "Unknown".into(),
         AudioSelection::NoAudio => "No audio".into(),
-        AudioSelection::Track(sel) => {
-            let language = language_text(&sel.language);
-            if !is_flac_audio_codec(&sel.codec) {
-                return format!("{} · passthrough · {language}", sel.label);
-            }
-            let bitrate = bitrate.trim();
-            if bitrate.is_empty() {
-                return format!("{} → Opus · {language}", sel.label);
-            }
-            let capped = capped_opus_bitrate(bitrate, sel.channels.unwrap_or(0));
-            let target = capped.as_deref().unwrap_or(bitrate);
-            format!("{} → Opus {target} · {language}", sel.label)
-        }
+        AudioSelection::Track(sel) => format!(
+            "{} · {}",
+            remux_codec_text(sel, bitrate),
+            language_text(&sel.language)
+        ),
     }
+}
+
+/// What Remux does with the selected audio track, without its language.
+fn remux_codec_text(audio: &SelectedAudio, bitrate: &str) -> String {
+    if !is_flac_audio_codec(&audio.codec) {
+        return format!("{} · passthrough", audio.label);
+    }
+    let bitrate = bitrate.trim();
+    if bitrate.is_empty() {
+        return format!("{} → Opus", audio.label);
+    }
+    let capped = capped_opus_bitrate(bitrate, audio.channels.unwrap_or(0));
+    let target = capped.as_deref().unwrap_or(bitrate);
+    format!("{} → Opus {target}", audio.label)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -380,11 +394,7 @@ fn subtitle_source_text(subs: &MatchedSubtitles, assigned: bool) -> String {
         _ if subs.unnumbered => "Needs assignment".into(),
         _ if subs.withheld => "Checking assets…".into(),
         None => "No subs".into(),
-        Some(best) => format!(
-            "{} · {}",
-            RUNGS[rung_of(best)].2,
-            language_text(&best.language)
-        ),
+        Some(best) => format!("{}, {}", RUNGS[rung_of(best)].2, lang_label(&best.language)),
     }
 }
 
@@ -395,7 +405,7 @@ pub struct Batch {
 }
 
 pub fn batch(job: &JobSnapshot, started_at: Instant, now: Instant) -> Option<Batch> {
-    (!job.ordered_item_ids.is_empty()).then(|| Batch {
+    job.has_batch().then(|| Batch {
         status: job.status,
         elapsed: now.saturating_duration_since(started_at),
     })
@@ -459,23 +469,43 @@ pub struct Progress {
     pub live: f64,
 }
 
-pub fn progress_segments(rows: &[Row], batch: Option<&Batch>) -> Progress {
+/// An episode's cell in the bottom bar's strip. `Off` episodes are not counted in the batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripCell {
+    Off,
+    Queued,
+    Live,
+    Done,
+    Skipped,
+    Failed,
+}
+
+pub(crate) fn strip_cell(status: ItemStatus, counted: bool) -> StripCell {
+    if !counted {
+        return StripCell::Off;
+    }
+    match status {
+        ItemStatus::Queued => StripCell::Queued,
+        ItemStatus::Processing => StripCell::Live,
+        ItemStatus::Completed | ItemStatus::Planned => StripCell::Done,
+        ItemStatus::Skipped | ItemStatus::Cancelled => StripCell::Skipped,
+        ItemStatus::Error => StripCell::Failed,
+    }
+}
+
+pub fn progress_segments(rows: &[Row]) -> Progress {
     let mut parts = Progress::default();
     let mut total = 0usize;
-    let counted = rows.iter().filter(|row| match batch {
-        Some(_) => row.participant,
-        None => row.selected,
-    });
-    for row in counted {
+    for row in rows.iter().filter(|row| row.cell != StripCell::Off) {
         total += 1;
-        match row.status {
-            ItemStatus::Completed | ItemStatus::Planned => parts.done += 1.0,
-            ItemStatus::Skipped | ItemStatus::Cancelled => parts.skipped += 1.0,
-            ItemStatus::Error => parts.failed += 1.0,
-            ItemStatus::Processing => {
+        match row.cell {
+            StripCell::Done => parts.done += 1.0,
+            StripCell::Skipped => parts.skipped += 1.0,
+            StripCell::Failed => parts.failed += 1.0,
+            StripCell::Live => {
                 parts.live += row.progress.map_or(0.05, |p| p.clamp(0.0, 100.0) / 100.0);
             }
-            ItemStatus::Queued => {}
+            StripCell::Queued | StripCell::Off => {}
         }
     }
     let total = total.max(1) as f64;
@@ -549,7 +579,7 @@ pub fn list_crumbs(directory: Option<&str>) -> Vec<String> {
 pub fn list_title(directory: Option<&str>) -> String {
     path_segments(directory.unwrap_or_default())
         .last()
-        .map_or_else(|| "No folder open".into(), |name| name.to_string())
+        .map_or_else(String::new, |name| name.to_string())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -690,6 +720,7 @@ mod tests {
             status,
             selected,
             bucket: bucket(status, selected),
+            cell: strip_cell(status, participant),
             ..Row::test(id)
         }
     }
@@ -721,7 +752,7 @@ mod tests {
         let subs = matched(Some("eng"));
         assert_eq!(
             subtitle_source_text(&subs, false),
-            "Assets dir fallback · English (eng)"
+            "Assets dir fallback, English"
         );
         let ladder = subtitle_ladder(&subs, None, None, "/assets");
         assert!(ladder[4].chosen);
@@ -750,10 +781,12 @@ mod tests {
         );
         assert_eq!(batch_clock(Some(&active)), "1m 15s elapsed");
 
-        let segs = progress_segments(&rows, Some(&active));
+        let segs = progress_segments(&rows);
         assert!((segs.done - 100.0 / 3.0).abs() < 0.01);
         assert!((segs.live - 50.0 / 3.0).abs() < 0.01);
         assert!((segs.failed - 100.0 / 3.0).abs() < 0.01);
+        // A dry run ends on planned episodes, which fill the strip too.
+        assert_eq!(strip_cell(ItemStatus::Planned, true), StripCell::Done);
 
         let lib = library(Some("/media/Show"), &rows);
         assert_eq!(lib.len(), 2);

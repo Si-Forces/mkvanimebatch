@@ -1,0 +1,23 @@
+// Queue row data shared by the list and the bottom bar.
+export enum RowTone { info, ok, warn, err, mute }
+export enum RowMark { none, bar, spin, ok, err }
+// The episode's cell in the bottom bar's strip.
+export enum RowCell { off, queued, live, done, skipped, failed }
+
+export struct QueueRow {
+    id: string,
+    num: string,
+    name: string,
+    meta: string,
+    meta-tone: RowTone,
+    label: string,
+    tone: RowTone,
+    mark: RowMark,
+    cell: RowCell,
+    progress: float,
+    selected: bool,
+    shown: bool,
+    head: string,
+    head-count: int,
+    opens: bool,
+}

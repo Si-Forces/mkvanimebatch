@@ -1,8 +1,10 @@
 //! Maps published queue rows, headers, and filter counts into Slint structs.
 
-use mkv_anime_batch_ui::{QueueCounts, QueueFilter, QueueHead, QueueRow, RowMark, RowTone};
+use mkv_anime_batch_ui::{
+    QueueCounts, QueueFilter, QueueHead, QueueRow, RowCell, RowMark, RowTone,
+};
 use mkv_desktop_core::actor::{ModeView, ScanView};
-use mkv_desktop_core::presentation::{Bucket, LibraryEntry, Tone, NOT_IN_BATCH};
+use mkv_desktop_core::presentation::{Bucket, LibraryEntry, StripCell, Tone, NOT_IN_BATCH};
 use mkv_desktop_core::queue::Row;
 use mkv_desktop_core::snapshot::ItemStatus;
 use slint::SharedString;
@@ -47,11 +49,22 @@ fn mark(row: &Row) -> RowMark {
         return RowMark::None;
     }
     match row.status {
-        ItemStatus::Processing if row.progress.is_some() => RowMark::Ring,
+        ItemStatus::Processing if row.progress.is_some() => RowMark::Bar,
         ItemStatus::Processing => RowMark::Spin,
         ItemStatus::Completed => RowMark::Ok,
         ItemStatus::Error => RowMark::Err,
         _ => RowMark::None,
+    }
+}
+
+fn cell(cell: StripCell) -> RowCell {
+    match cell {
+        StripCell::Off => RowCell::Off,
+        StripCell::Queued => RowCell::Queued,
+        StripCell::Live => RowCell::Live,
+        StripCell::Done => RowCell::Done,
+        StripCell::Skipped => RowCell::Skipped,
+        StripCell::Failed => RowCell::Failed,
     }
 }
 
@@ -79,9 +92,7 @@ pub(crate) fn map_rows(
     let mut heads = vec![None; rows.len()];
     if grouped {
         for run in shown.chunk_by(|&a, &b| rows[a].release == rows[b].release) {
-            let label: SharedString = group_label(library, &rows[run[0]].release)
-                .to_uppercase()
-                .into();
+            let label: SharedString = group_label(library, &rows[run[0]].release).into();
             for (n, &i) in run.iter().enumerate() {
                 heads[i] = Some((label.clone(), run.len(), n == 0));
             }
@@ -109,6 +120,7 @@ pub(crate) fn map_rows(
                     RowTone::Mute
                 },
                 mark: mark(row),
+                cell: cell(row.cell),
                 progress: row.progress.unwrap_or_default() as f32,
                 selected: row.selected,
                 shown: shows(row, filter),

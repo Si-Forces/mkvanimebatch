@@ -29,7 +29,6 @@ pub struct InspectorView {
     pub audio_warning: String,
     pub subtitle_warning: String,
     pub out_crumbs: Option<Vec<String>>,
-    pub fonts_head: String,
     pub fonts: String,
     pub ladder: Vec<Rung>,
     pub options: Vec<Choice>,
@@ -227,7 +226,6 @@ pub fn inspector_view(
         out_crumbs: Some(draft.out_dir.trim())
             .filter(|out_dir| !out_dir.is_empty())
             .map(|out_dir| strings(path_segments(out_dir))),
-        fonts_head: fonts_count.map_or_else(|| "Fonts".into(), |count| format!("Fonts · {count}")),
         fonts,
         ladder,
         options,

@@ -587,6 +587,7 @@ async fn unnumbered_movie_with_only_embedded_subtitles_needs_assignment_for_remu
     assert!(row.selected);
     assert_eq!(row.status, ItemStatus::Queued);
     assert!(row.meta.contains("Needs assignment"), "{}", row.meta);
+    assert_eq!(row.meta_tone, crate::presentation::Tone::Warn);
     let insp = view.inspector.unwrap();
     assert!(insp.ladder[2].found);
     assert_eq!(rung(&insp, 2), (false, "Skipped", "ASS · English (eng)"));
