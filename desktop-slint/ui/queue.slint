@@ -5,7 +5,7 @@ import { Caption, ClickArea, Surface, Theme } from "theme.slint";
 
 export enum Mode { remux, extract }
 export enum QueueFilter { all, todo, done, failed }
-export enum RowTone { info, ok, err, mute }
+export enum RowTone { info, ok, warn, err, mute }
 export enum RowMark { none, ring, spin, ok, err }
 
 export struct QueueRow {
@@ -13,7 +13,7 @@ export struct QueueRow {
     num: string,
     name: string,
     meta: string,
-    meta-error: bool,
+    meta-tone: RowTone,
     label: string,
     tone: RowTone,
     mark: RowMark,
@@ -306,7 +306,9 @@ component EpRow inherits Rectangle {
                         Caption {
                             text: root.item.meta;
                             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                            color: root.item.meta-error ? Theme.err : root.item.selected ? Theme.path : Theme.mute;
+                            color: root.item.meta-tone == RowTone.err ? Theme.err
+                                : root.item.meta-tone == RowTone.warn ? Theme.warn
+                                : root.item.selected ? Theme.path : Theme.mute;
                             overflow: elide;
                             accessible-role: none;
                         }

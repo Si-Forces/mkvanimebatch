@@ -8,13 +8,6 @@ use slint::SharedString;
 
 pub(crate) const CHOOSE_FILE: &str = "Choose a file…";
 
-pub(crate) const LANGUAGES: [(&str, &str); 4] = [
-    ("ind", "Indonesian (ind)"),
-    ("eng", "English (eng)"),
-    ("jpn", "Japanese (jpn)"),
-    ("custom", "Custom tag…"),
-];
-
 pub(crate) const SUBTITLE_FILTER: (&str, [&str; 5]) =
     ("Subtitle Files", ["ass", "ssa", "srt", "vtt", "sub"]);
 
@@ -64,6 +57,8 @@ pub(crate) fn map_inspector(view: Option<&InspectorView>, mode: Mode) -> Inspect
         video: view.video.as_str().into(),
         audio_label: view.audio_label.into(),
         audio: view.audio.as_str().into(),
+        audio_warning: view.audio_warning.as_str().into(),
+        subtitle_warning: view.subtitle_warning.as_str().into(),
         out_path: out_path.into(),
         fonts_head: view.fonts_head.to_uppercase().into(),
         fonts: view.fonts.as_str().into(),
@@ -74,10 +69,7 @@ pub(crate) fn map_inspector(view: Option<&InspectorView>, mode: Mode) -> Inspect
             .iter()
             .position(|c| c.value == asset_path)
             .map_or(-1, to_int),
-        language: LANGUAGES
-            .iter()
-            .position(|(value, _)| *value == view.language_choice)
-            .map_or(-1, to_int),
+        language: view.language_choice.into(),
         asset_path: asset_path.into(),
         custom_language: view.custom_language.as_str().into(),
         track_title: assignment
@@ -132,21 +124,15 @@ pub(crate) fn map_subtitles(view: &InspectorView) -> Subtitles {
 
 pub(crate) fn write_form(app: &App, insp: &Inspector) {
     app.set_sub_choice(insp.choice);
-    app.set_sub_language(insp.language);
+    app.set_sub_language(insp.language.clone());
     app.set_sub_custom(insp.custom_language.clone());
     app.set_sub_title(insp.track_title.clone());
     app.set_sub_offset(insp.offset.clone());
 }
 
 pub(crate) fn typed_fields(app: &App) -> (String, String, String, String) {
-    let language = usize::try_from(app.get_sub_language())
-        .ok()
-        .and_then(|i| LANGUAGES.get(i))
-        .map(|&(code, _)| code)
-        .unwrap_or("ind")
-        .to_string();
     (
-        language,
+        app.get_sub_language().to_string(),
         app.get_sub_custom().to_string(),
         app.get_sub_title().to_string(),
         app.get_sub_offset().to_string(),

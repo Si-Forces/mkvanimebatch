@@ -8,6 +8,7 @@ pub mod draft;
 pub mod inspection;
 pub mod inspector;
 pub mod job;
+pub mod language;
 pub mod log;
 pub mod presentation;
 pub mod queue;

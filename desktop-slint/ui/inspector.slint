@@ -2,6 +2,7 @@
 import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { Caption, ClickArea, Surface, Theme } from "theme.slint";
 import { LinkButton, RowTone } from "queue.slint";
+import { LanguagePicker } from "languages.slint";
 import { SectionHead } from "settings.slint";
 
 export struct LibraryItem {
@@ -32,6 +33,8 @@ export struct Inspector {
     video: string,
     audio-label: string,
     audio: string,
+    audio-warning: string,
+    subtitle-warning: string,
     out-path: string,
     fonts-head: string,
     fonts: string,
@@ -39,7 +42,7 @@ export struct Inspector {
     assigned: bool,
     asset-path: string,
     choice: int,
-    language: int,
+    language: string,
     custom-language: string,
     track-title: string,
     offset: string,
@@ -104,19 +107,15 @@ export component InspectorPane inherits Rectangle {
     in property <Inspector> insp;
     in property <[Rung]> ladder;
     in property <[string]> options;
-    in property <[string]> languages;
     in property <bool> busy;
     in-out property <int> choice;
-    in-out property <int> language;
+    in-out property <string> language;
     in-out property <string> custom-language;
     in-out property <string> track-title;
     in-out property <string> offset;
     callback choose(index: int);
     callback reset();
     callback options-changed();
-    callback choose-language(index: int);
-
-    property <bool> custom: root.language == root.languages.length - 1;
 
     Rectangle {
         x: 0;
@@ -273,6 +272,16 @@ export component InspectorPane inherits Rectangle {
                             }
                         }
                     }
+                    if root.insp.audio-warning != "": Caption {
+                        text: root.insp.audio-warning;
+                        color: Theme.warn;
+                        wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
+                    }
+                    if root.insp.subtitle-warning != "": Caption {
+                        text: root.insp.subtitle-warning;
+                        color: Theme.warn;
+                        wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
+                    }
                 }
 
                 if root.insp.subtitles: VerticalLayout {
@@ -363,49 +372,34 @@ export component InspectorPane inherits Rectangle {
                         if root.insp.assigned: VerticalLayout {
                             padding-top: 2px;
                             spacing: 8px;
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Labelled {
+                            Labelled {
+                                label: "Language";
+                                LanguagePicker {
+                                    popup-top: root.absolute-position.y;
+                                    popup-bottom: root.absolute-position.y + root.height;
                                     label: "Language";
-                                    ComboBox {
-                                        // Fluent's ComboBox and LineEdit ask for 160px each; two don't fit side by side in the
-                                        // 248-320px pane.
-                                        min-width: 48px;
-                                        model: root.languages;
-                                        current-index <=> root.language;
-                                        enabled: !root.busy;
-                                        accessible-label: "Language";
-                                        selected(_) => { root.choose-language(self.current-index); }
+                                    code: root.language;
+                                    enabled: !root.busy;
+                                    selected(code) => {
+                                        root.language = code;
+                                        root.options-changed();
                                     }
                                 }
-                                if root.custom: Labelled {
-                                    label: "Language tag";
-                                    LineEdit {
-                                        min-width: 48px;
-                                        text <=> root.custom-language;
-                                        placeholder-text: "ISO 639-2, e.g. may";
-                                        accessible-label: "Language tag";
-                                        enabled: !root.busy;
-                                        edited(_) => { root.options-changed(); }
-                                        accepted(_) => { root.options-changed(); }
-                                    }
-                                }
-                                if !root.custom: Labelled {
-                                    label: "Track title";
-                                    LineEdit {
-                                        min-width: 48px;
-                                        text <=> root.track-title;
-                                        placeholder-text: "e.g. Dialogue";
-                                        accessible-label: "Track title";
-                                        enabled: !root.busy;
-                                        edited(_) => { root.options-changed(); }
-                                        accepted(_) => { root.options-changed(); }
-                                    }
+                            }
+                            if root.language == "custom": Labelled {
+                                label: "Language tag";
+                                LineEdit {
+                                    text <=> root.custom-language;
+                                    placeholder-text: "BCP-47, e.g. pt-BR or zh-Hans";
+                                    accessible-label: "Language tag";
+                                    enabled: !root.busy;
+                                    edited(_) => { root.options-changed(); }
+                                    accepted(_) => { root.options-changed(); }
                                 }
                             }
                             HorizontalLayout {
                                 spacing: 8px;
-                                if root.custom: Labelled {
+                                Labelled {
                                     label: "Track title";
                                     LineEdit {
                                         min-width: 48px;
@@ -429,7 +423,6 @@ export component InspectorPane inherits Rectangle {
                                         accepted(_) => { root.options-changed(); }
                                     }
                                 }
-                                if !root.custom: Rectangle { horizontal-stretch: 1; }
                             }
                         }
                     }

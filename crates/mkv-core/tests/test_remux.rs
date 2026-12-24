@@ -46,6 +46,7 @@ fn subtitle_job() -> PlannedJob {
 fn selection() -> TrackSelection {
     TrackSelection {
         video_id: Some(0),
+        video_lang: None,
         audio_id: Some(1),
         audio_index: 0,
         audio_codec: "aac".to_string(),
@@ -125,12 +126,40 @@ fn test_select_tracks() {
         attachments: vec![],
         chapters: vec![],
     };
-    let selection = select_tracks(&InspectedVideo::new(meta));
+    let selection = select_tracks(&InspectedVideo::new(meta), &Default::default());
     assert_eq!(selection.video_id, Some(0));
     assert_eq!(selection.audio_id, Some(1));
     assert_eq!(selection.audio_codec, "A_FLAC");
     // The Opus bitrate cap reads the channel count.
     assert_eq!(selection.audio_channels, 2);
+}
+
+#[test]
+fn remux_tags_the_kept_video_and_preserves_unknown_source_tracks() {
+    let mut job = job(
+        Path::new("/dummy/video.mkv"),
+        PathBuf::from("/dummy/out.mkv"),
+        None,
+    );
+    job.embedded_sub_id = Some(3);
+    job.subtitle_mkv_lang = "und".into();
+    let mut tracks = selection();
+    tracks.video_id = Some(2);
+    tracks.video_lang = Some("jpn".into());
+    tracks.audio_lang = "und".into();
+    let args = build_mkvmerge_args(
+        &job,
+        &tracks,
+        None,
+        &FontInfo::default(),
+        Path::new("/dummy/out.mkv"),
+        0,
+    );
+    let source = options_for(&args, "/dummy/video.mkv");
+    assert!(!args.iter().any(|arg| arg == "--disable-language-ietf"));
+    for tag in ["2:jpn", "1:und", "3:und"] {
+        assert!(has_pair(source, "--language", tag), "{args:?}");
+    }
 }
 
 /// ffmpeg copies the source chapters into the transcoded Ogg file, so the Opus input always
@@ -349,6 +378,16 @@ fn test_custom_track_assignment_remux_args() {
         "--track-name",
         "0:Default English"
     ));
+}
+
+#[test]
+fn custom_language_names_an_untitled_track() {
+    let mut job = subtitle_job();
+    job.custom_language = Some("ind".into());
+    let args = mkvmerge_args(&job, None, 0);
+    let sub = options_for(&args, "/dummy/sub.ass");
+    assert!(has_pair(sub, "--language", "0:ind"), "{args:?}");
+    assert!(has_pair(sub, "--track-name", "0:Indonesian"), "{args:?}");
 }
 
 #[tokio::test]
