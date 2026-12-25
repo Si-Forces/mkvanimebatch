@@ -16,40 +16,32 @@ export global Theme {
     callback toggle();
 
     out property <length> window-radius: 14px;
-    out property <length> pane-radius: 16px;
+    out property <length> pane-radius: 12px;
     out property <float> disabled-opacity: 0.75;
 
     // Surfaces.
-    out property <color> bg: dark ? #111722 : #fafbfd;
-    out property <color> side: dark ? #191f2c : #f1f5fa;
-    out property <color> panel: dark ? #161d29 : #f6f8fc;
-    out property <color> content: dark ? #101621 : #ffffff;
-    out property <color> glow: dark ? #133239 : #e0f8f5;
-    out property <color> head: dark ? #1b2331 : #f0f4f8;
-    out property <color> float: dark ? #1a202d : #fafbfd;
+    out property <color> bg: dark ? #0d121b : #eff3f8;
+    out property <color> content: dark ? #151b27 : #ffffff;
+    out property <color> float: dark ? #1a212e : #ffffff;
     out property <color> float-glass: float.transparentize(12%);
     out property <color> dim: #080c1252;
-    out property <color> field: dark ? #ffffff0e : #ffffff;
-    out property <color> sel: dark ? #ffffff12 : #35567a12;
-    out property <color> edge: dark ? #ffffff24 : #293a541f;
+    out property <color> field: dark ? #ffffff0a : #ffffff;
+    out property <color> sel: dark ? #ffffff14 : #23426514;
+    out property <color> edge: dark ? #ffffff1f : #1f345026;
     out property <color> shadow: dark ? #00000080 : #1e2a4024;
-    out property <color> cap-shadow: #09203d1f;
 
     // Text and borders.
-    out property <color> fg: dark ? #eff3fc : #182338;
-    out property <color> mute: dark ? #a5b2c8 : #52617a;
-    out property <color> path: dark ? #bcc7da : #43546a;
-    out property <color> sep: dark ? #ffffff22 : #20345022;
-    out property <color> line: dark ? #ffffff16 : #2034501a;
-    out property <color> hover: dark ? #ffffff0f : #6e7a911a;
+    out property <color> fg: dark ? #edf1f8 : #152033;
+    out property <color> mute: dark ? #93a1b8 : #55637a;
+    out property <color> path: dark ? #b4c0d3 : #43546a;
+    out property <color> sep: dark ? #ffffff14 : #1f34501c;
+    out property <color> line: dark ? #ffffff12 : #1f34501c;
+    out property <color> hover: dark ? #ffffff0a : #23426510;
 
     // Accents and status tones.
-    out property <color> accent: dark ? #56dec6 : #007566;
+    out property <color> accent: dark ? #56dec6 : #006b5d;
     out property <color> accent-fg: dark ? #06201a : #ffffff;
-    out property <color> accent-soft: dark ? #39dec51a : #00998213;
-    out property <color> accent-ring: dark ? #4cc7ad61 : #00756647;
     out property <color> ok: dark ? #4fc98a : #196943;
-    out property <color> ok-soft: dark ? #4fc98a24 : #1969431f;
     out property <color> warn: dark ? #e6a840 : #884f00;
     out property <color> err: dark ? #f09f97 : #a93126;
     out property <color> err-fg: dark ? #2a0905 : #ffffff;
@@ -71,6 +63,13 @@ export component Caption inherits Text {
     font-family: "Inter";
     font-size: 12px;
     font-weight: 450;
+}
+
+// Section title: sentence case, heavier than captions.
+export component Heading inherits Text {
+    font-size: 12px;
+    font-weight: 650;
+    color: Theme.mute;
 }
 
 export component ClickArea inherits Rectangle {

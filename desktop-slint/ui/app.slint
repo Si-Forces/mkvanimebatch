@@ -3,17 +3,18 @@ import "fonts/Inter-opsz-wght.ttf";
 import "fonts/Onest-wght.ttf";
 import "fonts/Unbounded-wght.ttf";
 import "fonts/JetBrainsMono-wght.ttf";
-import { Caption, ClickArea, Surface, Theme } from "theme.slint";
+import { Caption, ClickArea, Heading, Surface, Theme } from "theme.slint";
 import { LanguageDialog, LanguageOptions, Languages } from "languages.slint";
 import { TitleBar } from "title-bar.slint";
 import { Button, ScrollView } from "std-widgets.slint";
-import { Mode, QueueCounts, QueueFilter, QueueHead, QueuePane, QueueRow, RowMark, RowTone } from "queue.slint";
+import { Mode, QueueCounts, QueueFilter, QueueHead, QueuePane } from "queue.slint";
+import { QueueRow, RowCell, RowMark, RowTone } from "types.slint";
 import { Inspector, InspectorPane, LibraryEntry, LibraryItem, Rung } from "inspector.slint";
 import { ChipTexts, DraftForm, GearButton, PresetItem, PresetRow, SettingsSheet, Sheet, SheetLimits } from "settings.slint";
 import { BottomBar, ConfirmDialog, DialogTexts, JobControls, JobProgress, StatusDot, StatusTone, Telemetry } from "jobs.slint";
 import { LogBadge, LogDrawer, LogRow, LogTone, LogToggle } from "log.slint";
 
-export { Languages, LanguageOptions, Theme, Surface, Inspector, LibraryItem, Mode, QueueCounts, QueueFilter, QueueHead, QueueRow, RowMark, RowTone, Rung, ChipTexts, DraftForm, PresetItem, Sheet, SheetLimits, DialogTexts, JobControls, JobProgress, StatusTone, Telemetry, LogBadge, LogRow, LogTone }
+export { Languages, LanguageOptions, Theme, Surface, Inspector, LibraryItem, Mode, QueueCounts, QueueFilter, QueueHead, QueueRow, RowCell, RowMark, RowTone, Rung, ChipTexts, DraftForm, PresetItem, Sheet, SheetLimits, DialogTexts, JobControls, JobProgress, StatusTone, Telemetry, LogBadge, LogRow, LogTone }
 
 component ModeTab inherits Rectangle {
     in property <string> title;
@@ -24,13 +25,13 @@ component ModeTab inherits Rectangle {
     callback clicked();
     callback settings();
 
-    height: max(52px, texts.preferred-height + 12px);
+    height: max(48px, texts.preferred-height + 12px);
     border-radius: 8px;
-    background: active ? Theme.accent-soft : transparent;
+    background: active ? Theme.sel : transparent;
 
     Rectangle {
         border-radius: parent.border-radius;
-        background: tab-area.hovered ? Theme.hover : transparent;
+        background: tab-area.hovered && !root.active ? Theme.hover : transparent;
     }
 
     tab-area := ClickArea {
@@ -72,8 +73,8 @@ component ModeTab inherits Rectangle {
             Text {
                 text: root.title;
                 wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                color: root.active ? Theme.accent : Theme.fg;
-                font-weight: 650;
+                color: Theme.fg;
+                font-weight: root.active ? 650 : 500;
                 font-size: 14px;
                 overflow: elide;
                 accessible-role: none;
@@ -97,12 +98,9 @@ component SideHeading inherits VerticalLayout {
     padding-left: 8px;
     padding-right: 8px;
     padding-bottom: 4px;
-    Caption {
+    Heading {
         text: root.text;
         wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-        color: Theme.mute;
-        font-weight: 600;
-        letter-spacing: 0.77px;
     }
 }
 
@@ -120,13 +118,13 @@ component OpenFolderNav inherits ClickArea {
             width: 18px;
             height: 18px;
             source: @image-url("folder-add.svg");
-            colorize: Theme.accent;
+            colorize: Theme.mute;
             accessible-role: none;
         }
         Text {
             text: "Open folder…";
-            color: Theme.accent;
-            font-weight: 600;
+            color: Theme.fg;
+            font-weight: 500;
             vertical-alignment: center;
             accessible-role: none;
         }
@@ -343,7 +341,7 @@ export component App inherits Window {
                     y: 0;
                     width: root.side-width;
                     height: parent.height;
-                    background: Theme.side;
+                    background: Theme.bg;
                     property <bool> compact: self.height < 460px;
                     ScrollView {
                         content-width: self.visible-width;
@@ -357,7 +355,7 @@ export component App inherits Window {
                             spacing: 2px;
                             alignment: start;
 
-                            SideHeading { text: "PIPELINE"; }
+                            SideHeading { text: "Pipeline"; }
                             ModeTab {
                                 title: "Remux";
                                 subtitle: "FLAC → Opus";
@@ -384,7 +382,7 @@ export component App inherits Window {
                             }
 
                             Rectangle { height: sidebar.compact ? 6px : 16px; }
-                            SideHeading { text: "LIBRARY"; }
+                            SideHeading { text: "Library"; }
                             VerticalLayout {
                                 spacing: 2px;
                                 for item in root.library: LibraryEntry {
@@ -402,16 +400,18 @@ export component App inherits Window {
                                 Rectangle { height: sidebar.compact ? 6px : 16px; }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    SideHeading { text: "AUDIO PRESET"; }
+                                    SideHeading { text: "Audio preset"; }
                                     Rectangle { horizontal-stretch: 1; }
-                                    if root.busy: Caption {
-                                        text: "Locked";
-                                        color: Theme.warn;
-                                        font-weight: 500;
+                                    if root.busy: HorizontalLayout {
+                                        padding-right: 8px;
+                                        Caption {
+                                            text: "Locked";
+                                            color: Theme.mute;
+                                        }
                                     }
                                 }
                                 for item in root.presets: PresetRow {
-                                    height: sidebar.compact ? 40px : 46px;
+                                    height: 32px;
                                     item: item;
                                     enabled: !root.busy;
                                     clicked => { Sheet.pick-preset(item.id); }
@@ -473,7 +473,7 @@ export component App inherits Window {
                     y: 0;
                     width: root.insp-width;
                     height: parent.height;
-                    background: Theme.panel;
+                    background: Theme.bg;
                     insp: root.mode == Mode.remux ? root.remux-inspector : root.extract-inspector;
                     ladder: root.sub-ladder;
                     options: root.sub-options;
@@ -495,6 +495,8 @@ export component App inherits Window {
                 width: root.width;
                 controls: root.mode == Mode.remux ? root.remux-controls : root.extract-controls;
                 progress: root.mode == Mode.remux ? root.remux-progress : root.extract-progress;
+                rows: root.mode == Mode.remux ? root.remux-rows : root.extract-rows;
+                card-shown: !root.show-inspector;
                 workers: root.chips.workers;
                 io-jobs: root.chips.io-jobs;
                 telemetry: root.telemetry;

@@ -1,9 +1,9 @@
 // Episode Inspector pane and sidebar Library entries using Slint std-widgets.
 import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { Caption, ClickArea, Surface, Theme } from "theme.slint";
-import { LinkButton, RowTone } from "queue.slint";
+import { Caption, ClickArea, Heading, Surface, Theme } from "theme.slint";
+import { LinkButton } from "queue.slint";
+import { RowTone } from "types.slint";
 import { LanguagePicker } from "languages.slint";
-import { SectionHead } from "settings.slint";
 
 export struct LibraryItem {
     release: string,
@@ -36,7 +36,6 @@ export struct Inspector {
     audio-warning: string,
     subtitle-warning: string,
     out-path: string,
-    fonts-head: string,
     fonts: string,
     subtitles: bool,
     assigned: bool,
@@ -51,19 +50,27 @@ export struct Inspector {
 export component LibraryEntry inherits ClickArea {
     in property <LibraryItem> item;
 
-    height: item.root ? 33px : 31px;
+    height: item.root ? 32px : 28px;
     border-radius: 8px;
-    background: self.hovered ? Theme.hover : item.root ? Theme.sel : transparent;
+    background: self.hovered ? Theme.hover : transparent;
     accessible-label: item.label + " " + item.count;
 
     HorizontalLayout {
-        padding-left: root.item.root ? 8px : 32px;
+        padding-left: root.item.root ? 8px : 36px;
         padding-right: 8px;
-        spacing: 6px;
+        spacing: 10px;
+        if root.item.root: Image {
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            source: @image-url("folder.svg");
+            colorize: Theme.mute;
+            accessible-role: none;
+        }
         Text {
             text: root.item.label;
             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-            color: Theme.fg;
+            color: root.item.root ? Theme.fg : Theme.path;
             font-weight: root.item.root ? 500 : 400;
             vertical-alignment: center;
             overflow: elide;
@@ -202,45 +209,32 @@ export component InspectorPane inherits Rectangle {
 
                 VerticalLayout {
                     spacing: 8px;
-                    SectionHead { text: "OUTPUT"; }
+                    Heading { text: "Output"; }
                     GridLayout {
-                        spacing-horizontal: 12px;
-                        spacing-vertical: 6px;
+                        spacing-horizontal: 14px;
+                        spacing-vertical: 8px;
                         Row {
                             Term { text: "Status"; }
                             HorizontalLayout {
                                 alignment: start;
-                                Rectangle {
-                                    border-radius: self.height / 2;
-                                    background: root.insp.pill-tone == RowTone.info ? Theme.info-soft
-                                        : root.insp.pill-tone == RowTone.ok ? Theme.ok-soft
-                                        : root.insp.pill-tone == RowTone.err ? Theme.err-soft
-                                        : Theme.sel;
-                                    HorizontalLayout {
-                                        padding-top: 2px;
-                                        padding-bottom: 2px;
-                                        padding-left: 8px;
-                                        padding-right: 10px;
-                                        spacing: 6px;
-                                        VerticalLayout {
-                                            alignment: center;
-                                            Rectangle {
-                                                width: 7px;
-                                                height: 7px;
-                                                border-radius: 3.5px;
-                                                background: pill-text.color;
-                                            }
-                                        }
-                                        pill-text := Caption {
-                                            text: root.insp.pill-label;
-                                            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                                            color: root.insp.pill-tone == RowTone.info ? Theme.info
-                                                : root.insp.pill-tone == RowTone.ok ? Theme.ok
-                                                : root.insp.pill-tone == RowTone.err ? Theme.err
-                                                : Theme.mute;
-                                            font-weight: 600;
-                                        }
+                                spacing: 6px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 7px;
+                                        height: 7px;
+                                        border-radius: 3.5px;
+                                        background: pill-text.color;
                                     }
+                                }
+                                pill-text := Caption {
+                                    text: root.insp.pill-label;
+                                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                                    color: root.insp.pill-tone == RowTone.info ? Theme.info
+                                        : root.insp.pill-tone == RowTone.ok ? Theme.ok
+                                        : root.insp.pill-tone == RowTone.err ? Theme.err
+                                        : Theme.mute;
+                                    font-weight: 600;
                                 }
                             }
                         }
@@ -257,6 +251,15 @@ export component InspectorPane inherits Rectangle {
                             Term { text: root.insp.audio-label; }
                             Caption {
                                 text: root.insp.audio;
+                                color: Theme.fg;
+                                wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        Row {
+                            Term { text: "Fonts"; }
+                            Caption {
+                                text: root.insp.fonts;
                                 color: Theme.fg;
                                 wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                                 horizontal-stretch: 1;
@@ -292,12 +295,26 @@ export component InspectorPane inherits Rectangle {
                     VerticalLayout {
                         padding-top: 16px;
                         spacing: 8px;
-                        SectionHead { text: "SUBTITLE PRIORITY"; }
+                        Heading { text: "Subtitle priority"; }
                         VerticalLayout {
-                            spacing: 4px;
-                            for rung in root.ladder: Rectangle {
+                            for rung[at] in root.ladder: Rectangle {
                                 border-radius: 8px;
-                                background: rung.chosen ? Theme.accent-soft : transparent;
+                                background: rung.chosen ? Theme.sel : transparent;
+                                // The search order runs down one line.
+                                if at > 0: Rectangle {
+                                    x: 17.5px;
+                                    y: 0;
+                                    width: 1px;
+                                    height: (parent.height - 20px) / 2;
+                                    background: Theme.edge;
+                                }
+                                if at < root.ladder.length - 1: Rectangle {
+                                    x: 17.5px;
+                                    y: (parent.height + 20px) / 2;
+                                    width: 1px;
+                                    height: (parent.height - 20px) / 2;
+                                    background: Theme.edge;
+                                }
                                 HorizontalLayout {
                                     padding-top: 6px;
                                     padding-bottom: 6px;
@@ -311,7 +328,7 @@ export component InspectorPane inherits Rectangle {
                                             height: 20px;
                                             border-radius: 10px;
                                             border-width: 1px;
-                                            border-color: rung.chosen ? Theme.accent : Theme.line;
+                                            border-color: rung.chosen ? Theme.accent : rung.found ? Theme.mute : Theme.edge;
                                             background: rung.chosen ? Theme.accent : transparent;
                                             Caption {
                                                 text: rung.num;
@@ -344,8 +361,8 @@ export component InspectorPane inherits Rectangle {
                                     Caption {
                                         text: rung.tag;
                                         wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                                        color: rung.chosen || rung.found ? Theme.fg : Theme.mute;
-                                        font-weight: 500;
+                                        color: rung.chosen ? Theme.accent : rung.found ? Theme.path : Theme.mute;
+                                        font-weight: rung.chosen ? 600 : 450;
                                         vertical-alignment: center;
                                     }
                                 }
@@ -424,23 +441,6 @@ export component InspectorPane inherits Rectangle {
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-
-                VerticalLayout {
-                    Rectangle {
-                        height: 1px;
-                        background: Theme.sep;
-                    }
-                    VerticalLayout {
-                        padding-top: 16px;
-                        spacing: 8px;
-                        SectionHead { text: root.insp.fonts-head; }
-                        Caption {
-                            text: root.insp.fonts;
-                            color: Theme.path;
-                            wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                         }
                     }
                 }

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">
+  <!-- The title bar mark, and the master for the 16 and 24 px entries of icon.ico, where icon.svg blurs. -->
+  <defs>
+    <linearGradient id="shell" x1="0" y1="0" x2=".85" y2="1">
+      <stop offset="0" stop-color="#6dfad9"/><stop offset=".5" stop-color="#19cfba"/><stop offset="1" stop-color="#037c8c"/>
+    </linearGradient>
+    <linearGradient id="sky" x1=".35" y1="0" x2=".55" y2="1">
+      <stop offset="0" stop-color="#12174a"/><stop offset=".4" stop-color="#33358e"/><stop offset=".68" stop-color="#c95895"/><stop offset=".85" stop-color="#ffad8a"/>
+    </linearGradient>
+    <linearGradient id="comet" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#b8f4ff" stop-opacity="0"/><stop offset="1" stop-color="#e8fcff"/>
+    </linearGradient>
+    <clipPath id="view"><rect x="8" y="16" width="48" height="40" rx="8"/></clipPath>
+  </defs>
+  <rect x="16" y="4" width="32" height="12" rx="4" fill="#8f82ee"/>
+  <rect x="10" y="8" width="44" height="12" rx="5" fill="#43b8f2"/>
+  <rect x="4" y="12" width="56" height="48" rx="12" fill="url(#shell)"/>
+  <g clip-path="url(#view)">
+    <rect x="8" y="16" width="48" height="40" fill="url(#sky)"/>
+    <path fill="url(#comet)" d="M20 18.5 47 24 46 27.5Z"/>
+    <path fill="#fffbe6" d="M47.5 20.5Q48.2 25.3 53 26Q48.2 26.7 47.5 31.5Q46.8 26.7 42 26Q46.8 25.3 47.5 20.5Z"/>
+    <path fill="#2b2560" d="M8 47 18 42 30 47 44 42 56 46V56H8Z"/>
+  </g>
+  <path fill="#fff" d="M24 27.5Q24 23.5 27.5 25.5L43 34.3Q46 36 43 37.7L27.5 46.5Q24 48.5 24 44.5Z"/>
+</svg>

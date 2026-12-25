@@ -1,5 +1,6 @@
-// Bottom job controls, progress bar, telemetry sparklines, and confirmation dialog.
+// Bottom job controls, episode strip, telemetry sparklines, and confirmation dialog.
 import { Caption, ClickArea, GlassPane, Surface, Theme } from "theme.slint";
+import { QueueRow, RowCell } from "types.slint";
 
 export enum StatusTone { idle, running, success, error, cancelled }
 
@@ -43,16 +44,14 @@ export enum CapKind { accent, run, stop }
 export component CapButton inherits ClickArea {
     in property <string> text;
     in property <CapKind> kind: accent;
-    property <color> ink: !self.enabled ? Theme.mute : kind == CapKind.stop ? Theme.err-fg : Theme.accent-fg;
-    property <color> fill: kind == CapKind.stop ? Theme.err : Theme.accent;
+    property <color> ink: !self.enabled ? Theme.mute : kind == CapKind.stop ? Theme.err : Theme.accent-fg;
 
     width: row.preferred-width + 36px;
-    height: 36px;
-    border-radius: 9px;
-    background: !self.enabled ? Theme.sel : self.hovered ? fill.brighter(0.10) : fill;
-    drop-shadow-offset-y: 2px;
-    drop-shadow-blur: 8px;
-    drop-shadow-color: self.enabled ? Theme.cap-shadow : transparent;
+    height: 34px;
+    border-radius: 8px;
+    background: !self.enabled ? Theme.sel
+        : kind == CapKind.stop ? (self.hovered ? Theme.err.transparentize(Theme.dark ? 72% : 84%) : Theme.err-soft)
+        : self.hovered ? Theme.accent.brighter(0.10) : Theme.accent;
     accessible-label: text;
 
     row := HorizontalLayout {
@@ -90,8 +89,8 @@ export component PillButton inherits ClickArea {
     in property <string> text;
 
     width: label.preferred-width + 30px;
-    height: 36px;
-    border-radius: 9px;
+    height: 34px;
+    border-radius: 8px;
     background: self.enabled && self.hovered ? Theme.hover : Theme.field;
     opacity: self.enabled ? 1 : Theme.disabled-opacity;
     border-width: 1px;
@@ -150,43 +149,82 @@ component ProgressStack inherits Rectangle {
     }
 }
 
-component TelItem inherits HorizontalLayout {
+// One cell per episode in queue order; BottomBar shows ProgressStack past 80.
+component EpisodeStrip inherits HorizontalLayout {
+    in property <[QueueRow]> rows;
+    height: 14px;
+    spacing: rows.length > 40 ? 1px : 2px;
+    for row in root.rows: Rectangle {
+        horizontal-stretch: 1;
+        min-width: 1px;
+        preferred-width: 1px;
+        border-radius: 2px;
+        clip: true;
+        background: row.cell == RowCell.off ? transparent
+            : row.cell == RowCell.done ? Theme.accent
+            : row.cell == RowCell.failed ? Theme.err
+            : row.cell == RowCell.skipped ? Theme.mute
+            : row.cell == RowCell.live ? Theme.info.transparentize(72%)
+            : Theme.sel;
+        // Left out of the batch: a gap with a baseline.
+        if row.cell == RowCell.off: Rectangle {
+            y: parent.height - 2px;
+            height: 2px;
+            background: Theme.edge;
+        }
+        if row.cell == RowCell.live: Rectangle {
+            x: 0;
+            width: parent.width * clamp(row.progress, 0, 100) / 100;
+            background: Theme.info;
+        }
+    }
+}
+
+component TelItem inherits VerticalLayout {
     in property <string> label;
     in property <string> value;
     in property <string> line;
-    in property <color> tone;
     in property <bool> spark;
 
     horizontal-stretch: 0;
-    spacing: 8px;
+    alignment: center;
+    spacing: 4px;
+    min-width: self.spark ? 96px : 0px;
 
-    if root.spark: Rectangle {
-        y: (parent.height - self.height) / 2;
-        width: 64px;
-        height: 20px;
-        if root.line != "": Path {
-            viewbox-width: 64;
-            viewbox-height: 20;
-            commands: root.line;
-            stroke: root.tone;
-            stroke-width: 1.4px;
-            stroke-line-join: round;
-            accessible-role: none;
-        }
-    }
-    VerticalLayout {
-        alignment: center;
-        horizontal-stretch: 0;
+    HorizontalLayout {
+        spacing: 10px;
         Caption {
             text: root.label;
             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.mute;
+            horizontal-stretch: 1;
         }
-        Caption {
+        if root.spark: Caption {
             text: root.value;
             wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
             color: Theme.fg;
             font-weight: 600;
+        }
+    }
+    if !root.spark: Caption {
+        text: root.value;
+        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+        color: Theme.fg;
+        font-weight: 600;
+    }
+    if root.spark: Rectangle {
+        height: 14px;
+        if root.line != "": Path {
+            width: 100%;
+            height: 100%;
+            fit: fill;
+            viewbox-width: 64;
+            viewbox-height: 20;
+            commands: root.line;
+            stroke: Theme.mute;
+            stroke-width: 1.2px;
+            stroke-line-join: round;
+            accessible-role: none;
         }
     }
 }
@@ -194,6 +232,10 @@ component TelItem inherits HorizontalLayout {
 export component BottomBar inherits Rectangle {
     in property <JobControls> controls;
     in property <JobProgress> progress;
+    in property <[QueueRow]> rows;
+    // Hides EpisodeStrip while a list card is up; the strip draws queue rows directly, which still
+    // belong to the previous folder.
+    in property <bool> card-shown;
     in property <string> workers;
     in property <string> io-jobs;
     in property <Telemetry> telemetry;
@@ -201,7 +243,7 @@ export component BottomBar inherits Rectangle {
     callback stop();
 
     property <bool> wide: root.width >= 900px;
-    height: 61px;
+    height: 64px;
 
     Rectangle {
         y: 0;
@@ -219,7 +261,7 @@ export component BottomBar inherits Rectangle {
 
         CapButton {
             y: (parent.height - self.height) / 2;
-            height: 40px;
+            height: 38px;
             kind: root.controls.owns ? CapKind.stop : CapKind.run;
             text: root.controls.owns ? root.controls.stop-label : root.controls.run-label;
             enabled: root.controls.owns ? !root.controls.stop-disabled : !root.controls.run-disabled;
@@ -236,7 +278,7 @@ export component BottomBar inherits Rectangle {
             horizontal-stretch: 1;
             min-width: 0px;
             alignment: center;
-            spacing: 5px;
+            spacing: 6px;
             HorizontalLayout {
                 spacing: 8px;
                 Caption {
@@ -253,7 +295,10 @@ export component BottomBar inherits Rectangle {
                     color: Theme.mute;
                 }
             }
-            ProgressStack {
+            if !root.card-shown && root.rows.length > 0 && root.rows.length <= 80: EpisodeStrip {
+                rows: root.rows;
+            }
+            if root.card-shown || root.rows.length == 0 || root.rows.length > 80: ProgressStack {
                 progress: root.progress;
             }
         }
@@ -275,27 +320,25 @@ export component BottomBar inherits Rectangle {
         HorizontalLayout {
             property <bool> spark: root.width >= 1100px;
             horizontal-stretch: 0;
-            spacing: self.spark ? 14px : 10px;
+            spacing: self.spark ? 18px : 12px;
             TelItem {
                 label: "CPU";
                 value: root.telemetry.cpu;
                 line: root.telemetry.cpu-line;
-                tone: Theme.accent;
                 spark: parent.spark;
             }
             TelItem {
                 label: "RAM";
                 value: root.telemetry.ram;
                 line: root.telemetry.ram-line;
-                tone: Theme.done;
                 spark: parent.spark;
             }
             TelItem {
                 label: "Disk write";
                 value: root.telemetry.disk;
                 line: root.telemetry.disk-line;
-                tone: Theme.info;
                 spark: parent.spark;
+                min-width: self.spark ? 144px : 0px;
             }
         }
 

@@ -60,7 +60,6 @@ pub(crate) fn map_inspector(view: Option<&InspectorView>, mode: Mode) -> Inspect
         audio_warning: view.audio_warning.as_str().into(),
         subtitle_warning: view.subtitle_warning.as_str().into(),
         out_path: out_path.into(),
-        fonts_head: view.fonts_head.to_uppercase().into(),
         fonts: view.fonts.as_str().into(),
         subtitles: mode == Mode::Remux,
         assigned: assignment.is_some(),

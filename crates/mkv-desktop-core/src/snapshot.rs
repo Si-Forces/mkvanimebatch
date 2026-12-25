@@ -79,6 +79,11 @@ pub struct JobSnapshot {
 }
 
 impl JobSnapshot {
+    /// Whether the batch has announced its episodes.
+    pub(crate) fn has_batch(&self) -> bool {
+        !self.ordered_item_ids.is_empty()
+    }
+
     pub fn begin(job_id: u64, mode: PipelineMode, effective_settings: EffectiveSettings) -> Self {
         Self {
             job_id,
