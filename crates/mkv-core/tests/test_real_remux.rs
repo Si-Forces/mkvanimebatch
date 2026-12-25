@@ -759,30 +759,58 @@ fn long_running_ffmpeg_args(marker: &str) -> Vec<OsString> {
     .to_vec()
 }
 
-/// Whether a live process has `marker` in its command line. A zombie has an empty command
-/// line, so a killed but unreaped child does not count.
+/// Runs ffmpeg with [`long_running_ffmpeg_args`] through `SubprocessRunner` in its own task.
+fn spawn_long_running_ffmpeg(
+    marker: &str,
+    timeout: Duration,
+) -> tokio::task::JoinHandle<RawOutcome> {
+    let args = long_running_ffmpeg_args(marker);
+    tokio::spawn(async move {
+        SubprocessRunner
+            .run(Invocation {
+                tool: MediaTool::Ffmpeg,
+                args: &args,
+                timeout,
+                on_stdout_line: None,
+            })
+            .await
+    })
+}
+
+/// The `/proc/<pid>` directory of a live process whose command line contains `marker`. A zombie
+/// has an empty command line, so a killed but unreaped child does not match.
 #[cfg(target_os = "linux")]
-fn process_with_marker_exists(marker: &str) -> bool {
-    fs::read_dir("/proc")
-        .unwrap()
-        .flatten()
+fn find_process_with_marker(marker: &str) -> Option<std::path::PathBuf> {
+    fs::read_dir("/proc").unwrap().flatten().find_map(|entry| {
         // A process may exit between the listing and the read.
-        .filter_map(|entry| fs::read(entry.path().join("cmdline")).ok())
-        .any(|cmdline| String::from_utf8_lossy(&cmdline).contains(marker))
+        let cmdline = fs::read(entry.path().join("cmdline")).ok()?;
+        String::from_utf8_lossy(&cmdline)
+            .contains(marker)
+            .then(|| entry.path())
+    })
+}
+
+/// Reads field 19 (`nice`) from `/proc/<pid>/stat` (0-based index 16 after the last `)` closing
+/// `comm`, which may contain spaces or parentheses).
+#[cfg(target_os = "linux")]
+fn proc_nice(proc_dir: &Path) -> Option<i32> {
+    let stat = fs::read_to_string(proc_dir.join("stat")).ok()?;
+    let (_, after_comm) = stat.rsplit_once(')')?;
+    after_comm.split_whitespace().nth(16)?.parse().ok()
 }
 
 /// How long a process may take to appear after spawning, or to go after being killed.
 #[cfg(target_os = "linux")]
 const MARKER_DEADLINE: Duration = Duration::from_secs(5);
 
-/// Polls until `process_with_marker_exists(marker) == expected`, failing after
+/// Polls until `find_process_with_marker(marker).is_some() == expected`, failing after
 /// `MARKER_DEADLINE`.
 #[cfg(target_os = "linux")]
 async fn wait_for_marker(marker: &str, expected: bool) {
     use std::time::Instant;
 
     let deadline = Instant::now() + MARKER_DEADLINE;
-    while process_with_marker_exists(marker) != expected {
+    while find_process_with_marker(marker).is_some() != expected {
         assert!(
             Instant::now() < deadline,
             "process with marker {marker} {} within {MARKER_DEADLINE:?}",
@@ -804,18 +832,7 @@ async fn test_real_subprocess_runner_times_out_and_kills_the_tool() {
         return;
     }
     let marker = format!("timeout-test-{}", std::process::id());
-    let args = long_running_ffmpeg_args(&marker);
-
-    let task = tokio::spawn(async move {
-        SubprocessRunner
-            .run(Invocation {
-                tool: MediaTool::Ffmpeg,
-                args: &args,
-                timeout: Duration::from_secs(2),
-                on_stdout_line: None,
-            })
-            .await
-    });
+    let task = spawn_long_running_ffmpeg(&marker, Duration::from_secs(2));
     // The tool must be seen running, so its absence below proves the timeout killed it.
     #[cfg(target_os = "linux")]
     wait_for_marker(&marker, true).await;
@@ -832,18 +849,7 @@ async fn test_real_subprocess_runner_kills_the_tool_when_the_future_is_dropped()
         return;
     }
     let marker = format!("drop-test-{}", std::process::id());
-    let args = long_running_ffmpeg_args(&marker);
-
-    let task = tokio::spawn(async move {
-        SubprocessRunner
-            .run(Invocation {
-                tool: MediaTool::Ffmpeg,
-                args: &args,
-                timeout: Duration::from_secs(60),
-                on_stdout_line: None,
-            })
-            .await
-    });
+    let task = spawn_long_running_ffmpeg(&marker, Duration::from_secs(60));
     // Without /proc the drop below still runs, but nothing observes the process, so this
     // test only checks that dropping the future does not hang or panic there.
     #[cfg(target_os = "linux")]
@@ -853,4 +859,37 @@ async fn test_real_subprocess_runner_kills_the_tool_when_the_future_is_dropped()
     assert!(task.await.unwrap_err().is_cancelled());
     #[cfg(target_os = "linux")]
     wait_for_marker(&marker, false).await;
+}
+
+/// Media tools spawned through `SubprocessRunner` run at `nice` 10 on Linux (#334).
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn test_real_subprocess_runner_lowers_tool_priority() {
+    if !media_tools_available() {
+        return;
+    }
+    let marker = format!("priority-test-{}", std::process::id());
+    let task = spawn_long_running_ffmpeg(&marker, Duration::from_secs(60));
+
+    let deadline = std::time::Instant::now() + MARKER_DEADLINE;
+    let mut last_nice = None;
+    while std::time::Instant::now() < deadline {
+        if let Some(proc_dir) = find_process_with_marker(&marker) {
+            last_nice = proc_nice(&proc_dir);
+            if last_nice == Some(10) {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    task.abort();
+    let _ = task.await;
+    wait_for_marker(&marker, false).await;
+
+    assert_eq!(
+        last_nice,
+        Some(10),
+        "ffmpeg should run at nice 10 under SubprocessRunner"
+    );
 }

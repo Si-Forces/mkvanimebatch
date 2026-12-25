@@ -18,6 +18,15 @@ use crate::log_line::LogLine;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Windows process creation flag that schedules child tools below normal priority so encoders do
+/// not starve the desktop UI.
+#[cfg(windows)]
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+
+/// Linux `nice` value for child tools so encoders yield CPU time to the desktop UI.
+#[cfg(target_os = "linux")]
+const CHILD_NICE: i32 = 10;
+
 /// An external program the engine runs as a child process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaTool {
@@ -89,7 +98,7 @@ impl MediaToolRunner for SubprocessRunner {
         Box::pin(async move {
             let mut cmd = tokio::process::Command::new(invocation.tool.program());
             #[cfg(windows)]
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
             cmd.kill_on_drop(true)
                 .args(invocation.args)
                 .stdin(std::process::Stdio::null())
@@ -100,6 +109,23 @@ impl MediaToolRunner for SubprocessRunner {
                 Ok(child) => child,
                 Err(e) => return RawOutcome::FailedToRun(e.to_string()),
             };
+            // Keep this right after the spawn: it changes only the tool's first thread, and only
+            // threads started later inherit it.
+            #[cfg(target_os = "linux")]
+            if let Some(pid) = child
+                .id()
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(rustix::process::Pid::from_raw)
+            {
+                if let Err(error) = rustix::process::setpriority_process(Some(pid), CHILD_NICE) {
+                    tracing::debug!(
+                        tool = invocation.tool.program(),
+                        pid = pid.as_raw_pid(),
+                        %error,
+                        "could not lower media tool priority"
+                    );
+                }
+            }
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
 
