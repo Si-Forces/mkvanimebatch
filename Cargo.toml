@@ -18,7 +18,7 @@ repository = "https://github.com/Si-Forces/mkvanimebatch"
 # Exact pins: the host uses `unstable-winit-030` and the testing backend API is internal, so
 # Slint's semver covers neither. Bump all three together and re-check the winit helpers.
 [workspace.dependencies]
-slint = { version = "=1.19.0", default-features = false, features = [
+slint = { version = "=1.19.1", default-features = false, features = [
     "std",
     "compat-1-2",
     "backend-winit",
@@ -27,8 +27,8 @@ slint = { version = "=1.19.0", default-features = false, features = [
     "accessibility",
     "unstable-winit-030",
 ] }
-slint-build = "=1.19.0"
-i-slint-backend-testing = "=1.19.0"
+slint-build = "=1.19.1"
+i-slint-backend-testing = "=1.19.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
