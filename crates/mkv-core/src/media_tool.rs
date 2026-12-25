@@ -117,7 +117,10 @@ impl MediaToolRunner for SubprocessRunner {
                 .and_then(|id| i32::try_from(id).ok())
                 .and_then(rustix::process::Pid::from_raw)
             {
-                if let Err(error) = rustix::process::setpriority_process(Some(pid), CHILD_NICE) {
+                // An app started at an even lower priority (`nice -n 19`) keeps its tools there.
+                let nice = rustix::process::getpriority_process(None)
+                    .map_or(CHILD_NICE, |own| own.max(CHILD_NICE));
+                if let Err(error) = rustix::process::setpriority_process(Some(pid), nice) {
                     tracing::debug!(
                         tool = invocation.tool.program(),
                         pid = pid.as_raw_pid(),

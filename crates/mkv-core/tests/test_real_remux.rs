@@ -861,13 +861,15 @@ async fn test_real_subprocess_runner_kills_the_tool_when_the_future_is_dropped()
     wait_for_marker(&marker, false).await;
 }
 
-/// Media tools spawned through `SubprocessRunner` run at `nice` 10 on Linux (#334).
+/// Media tools spawned through `SubprocessRunner` run at `nice` 10 on Linux, or at the app's own
+/// value when that is higher (#334).
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn test_real_subprocess_runner_lowers_tool_priority() {
     if !media_tools_available() {
         return;
     }
+    let expected = Some(proc_nice(Path::new("/proc/self")).unwrap().max(10));
     let marker = format!("priority-test-{}", std::process::id());
     let task = spawn_long_running_ffmpeg(&marker, Duration::from_secs(60));
 
@@ -876,7 +878,7 @@ async fn test_real_subprocess_runner_lowers_tool_priority() {
     while std::time::Instant::now() < deadline {
         if let Some(proc_dir) = find_process_with_marker(&marker) {
             last_nice = proc_nice(&proc_dir);
-            if last_nice == Some(10) {
+            if last_nice == expected {
                 break;
             }
         }
@@ -884,12 +886,8 @@ async fn test_real_subprocess_runner_lowers_tool_priority() {
     }
 
     task.abort();
-    let _ = task.await;
+    assert!(task.await.unwrap_err().is_cancelled());
     wait_for_marker(&marker, false).await;
 
-    assert_eq!(
-        last_nice,
-        Some(10),
-        "ffmpeg should run at nice 10 under SubprocessRunner"
-    );
+    assert_eq!(last_nice, expected, "wrong nice value for ffmpeg");
 }
