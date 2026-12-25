@@ -588,6 +588,17 @@ pub struct EmptyList {
     pub description: &'static str,
 }
 
+pub fn scan_covers_queue(directory: Option<&str>, scan: &ScanView, rows: &[Row]) -> bool {
+    match scan {
+        ScanView::Idle => false,
+        // A rescan of the folder on screen (every Run forces one) keeps its rows.
+        ScanView::Scanning { directory: scanned } => {
+            rows.is_empty() || directory != Some(scanned.as_str())
+        }
+        ScanView::Failed { .. } => true,
+    }
+}
+
 pub fn empty_list(directory: Option<&str>, scan: &ScanView, rows: &[Row]) -> Option<EmptyList> {
     if !rows.is_empty() || *scan != ScanView::Idle {
         return None;
@@ -787,11 +798,33 @@ mod tests {
         assert!((segs.failed - 100.0 / 3.0).abs() < 0.01);
         // A dry run ends on planned episodes, which fill the strip too.
         assert_eq!(strip_cell(ItemStatus::Planned, true), StripCell::Done);
+        assert_eq!(strip_cell(ItemStatus::Skipped, true), StripCell::Skipped);
+        assert_eq!(strip_cell(ItemStatus::Cancelled, true), StripCell::Skipped);
 
         let lib = library(Some("/media/Show"), &rows);
         assert_eq!(lib.len(), 2);
         assert_eq!((lib[0].label.as_str(), lib[0].count), ("Show", 3));
         assert_eq!((lib[1].label.as_str(), lib[1].count), ("Season 1", 2));
+    }
+
+    #[test]
+    fn test_scan_covers_queue() {
+        let rows = [row("ep1.mkv", ItemStatus::Queued, false, true)];
+        let rescan = ScanView::Scanning {
+            directory: "/anime".into(),
+        };
+        let other = ScanView::Scanning {
+            directory: "/other".into(),
+        };
+        let failed = ScanView::Failed {
+            directory: "/anime".into(),
+        };
+
+        assert!(!scan_covers_queue(Some("/anime"), &ScanView::Idle, &rows));
+        assert!(!scan_covers_queue(Some("/anime"), &rescan, &rows));
+        assert!(scan_covers_queue(Some("/anime"), &rescan, &[]));
+        assert!(scan_covers_queue(Some("/anime"), &other, &rows));
+        assert!(scan_covers_queue(Some("/anime"), &failed, &rows));
     }
 
     #[test]

@@ -360,10 +360,10 @@ component FilterTab inherits ClickArea {
     min-width: content.preferred-width + 8px;
     preferred-width: content.preferred-width + 20px;
     border-radius: 5px;
-    background: on ? (Theme.dark ? Theme.sel : #ffffff) : self.hovered ? Theme.hover : transparent;
+    background: on ? (Theme.dark ? Theme.sel : Theme.content) : self.hovered ? Theme.hover : transparent;
     drop-shadow-blur: on && !Theme.dark ? 3px : 0px;
     drop-shadow-offset-y: on && !Theme.dark ? 1px : 0px;
-    drop-shadow-color: on && !Theme.dark ? #1f345030 : transparent;
+    drop-shadow-color: on && !Theme.dark ? Theme.shadow : transparent;
     accessible-role: radio-button;
     accessible-checkable: true;
     accessible-checked: on;
@@ -470,7 +470,7 @@ export component QueuePane inherits Rectangle {
                     width: min(tabs.preferred-width, root.width - 40px);
                     height: 30px;
                     border-radius: 7px;
-                    background: Theme.dark ? #ffffff0c : #23426512;
+                    background: Theme.hover;
                     tabs := HorizontalLayout {
                         padding: 2px;
                         spacing: 1px;

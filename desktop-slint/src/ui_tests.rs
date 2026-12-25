@@ -197,16 +197,16 @@ fn queue_scan_selection_filter_and_inspector_flow() {
     assert!(app.get_remux_head().filter_empty);
     assert!(!app.get_remux_rows().row_data(0).unwrap().shown);
 
-    // A rescan of the folder on screen keeps its rows; scanning another folder shows the card.
+    // A scanning view shows its card only when Desktop Core marks the scan as covering the queue.
     let mut view = rt.block_on(core.state()).unwrap().remux;
     view.scan = ScanView::Scanning {
         directory: "/anime".into(),
     };
+    view.scan_covers_queue = false;
     assert!(!crate::queue::map_head(&view, QueueFilter::All).card_shown);
-    view.scan = ScanView::Scanning {
-        directory: "/media/Season 2".into(),
-    };
-    assert!(crate::queue::map_head(&view, QueueFilter::All).card_shown);
+    view.scan_covers_queue = true;
+    let scanning = crate::queue::map_head(&view, QueueFilter::All);
+    assert!(scanning.card_shown && scanning.card_spinner);
 
     // A failed scan changes the displayed path without changing the queue identity used by the picker.
     rt.block_on(core.dispatch(Intent::ScanDirectory {

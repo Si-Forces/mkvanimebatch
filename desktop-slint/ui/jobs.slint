@@ -233,7 +233,8 @@ export component BottomBar inherits Rectangle {
     in property <JobControls> controls;
     in property <JobProgress> progress;
     in property <[QueueRow]> rows;
-    // The rows and batch behind a list card are the last folder's, so the bar and clock stay empty.
+    // Hides EpisodeStrip while a list card is up; the strip draws queue rows directly, which still
+    // belong to the previous folder.
     in property <bool> card-shown;
     in property <string> workers;
     in property <string> io-jobs;
@@ -289,7 +290,7 @@ export component BottomBar inherits Rectangle {
                     horizontal-stretch: 1;
                 }
                 Caption {
-                    text: root.card-shown ? "" : root.progress.clock;
+                    text: root.progress.clock;
                     wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
                     color: Theme.mute;
                 }
@@ -298,7 +299,7 @@ export component BottomBar inherits Rectangle {
                 rows: root.rows;
             }
             if root.card-shown || root.rows.length == 0 || root.rows.length > 80: ProgressStack {
-                progress: root.card-shown ? { done: 0 } : root.progress;
+                progress: root.progress;
             }
         }
 

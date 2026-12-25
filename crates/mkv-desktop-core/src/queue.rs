@@ -438,6 +438,9 @@ mod tests {
         assert_eq!(cells(&ticked), [StripCell::Queued, StripCell::Off]);
 
         let mut snap = begun(1);
+        let starting = queue.rows(Some(&snap), &MetaInputs::default(), Instant::now());
+        assert_eq!(cells(&starting), [StripCell::Queued, StripCell::Off]);
+
         snap.apply(&batch_start(&["ep1", "extra"]));
         snap.apply(&item_start("ep1"));
 

@@ -17,8 +17,8 @@ use crate::language::{LanguageStore, LanguageView};
 use crate::log::{error_line, LogBatch, LogView, RunLog};
 use crate::presentation::{
     batch, batch_clock, chips, controls, count_text, empty_list, filter_counts, library,
-    list_crumbs, list_title, progress_segments, Chips, Controls, EmptyList, Filters, Hold,
-    LibraryEntry, Progress,
+    list_crumbs, list_title, progress_segments, scan_covers_queue, Chips, Controls, EmptyList,
+    Filters, Hold, LibraryEntry, Progress,
 };
 use crate::queue::{Direction, Queue, Row};
 use crate::snapshot::JobSnapshot;
@@ -159,6 +159,7 @@ impl Outcome {
 pub struct ModeView {
     pub directory: Option<DirectoryIdentity>,
     pub scan: ScanView,
+    pub scan_covers_queue: bool,
     pub rows: Arc<Vec<Row>>,
     pub draft: SettingsDraft,
     pub outcome: Option<Outcome>,
@@ -383,6 +384,7 @@ impl ModeState {
         let batch = job.and_then(|(job, started_at)| batch(job, started_at, now));
         let directory = self.queue.directory();
         let directory_str = directory.map(DirectoryIdentity::as_str);
+        let scan_covers_queue = scan_covers_queue(directory_str, &self.scan, &rows);
         // A scan can fail while the queue still belongs to the last successful scan.
         let header_dir = match &self.scan {
             ScanView::Idle => directory_str,
@@ -390,16 +392,22 @@ impl ModeState {
                 Some(directory.as_str())
             }
         };
+        let (clock, progress) = if scan_covers_queue {
+            (String::new(), Progress::default())
+        } else {
+            (batch_clock(batch.as_ref()), progress_segments(&rows))
+        };
         ModeView {
             directory: directory.cloned(),
             scan: self.scan.clone(),
+            scan_covers_queue,
             draft: self.draft.clone(),
             outcome: self.outcome,
             title: list_title(header_dir),
             crumbs: list_crumbs(header_dir),
             count_text: count_text(&self.scan, &rows, batch.as_ref()),
-            clock: batch_clock(batch.as_ref()),
-            progress: progress_segments(&rows),
+            clock,
+            progress,
             filters: filter_counts(&rows),
             selected_count: rows.iter().filter(|row| row.selected).count(),
             total_count: rows.len(),

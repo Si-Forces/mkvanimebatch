@@ -661,6 +661,7 @@ async fn unnumbered_video_skips_automatic_sources_even_with_a_manual_assignment(
     .unwrap();
     let assigned = core.state().await.unwrap().remux;
     assert!(assigned.rows[0].meta.contains("Manual subs"));
+    assert_eq!(assigned.rows[0].meta_tone, crate::presentation::Tone::Mute);
     let insp = assigned.inspector.unwrap();
     assert_eq!(rung(&insp, 0), (true, "Used", "Opening.ass"));
     assert_eq!(rung(&insp, 2), (false, "Skipped", "ASS · English (eng)"));
@@ -674,6 +675,7 @@ async fn unnumbered_video_skips_automatic_sources_even_with_a_manual_assignment(
     .unwrap();
     let cleared = core.state().await.unwrap().remux;
     assert!(cleared.rows[0].meta.contains("Needs assignment"));
+    assert_eq!(cleared.rows[0].meta_tone, crate::presentation::Tone::Warn);
     assert_eq!(cleared.inspector.unwrap(), initial);
 
     core.dispatch(Intent::Inspect {
@@ -1085,4 +1087,60 @@ async fn test_rescan_updates_per_episode_subtitle_preview_and_extract_stays_unaf
     assert_eq!(extract.rows[1].meta, "ASS · English (eng) · 2 fonts");
     let ext_insp = extract.inspector.unwrap();
     assert!(ext_insp.ladder.is_empty() && ext_insp.options.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_scan_hides_previous_batch_clock_and_progress() {
+    let inspector = FakeInspector::default()
+        .with("/anime", manifest_of(&["ep1", "ep2"]))
+        .with_error("/media/Season 2", "permission denied");
+    let launcher = FakeLauncher::default();
+    let (core, _pub) = spawn_core(inspector, launcher.clone(), FakeSampler::default());
+
+    core.dispatch(Intent::ScanDirectory {
+        mode: REMUX,
+        path: "/anime".into(),
+        no_cache: false,
+    })
+    .await
+    .unwrap();
+    core.dispatch(Intent::EditDraft {
+        mode: REMUX,
+        changes: DraftChanges {
+            input_dir: Some("/anime".into()),
+            ..Default::default()
+        },
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(core.dispatch(Intent::Run { mode: REMUX }).await, Ok(true));
+    launcher.send_event(batch_start(&["ep1", "ep2"]));
+    launcher.send_event(item_start("ep1"));
+    launcher.send_event(item_complete("ep1", 1.0));
+    launcher.send_event(item_start("ep2"));
+    launcher.send_event(item_complete("ep2", 1.0));
+    launcher.send_event(batch_complete(true, false));
+    launcher.end_job(0);
+    tokio::time::sleep(PUBLISH_INTERVAL * 2).await;
+
+    let finished = core.state().await.unwrap().remux;
+    assert!(!finished.scan_covers_queue);
+    assert_eq!(finished.clock, "Finished");
+    assert!((finished.progress.done - 100.0).abs() < 0.01);
+
+    assert_eq!(
+        core.dispatch(Intent::ScanDirectory {
+            mode: REMUX,
+            path: "/media/Season 2".into(),
+            no_cache: false,
+        })
+        .await,
+        Ok(false)
+    );
+    let failed = core.state().await.unwrap().remux;
+    assert!(failed.scan_covers_queue);
+    assert_eq!(failed.count_text, "Scan failed");
+    assert!(failed.clock.is_empty());
+    assert_eq!(failed.progress, Progress::default());
 }
