@@ -1,6 +1,6 @@
 // Settings sheet, sidebar presets, and gear button using Slint std-widgets.
 import { Button, CheckBox, ComboBox, LineEdit, ScrollView, Slider } from "std-widgets.slint";
-import { Caption, ClickArea, GlassPane, Surface, Theme } from "theme.slint";
+import { Caption, ClickArea, GlassPane, Heading, Surface, Theme } from "theme.slint";
 import { Languages } from "languages.slint";
 import { CapButton, PillButton } from "jobs.slint";
 
@@ -79,12 +79,12 @@ export component PresetRow inherits ClickArea {
     in property <PresetItem> item;
 
     border-radius: 8px;
-    background: item.active ? Theme.accent-soft : self.hovered && self.enabled ? Theme.hover : transparent;
+    background: item.active ? Theme.sel : self.hovered && self.enabled ? Theme.hover : transparent;
     accessible-role: radio-button;
     accessible-checkable: true;
     accessible-checked: item.active;
     opacity: self.enabled ? 1 : Theme.disabled-opacity;
-    accessible-label: item.name + " " + item.sub;
+    accessible-label: item.name + " Opus " + item.sub;
 
     HorizontalLayout {
         padding-left: 10px;
@@ -95,79 +95,79 @@ export component PresetRow inherits ClickArea {
             width: 14px;
             height: 14px;
             border-radius: 7px;
-            border-width: root.item.active ? 4px : 1.5px;
+            border-width: root.item.active ? 4px : 1px;
             border-color: root.item.active ? Theme.accent : Theme.mute;
-            background: Theme.content;
         }
-        VerticalLayout {
-            alignment: center;
-            spacing: 2px;
-            Text {
-                text: root.item.name;
-                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                color: Theme.fg;
-                font-weight: root.item.active ? 600 : 500;
-                overflow: elide;
-                accessible-role: none;
-            }
-            Caption {
-                text: root.item.sub;
-                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                color: Theme.mute;
-                overflow: elide;
-                accessible-role: none;
-            }
+        Text {
+            text: root.item.name;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+            color: Theme.fg;
+            font-weight: root.item.active ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+        Caption {
+            text: root.item.sub;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+            color: Theme.mute;
+            vertical-alignment: center;
+            accessible-role: none;
         }
     }
 }
 
-export component SectionHead inherits Caption {
-    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-    color: Theme.mute;
-    font-weight: 600;
-    letter-spacing: 0.77px;
-}
-
 component Field inherits VerticalLayout {
     in property <string> label;
-    in property <bool> required;
 
     spacing: 4px;
     min-width: 0px;
     preferred-width: 0px;
     horizontal-stretch: 1;
 
-    HorizontalLayout {
-        spacing: 6px;
-        alignment: start;
-        Caption {
-            text: root.label;
-            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-            color: Theme.mute;
-            font-weight: 500;
-            // The field's control carries it as its label.
-            accessible-role: none;
-        }
-        if root.required: Caption {
-            text: "REQUIRED";
-            color: Theme.warn;
-            font-size: 11px;
-            font-weight: 600;
-            letter-spacing: 0.5px;
-            vertical-alignment: center;
-        }
+    Caption {
+        text: root.label;
+        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+        color: Theme.mute;
+        font-weight: 500;
+        // The field's control carries it as its label.
+        accessible-role: none;
     }
     @children
 }
 
-component FolderField inherits Field {
+component FolderField inherits HorizontalLayout {
+    in property <string> label;
+    in property <bool> required;
     in property <string> key;
     in-out property <string> value;
     in property <string> placeholder;
     in property <bool> enabled;
     in property <bool> flagged;
 
+    spacing: 12px;
+    min-width: 0px;
+
+    VerticalLayout {
+        width: 108px;
+        horizontal-stretch: 0;
+        alignment: center;
+        Caption {
+            text: root.label;
+            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+            color: Theme.path;
+            font-weight: 500;
+            accessible-role: none;
+        }
+        if root.required: Caption {
+            text: "Required";
+            color: Theme.warn;
+            font-weight: 500;
+        }
+    }
     HorizontalLayout {
+        horizontal-stretch: 1;
         spacing: 6px;
         Rectangle {
             horizontal-stretch: 1;
@@ -432,11 +432,11 @@ export component SettingsSheet inherits GlassPane {
                     VerticalLayout {
                         padding-top: 16px;
                         padding-bottom: 16px;
-                        spacing: 12px;
-                        SectionHead { text: "FOLDERS"; }
+                        spacing: 8px;
+                        Heading { text: "Folders"; }
                         FolderField {
                             label: "Input folder";
-                            required: true;
+                            required: root.form.input-dir == "";
                             key: "input_dir";
                             value <=> root.form.input-dir;
                             placeholder: "Release folder with the MKV episodes";
@@ -472,7 +472,7 @@ export component SettingsSheet inherits GlassPane {
                             padding-top: 16px;
                             padding-bottom: 16px;
                             spacing: 12px;
-                            SectionHead { text: "AUDIO & SUBTITLES"; }
+                            Heading { text: "Audio and subtitles"; }
                             HorizontalLayout {
                                 spacing: 12px;
                                 Field {
@@ -551,7 +551,7 @@ export component SettingsSheet inherits GlassPane {
                         padding-top: 16px;
                         padding-bottom: 16px;
                         spacing: 12px;
-                        SectionHead { text: "PERFORMANCE"; }
+                        Heading { text: "Performance"; }
                         HorizontalLayout {
                             spacing: 12px;
                             StepperField {
@@ -587,7 +587,7 @@ export component SettingsSheet inherits GlassPane {
                         padding-top: 16px;
                         padding-bottom: 16px;
                         spacing: 12px;
-                        SectionHead { text: "RUN OPTIONS"; }
+                        Heading { text: "Run options"; }
                         CheckBox {
                             text: "Dry run (plan only, write nothing)";
                             checked <=> root.form.dry-run;

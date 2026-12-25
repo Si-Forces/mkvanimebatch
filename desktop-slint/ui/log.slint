@@ -20,11 +20,11 @@ export component LogToggle inherits ClickArea {
     in property <LogBadge> badge;
 
     width: row.preferred-width + 28px;
-    height: 36px;
-    border-radius: 9px;
-    background: open ? Theme.accent-soft : self.hovered ? Theme.hover : Theme.field;
+    height: 34px;
+    border-radius: 8px;
+    background: open ? Theme.sel : self.hovered ? Theme.hover : Theme.field;
     border-width: 1px;
-    border-color: open ? Theme.accent-ring : Theme.edge;
+    border-color: Theme.edge;
     accessible-label: "Log";
     accessible-description: badge.description;
 

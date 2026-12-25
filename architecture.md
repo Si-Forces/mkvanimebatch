@@ -93,7 +93,7 @@ Toolkit-agnostic actor managing all desktop state and presentation values (ADR-0
 | [0006](docs/adr/0006-hybrid-ebml-probing-and-channel-streaming.md) | Hybrid EBML/fallback probing & Tokio channel streaming | Accepted |
 | [0007](docs/adr/0007-in-process-engine-bridge.md) | In-process Engine Bridge (rules carried into ADR-0016/0017) | Superseded |
 | [0008](docs/adr/0008-typed-engine-bridge-and-track-assignment-model.md) | `BatchRequest::resolve`, `PresetProfile`, fail-fast `TrackAssignment`, Item Settlement | Accepted |
-| [0009](docs/adr/0009-streaming-card-progress-and-item-duration-model.md) | Ring progress, centralized heartbeat, monotonic `Item Duration` | Accepted |
+| [0009](docs/adr/0009-streaming-card-progress-and-item-duration-model.md) | Ring and bar progress, centralized heartbeat, monotonic `Item Duration` | Accepted |
 | [0010](docs/adr/0010-mainline-rust-cutover-and-python-decommissioning.md) | Pure-Rust mainline cutover & Python removal | Accepted |
 | [0011](docs/adr/0011-selected-items-queue-and-concurrency-pipelining.md) | `selected_items`, global `JoinSet`, dual-governor `io_jobs` | Accepted |
 | [0012](docs/adr/0012-track-assignment-override-execution-and-seam-unification.md) | End-to-end `TrackAssignment` overrides, ms units & explicit-zero sync guard | Accepted |

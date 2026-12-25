@@ -78,7 +78,7 @@ export component TitleBar inherits Rectangle {
     callback minimize();
     callback toggle-maximize();
 
-    height: 46px;
+    height: 42px;
     accessible-role: window-title-bar;
     accessible-label: "MKV Anime Batch";
 
@@ -140,30 +140,27 @@ export component TitleBar inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: self.preferred-width;
         height: self.preferred-height;
-        spacing: 10px;
+        spacing: 8px;
 
         Image {
-            width: 32px;
-            height: 32px;
-            source: @image-url("brand-mark.svg");
+            width: 24px;
+            height: 24px;
+            source: @image-url("../icons/icon-small.svg");
             accessible-role: none;
         }
-        VerticalLayout {
-            alignment: center;
-            Text {
-                text: "MKV Anime Batch";
-                color: Theme.fg;
-                font-size: 14px;
-                font-weight: 700;
-                horizontal-alignment: center;
-                accessible-role: none;
-            }
-            Caption {
-                text: "by Sifahaz";
-                color: Theme.mute;
-                horizontal-alignment: center;
-                accessible-role: none;
-            }
+        Text {
+            text: "MKV Anime Batch";
+            color: Theme.fg;
+            font-size: 13px;
+            font-weight: 650;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Caption {
+            text: "by Sifahaz";
+            color: Theme.mute;
+            vertical-alignment: center;
+            accessible-role: none;
         }
     }
 }

@@ -102,7 +102,8 @@ async fn selected_track_and_mono_cap_under_hifi() {
     ];
     assert_eq!(view.rows.len(), previews.len());
     for (row, expected) in view.rows.iter().zip(previews) {
-        assert_preview(row, expected);
+        // The audio language is only in the Inspector.
+        assert_eq!(row.meta, format!("{expected} · No subs · 2 fonts"));
         assert_eq!(
             inspect(&core, &row.id).await.audio,
             format!("{expected} · Japanese (jpn)")
