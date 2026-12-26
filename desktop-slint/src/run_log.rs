@@ -1,7 +1,7 @@
 //! Per-mode Run Log model sync and clipboard Copy handler.
 
 use crate::publisher::SlintPublisher;
-use mkv_anime_batch_ui::{App, LogBadge, LogRow, LogTone, Mode};
+use mkv_anime_batch_ui::{App, LogBadge, LogFollow, LogRow, LogTone, Mode};
 use mkv_core::log_line::LogKind;
 use mkv_core::pipeline::PipelineMode;
 use mkv_desktop_core::log::{LogBatch, ShownLine};
@@ -129,7 +129,19 @@ pub(crate) fn apply(app: &App, mode: Mode, patch: LogPatch) {
         model.remove(0);
     }
     if !patch.rows.is_empty() {
-        model.extend(patch.rows);
+        // While the drawer follows the newest line, replace the rows: Slint 1.19's ListView misjudges
+        // the height of added ones and stops short (#340, drop with #301). Otherwise add to them, so
+        // the lines being read stay in place.
+        let follow = app.global::<LogFollow>();
+        let following = match mode {
+            Mode::Remux => follow.get_remux(),
+            Mode::Extract => follow.get_extract(),
+        };
+        if following {
+            model.set_vec(model.iter().chain(patch.rows).collect::<Vec<_>>());
+        } else {
+            model.extend(patch.rows);
+        }
     }
     if wrote {
         match mode {

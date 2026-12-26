@@ -6,22 +6,26 @@ use crate::intents;
 use crate::preferences;
 use crate::publisher::{install_models, SlintPublisher};
 use crate::run_log;
+use i_slint_backend_testing::{mock_elapsed_time, ElementHandle};
 use mkv_anime_batch_ui::{App, Languages, Mode, QueueFilter, Sheet, StatusTone, Theme};
 use mkv_core::item_id::ItemId;
+use mkv_core::log_line::LogLine;
 use mkv_core::manifest::{InspectionManifest, InspectionMetadata, ManifestItem};
 use mkv_core::pipeline::PipelineMode;
 use mkv_core::request::{BatchRequest, EffectiveSettings};
-use mkv_desktop_core::actor::{ActorSink, Core, CoreHandle, Intent, Ports, ScanView};
+use mkv_desktop_core::actor::{ActorSink, Core, CoreHandle, Intent, Ports, Publisher, ScanView};
 use mkv_desktop_core::control::{Launcher, StopTarget};
 use mkv_desktop_core::inspection::Inspector;
 use mkv_desktop_core::job::{DirectoryIdentity, JobDone, JobSink, JobStarted};
 use mkv_desktop_core::language::LanguageStore;
+use mkv_desktop_core::log::RunLog;
 use mkv_desktop_core::telemetry::{Sampler, TelemetryData};
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model};
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Clone, Default)]
 struct FakeInspector {
@@ -328,6 +332,33 @@ fn confirm_dialog_and_log_copy_work_end_to_end() {
         .lock()
         .unwrap()
         .contains("Persistent inspection cache cleared."));
+}
+
+#[test]
+fn log_drawer_follows_lines_that_arrive_together() {
+    let (_rt, app, _core, publisher) = harness(FakeInspector::default(), FakeLauncher::default());
+    app.set_log_open(true);
+    app.show().unwrap();
+
+    // A few short lines, then wrapped ones that don't fit the drawer, then more short ones.
+    let mut log = RunLog::new(PipelineMode::Remux);
+    for (episodes, text) in [
+        (0..3, "Skipped".to_owned()),
+        (3..11, "Skipped, output exists. ".repeat(12)),
+        (11..40, "Skipped".to_owned()),
+    ] {
+        let lines: Vec<_> = episodes
+            .map(|n| LogLine::note(format!("Episode {n}: {text}")))
+            .collect();
+        publisher.logs(&log.push(&lines));
+        publisher.flush();
+        mock_elapsed_time(Duration::from_millis(16));
+
+        // The list only builds the rows in view.
+        let newest = &lines.last().unwrap().text;
+        let mut shown = ElementHandle::find_by_accessible_label(&app, newest);
+        assert!(shown.next().is_some(), "not in view: {newest}");
+    }
 }
 
 #[test]

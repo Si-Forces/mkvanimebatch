@@ -70,13 +70,20 @@ export component LogToggle inherits ClickArea {
     }
 }
 
+// Whether each mode's log keeps its newest line in view.
+export global LogFollow {
+    in-out property <bool> remux: true;
+    in-out property <bool> extract: true;
+}
+
 component LogConsole inherits Rectangle {
     in property <[LogRow]> rows;
     in property <int> version;
-    property <bool> follow: true;
+    in-out property <bool> follow;
 
     // The drawer is made on each open: start at the newest line, as a closed drawer would have followed.
     init => {
+        root.follow = true;
         if root.rows.length > 0 {
             list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant);
         }
@@ -185,6 +192,7 @@ export component LogDrawer inherits GlassPane {
                 visible: !root.extract;
                 rows: root.remux-rows;
                 version: root.remux-version;
+                follow <=> LogFollow.remux;
             }
             LogConsole {
                 width: parent.width;
@@ -192,6 +200,7 @@ export component LogDrawer inherits GlassPane {
                 visible: root.extract;
                 rows: root.extract-rows;
                 version: root.extract-version;
+                follow <=> LogFollow.extract;
             }
         }
     }
