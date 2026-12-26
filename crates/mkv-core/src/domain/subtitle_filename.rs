@@ -55,23 +55,16 @@ fn marker_language(stem: &str, caps: &Captures) -> Option<String> {
     let tail = &stem[full.end()..];
     if let Some(bracket) = caps.name("bracket").or_else(|| caps.name("paren")) {
         let tag = without_descriptors(bracket.as_str().trim());
-        let plain = canonical(tag).filter(|_| !tag.contains('-'));
+        let plain = !tag.contains('-') && canonical(tag).is_some();
         // Uppercase [CR] marks a release source. A leading [SSA] or [sam] names the release
         // group, but common codes like [ENG] stay languages.
-        if full.as_str() == "[CR]"
-            || (full.start() == 0 && plain.is_some() && !is_bare_language(tag))
-        {
+        if full.as_str() == "[CR]" || (full.start() == 0 && plain && !is_bare_language(tag)) {
             return None;
         }
         if tag.eq_ignore_ascii_case("indo") {
             return Some("ind".into());
         }
-        // Square brackets have historically expanded short codes for Automatic ranking.
-        return plain
-            .filter(|_| caps.name("bracket").is_some())
-            .map(str::to_owned)
-            .or_else(|| filename_code(tag))
-            .or_else(|| named(tag).map(str::to_owned));
+        return filename_code(tag).or_else(|| named(tag).map(str::to_owned));
     }
 
     let suffix = caps.name("suffix");
