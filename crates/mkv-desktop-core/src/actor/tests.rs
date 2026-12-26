@@ -43,6 +43,7 @@ impl Publisher for RecordingPublisher {
 #[derive(Clone, Default)]
 struct FakeInspector {
     manifests: Arc<Mutex<HashMap<String, Result<InspectionManifest, String>>>>,
+    canonical: Arc<Mutex<HashMap<String, String>>>,
     delay: Duration,
     cleared: Arc<AtomicUsize>,
     inspect_calls: Arc<AtomicUsize>,
@@ -56,6 +57,14 @@ impl FakeInspector {
     fn with(self, path: &str, manifest: InspectionManifest) -> Self {
         self.set(path, manifest);
         self
+    }
+
+    fn with_canonical(self, path: &str, canonical: &str, manifest: InspectionManifest) -> Self {
+        self.canonical
+            .lock()
+            .unwrap()
+            .insert(path.into(), canonical.into());
+        self.with(path, manifest)
     }
 
     fn set(&self, path: &str, manifest: InspectionManifest) {
@@ -83,6 +92,7 @@ impl Inspector for FakeInspector {
     ) -> impl Future<Output = Result<(InspectionManifest, DirectoryIdentity), String>> + Send + use<>
     {
         let manifests = Arc::clone(&self.manifests);
+        let canonical = Arc::clone(&self.canonical);
         let inspect_calls = Arc::clone(&self.inspect_calls);
         let delay = self.delay;
         async move {
@@ -96,7 +106,13 @@ impl Inspector for FakeInspector {
                 .get(&path)
                 .cloned()
                 .unwrap_or_else(|| Err(format!("Missing directory: {path}")));
-            entry.map(|m| (m, DirectoryIdentity::from_display_canonical(path)))
+            let resolved = canonical
+                .lock()
+                .unwrap()
+                .get(&path)
+                .cloned()
+                .unwrap_or(path);
+            entry.map(|m| (m, DirectoryIdentity::from_display_canonical(resolved)))
         }
     }
 
@@ -1143,4 +1159,89 @@ async fn failed_scan_hides_previous_batch_clock_and_progress() {
     assert_eq!(failed.count_text, "Scan failed");
     assert!(failed.clock.is_empty());
     assert_eq!(failed.progress, Progress::default());
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_through_symlinked_path_keeps_finished_batch_during_rescan() {
+    let inspector = FakeInspector {
+        delay: Duration::from_secs(1),
+        ..Default::default()
+    }
+    .with_canonical(
+        "/anime-link",
+        "/media/Season 1",
+        manifest_of(&["ep1", "ep2"]),
+    )
+    .with("/media/Season 2", manifest_of(&["ep3"]));
+    let launcher = FakeLauncher::default();
+    let (core, _pub) = spawn_core(inspector, launcher.clone(), FakeSampler::default());
+
+    core.dispatch(Intent::ScanDirectory {
+        mode: REMUX,
+        path: "/anime-link".into(),
+        no_cache: false,
+    })
+    .await
+    .unwrap();
+    core.dispatch(Intent::EditDraft {
+        mode: REMUX,
+        changes: DraftChanges {
+            input_dir: Some("/anime-link".into()),
+            ..Default::default()
+        },
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(core.dispatch(Intent::Run { mode: REMUX }).await, Ok(true));
+    launcher.send_event(batch_start(&["ep1", "ep2"]));
+    launcher.send_event(item_start("ep1"));
+    launcher.send_event(item_complete("ep1", 1.0));
+    launcher.send_event(item_start("ep2"));
+    launcher.send_event(item_complete("ep2", 1.0));
+    launcher.send_event(batch_complete(true, false));
+    launcher.end_job(0);
+    tokio::time::sleep(PUBLISH_INTERVAL * 2).await;
+
+    let second_run = core.dispatch(Intent::Run { mode: REMUX });
+    tokio::time::sleep(PUBLISH_INTERVAL * 2).await;
+
+    let scanning = core.state().await.unwrap().remux;
+    assert_eq!(
+        scanning.scan,
+        ScanView::Scanning {
+            directory: "/anime-link".into(),
+        }
+    );
+    assert!(!scanning.scan_covers_queue);
+    assert_eq!(scanning.rows.len(), 2);
+    assert_eq!(scanning.clock, "Finished");
+    assert!((scanning.progress.done - 100.0).abs() < 0.01);
+    assert_eq!(scanning.title, "Season 1");
+    assert_eq!(scanning.crumbs, vec!["media", "Season 1"]);
+    assert_eq!(scanning.count_text, "Scanning…");
+
+    assert_eq!(second_run.await, Ok(true));
+    launcher.end_job(0);
+    tokio::time::sleep(PUBLISH_INTERVAL * 2).await;
+
+    let other_scan = core.dispatch(Intent::ScanDirectory {
+        mode: REMUX,
+        path: "/media/Season 2".into(),
+        no_cache: false,
+    });
+    tokio::time::sleep(PUBLISH_INTERVAL * 2).await;
+
+    let other = core.state().await.unwrap().remux;
+    assert_eq!(
+        other.scan,
+        ScanView::Scanning {
+            directory: "/media/Season 2".into(),
+        }
+    );
+    assert!(other.scan_covers_queue);
+    assert!(other.clock.is_empty());
+    assert_eq!(other.title, "Season 2");
+
+    assert_eq!(other_scan.await, Ok(true));
 }

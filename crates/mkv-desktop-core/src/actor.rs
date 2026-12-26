@@ -354,6 +354,7 @@ impl JobSink for ActorSink {
 struct ModeState {
     mode: PipelineMode,
     queue: Queue,
+    scanned_as: Option<String>,
     draft: SettingsDraft,
     log: RunLog,
     scan: ScanView,
@@ -368,6 +369,7 @@ impl ModeState {
         Self {
             mode,
             queue: Queue::default(),
+            scanned_as: None,
             draft: SettingsDraft::new(mode),
             log: RunLog::new(mode),
             scan: ScanView::Idle,
@@ -384,13 +386,16 @@ impl ModeState {
         let batch = job.and_then(|(job, started_at)| batch(job, started_at, now));
         let directory = self.queue.directory();
         let directory_str = directory.map(DirectoryIdentity::as_str);
-        let scan_covers_queue = scan_covers_queue(directory_str, &self.scan, &rows);
-        // A scan can fail while the queue still belongs to the last successful scan.
+        let scan_covers_queue =
+            scan_covers_queue(directory_str, self.scanned_as.as_deref(), &self.scan, &rows);
+        // Use the scan's own path only when it covers the queue; rescans keep the real folder header.
         let header_dir = match &self.scan {
-            ScanView::Idle => directory_str,
-            ScanView::Scanning { directory } | ScanView::Failed { directory } => {
+            ScanView::Scanning { directory } | ScanView::Failed { directory }
+                if scan_covers_queue =>
+            {
                 Some(directory.as_str())
             }
+            _ => directory_str,
         };
         let (clock, progress) = if scan_covers_queue {
             (String::new(), Progress::default())
@@ -902,6 +907,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         let path = path.trim().to_string();
         if path.is_empty() {
             state.queue.reset();
+            state.scanned_as = None;
             state.scan = ScanView::Idle;
             self.touch(mode);
             self.clear_snapshot(mode);
@@ -966,7 +972,9 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                         tracks.retain(is_extractable_subtitle);
                     }
                 }
-                self.mode(mode).queue.accept(manifest, dir);
+                let state = self.mode(mode);
+                state.queue.accept(manifest, dir);
+                state.scanned_as = Some(directory);
                 if mode == PipelineMode::Remux {
                     self.refresh_assets();
                 }
