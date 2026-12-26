@@ -33,7 +33,7 @@ pub fn is_undetermined(tag: &str) -> bool {
         .eq_ignore_ascii_case("und")
 }
 
-/// Keeps plain ISO codes for ranking and normalizes compound tags for mkvmerge.
+/// Lowercases plain ISO codes and normalizes compound tags for mkvmerge.
 pub(crate) fn filename_code(tag: &str) -> Option<String> {
     let (code, aliases, _) = lookup(tag).or(is_undetermined(tag).then_some(("und", "", "")))?;
     let Some((_, subtags)) = tag.split_once('-') else {

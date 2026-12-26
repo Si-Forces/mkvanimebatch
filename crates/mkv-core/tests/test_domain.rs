@@ -427,7 +427,7 @@ fn language_search_and_track_tags_share_the_iso_catalog() {
 
 #[test]
 fn test_detect_sub_lang_brackets() {
-    assert_eq!(detect_sub_lang("EP01[ID]"), "ind");
+    assert_eq!(detect_sub_lang("EP01[ID]"), "id");
     assert_eq!(detect_sub_lang("EP01[Indonesian]"), "ind");
     assert_eq!(detect_sub_lang("Show - 01 [Indo]"), "ind");
     assert_eq!(detect_sub_lang("EP01[English]"), "eng");
@@ -484,7 +484,7 @@ fn test_detect_sub_lang_structured_tags_and_release_word_collisions() {
         ("Show 01 [es-419] [English]", "eng"),
         ("Show 01.es-419.en-GB", "en-GB"),
         ("Show 01.hi", "und"),
-        ("Show 01 [hi]", "hin"),
+        ("Show 01 [hi]", "hi"),
         ("Show 01 [Hi-Res Audio]", "und"),
         ("Show 01 [Hi-Res]", "und"),
         ("Show 01 [CR-WEB]", "und"),
@@ -505,7 +505,7 @@ fn test_detect_sub_lang_structured_tags_and_release_word_collisions() {
         ("[CR] Show 01", "und"),
         ("[Group] [CR] Show 01", "und"),
         ("Show 01 [CR]", "und"),
-        ("Show 01 [cr]", "cre"),
+        ("Show 01 [cr]", "cr"),
         ("Show 01 (hi)", "hi"),
         ("Show 01 [French]", "fra"),
         ("Show 01 [Hindi]", "hin"),
@@ -539,10 +539,10 @@ fn test_detect_sub_lang_suffixes() {
 fn test_detect_sub_lang_case_and_shortcodes() {
     assert_eq!(detect_sub_lang("EP01[INDONESIAN]"), "ind");
     assert_eq!(detect_sub_lang("EP01[ind]"), "ind");
-    assert_eq!(detect_sub_lang("EP01[id]"), "ind");
-    assert_eq!(detect_sub_lang("EP01[en]"), "eng");
+    assert_eq!(detect_sub_lang("EP01[id]"), "id");
+    assert_eq!(detect_sub_lang("EP01[en]"), "en");
     assert_eq!(detect_sub_lang("EP01[eng]"), "eng");
-    assert_eq!(detect_sub_lang("EP01[ja]"), "jpn");
+    assert_eq!(detect_sub_lang("EP01[ja]"), "ja");
     assert_eq!(detect_sub_lang("EP01[jpn]"), "jpn");
 }
 
@@ -627,8 +627,8 @@ fn test_select_best_subtitle_track_language_precedence() {
         (("eng", "id"), (2, "id")),
         (("eng", "und"), (2, "und")),
         (("eng", "und-Latn"), (2, "und-Latn")),
-        (("id", "ind"), (2, "ind")),
-        (("en", "eng"), (2, "eng")),
+        (("id", "ind"), (1, "id")),
+        (("en", "eng"), (1, "en")),
         (("eng", "jpn"), (1, "eng")),
         // Unrecognized languages tie; the lower track ID wins.
         (("zho", "kor"), (1, "zho")),
@@ -744,16 +744,12 @@ fn test_select_best_subtitle_track_codec_filter() {
 fn test_score_subtitle_category_ranking() {
     let ranked = [
         ("ind", true),
-        ("id", true),
         ("und", true),
         ("eng", true),
-        ("en", true),
         ("zho", true),
         ("ind", false),
-        ("id", false),
         ("und", false),
         ("eng", false),
-        ("en", false),
         ("zho", false),
     ];
     let scores: Vec<i32> = ranked
@@ -764,6 +760,21 @@ fn test_score_subtitle_category_ranking() {
         scores.windows(2).all(|w| w[0] > w[1]),
         "scores must strictly decrease in rank order: {scores:?}"
     );
+    for is_ass in [true, false] {
+        for (alias, canon) in [
+            ("id", "ind"),
+            ("id-ID", "ind"),
+            ("IND", "ind"),
+            ("en", "eng"),
+            ("en-GB", "eng"),
+        ] {
+            assert_eq!(
+                score_subtitle_category(alias, is_ass),
+                score_subtitle_category(canon, is_ass),
+                "{alias} vs {canon} (is_ass={is_ass})"
+            );
+        }
+    }
 }
 
 // ─── AUDIO PICKER TESTS ──────────────────────────────────────────────────────
