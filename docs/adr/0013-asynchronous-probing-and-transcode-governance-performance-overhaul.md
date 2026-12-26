@@ -28,3 +28,4 @@ Profiling `mkv-core` identified four bottlenecks: blocking `mkvmerge -J` fallbac
 4. **Streaming Cache Persistence & `MediaToolRunner`**:
    - `PersistentInspectCache` streams directly to a `BufWriter` temp file and atomically promotes it.
    - External tools (`mkvmerge`, `mkvextract`, `ffmpeg`) execute through `MediaToolRunner` with `kill_on_drop(true)`, allowing deterministic test doubles without mutating `PATH`.
+   - `SubprocessRunner` lowers child tool priority (`nice` 10 on Linux, or the app's own value if higher; `BELOW_NORMAL_PRIORITY_CLASS` on Windows) so concurrent encoders do not starve the desktop UI during a batch.
