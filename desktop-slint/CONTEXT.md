@@ -13,6 +13,7 @@ Native desktop GUI over `mkv-core`: presents the episode queue, drives preflight
 | **Directory Identity** | Canonicalized directory path produced by the Engine Bridge and compared byte-for-byte by Queue and Run preflight. |
 | **Job Snapshot & Item Settlement** | In-memory projection of participating batch items; on termination, the bridge supervisor authors `ItemComplete` for every item left open (`cancelled` on stop, `error` otherwise). |
 | **Queue & Selection** | Per-mode manifest items with user-marked subset, execution order, and 1:1 Track Assignments; rows overlay the active `JobSnapshot`. |
+| **Rescan** | A scan of the folder whose episodes are already in the queue, started by the user or by Run. It keeps the episodes on screen while it runs, and keeps order, selection and Track Assignments for the episodes it finds again. |
 | **Library & Episode Inspector** | Sidebar release list (scroll navigation) and right-hand episode detail pane showing output path, effective Remux video tag, audio and subtitle choices, Track Assignment controls, Extract Subtitle Preview, fonts and Language Fallback warnings. |
 | **Remux Audio Preview** | The queue row and Episode Inspector’s description of the Selected Audio Track under the current Settings Draft. It shows passthrough for copied audio or the Effective Opus Bitrate for FLAC. |
 | **Language Preferences** | App-wide choices persisted for the current user, separate from each mode’s live Settings Draft. The dialog stages changes until Save and refreshes both modes together. |

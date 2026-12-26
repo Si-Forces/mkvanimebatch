@@ -13,6 +13,7 @@ use mkv_core::pipeline::PipelineMode;
 use mkv_core::remux::{capped_opus_bitrate, is_flac_audio_codec};
 use mkv_core::request::EffectiveSettings;
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_SKIPPED: &str = "Skipped";
@@ -588,12 +589,23 @@ pub struct EmptyList {
     pub description: &'static str,
 }
 
-pub fn scan_covers_queue(directory: Option<&str>, scan: &ScanView, rows: &[Row]) -> bool {
+/// `scanned_as` is the path text whose scan produced the queue. It can differ from the canonical
+/// `directory` (a symlink, a mapped drive) and only decides what stays on screen.
+pub fn scan_covers_queue(
+    directory: Option<&str>,
+    scanned_as: Option<&str>,
+    scan: &ScanView,
+    rows: &[Row],
+) -> bool {
     match scan {
         ScanView::Idle => false,
         // A rescan of the folder on screen (every Run forces one) keeps its rows.
         ScanView::Scanning { directory: scanned } => {
-            rows.is_empty() || directory != Some(scanned.as_str())
+            let rescan = [directory, scanned_as]
+                .into_iter()
+                .flatten()
+                .any(|known| Path::new(known) == Path::new(scanned));
+            rows.is_empty() || !rescan
         }
         ScanView::Failed { .. } => true,
     }
@@ -813,6 +825,12 @@ mod tests {
         let rescan = ScanView::Scanning {
             directory: "/anime".into(),
         };
+        let trailing_slash = ScanView::Scanning {
+            directory: "/anime/".into(),
+        };
+        let symlink = ScanView::Scanning {
+            directory: "/anime-link".into(),
+        };
         let other = ScanView::Scanning {
             directory: "/other".into(),
         };
@@ -820,11 +838,28 @@ mod tests {
             directory: "/anime".into(),
         };
 
-        assert!(!scan_covers_queue(Some("/anime"), &ScanView::Idle, &rows));
-        assert!(!scan_covers_queue(Some("/anime"), &rescan, &rows));
-        assert!(scan_covers_queue(Some("/anime"), &rescan, &[]));
-        assert!(scan_covers_queue(Some("/anime"), &other, &rows));
-        assert!(scan_covers_queue(Some("/anime"), &failed, &rows));
+        assert!(!scan_covers_queue(
+            Some("/anime"),
+            None,
+            &ScanView::Idle,
+            &rows
+        ));
+        assert!(!scan_covers_queue(Some("/anime"), None, &rescan, &rows));
+        assert!(!scan_covers_queue(
+            Some("/anime"),
+            None,
+            &trailing_slash,
+            &rows
+        ));
+        assert!(!scan_covers_queue(
+            Some("/media/Season 1"),
+            Some("/anime-link"),
+            &symlink,
+            &rows
+        ));
+        assert!(scan_covers_queue(Some("/anime"), None, &rescan, &[]));
+        assert!(scan_covers_queue(Some("/anime"), None, &other, &rows));
+        assert!(scan_covers_queue(Some("/anime"), None, &failed, &rows));
     }
 
     #[test]
