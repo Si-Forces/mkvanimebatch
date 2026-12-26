@@ -190,16 +190,9 @@ pub fn natural_sort_key(text: &str) -> Vec<NaturalSortToken> {
 
 // ─── LANGUAGE AND MIME CONFIG ────────────────────────────────────────────────
 
-const DIALOGUE_KEYWORDS: &[&str] = &[
-    "full",
-    "dialogue",
-    "dialog",
-    "main",
-    "complete",
-    "indo",
-    "indonesia",
-    "indonesian",
-];
+const DIALOGUE_WORDS: &[&str] = &["full", "dialogue", "dialog", "main", "complete"];
+const SIGNS_MARKERS: &[&str] = &["signs", "songs", "karaoke", "forced"];
+const INDONESIAN_WORDS: &[&str] = &["indo", "indonesia", "indonesian"];
 
 pub const COVER_EXTENSIONS: &[&str] = &[".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"];
 pub const FONT_EXTENSIONS: &[&str] = &[".ttf", ".ttc", ".otf", ".woff", ".woff2", ".eot"];
@@ -738,23 +731,45 @@ pub fn parse_episode(name: &str) -> Option<EpisodeInfo> {
 
 // ─── TRACK SELECTION & HEURISTICS ────────────────────────────────────────────
 
-static SPLIT_WORDS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\-_]+").unwrap());
-
-pub fn is_dialogue_track(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    SPLIT_WORDS_RE
-        .split(&lower)
-        .any(|token| DIALOGUE_KEYWORDS.contains(&token))
+/// Dialogue-cue level of a subtitle filename or embedded track name, ordered from
+/// lowest to highest ranking priority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DialogueLevel {
+    SignsOnly,
+    Unmarked,
+    Dialogue,
 }
 
-/// Filenames also separate words with dots. There an Indonesian word names the language, so
-/// `Signs.Indonesian` is not dialogue.
-pub(crate) fn is_dialogue_file(stem: &str) -> bool {
-    let lower = stem.to_lowercase();
-    is_dialogue_track(stem)
-        || lower
-            .split(['.', ' ', '_', '-'])
-            .any(|word| DIALOGUE_KEYWORDS.contains(&word) && !word.starts_with("indo"))
+fn split_words(lower: &str) -> impl Iterator<Item = &str> {
+    lower.split(|c: char| !c.is_alphanumeric())
+}
+
+/// Returns the dialogue-cue level of a subtitle filename stem or embedded track name.
+pub fn subtitle_dialogue_level(name: &str) -> DialogueLevel {
+    let lower = name.to_lowercase();
+    let mut has_signs = false;
+    let mut has_indo = false;
+    for word in split_words(&lower) {
+        if DIALOGUE_WORDS.contains(&word) {
+            return DialogueLevel::Dialogue;
+        }
+        if SIGNS_MARKERS.contains(&word) {
+            has_signs = true;
+        } else if INDONESIAN_WORDS.contains(&word) {
+            has_indo = true;
+        }
+    }
+    if has_signs {
+        DialogueLevel::SignsOnly
+    } else if has_indo {
+        DialogueLevel::Dialogue
+    } else {
+        DialogueLevel::Unmarked
+    }
+}
+
+fn is_dialogue_track(name: &str) -> bool {
+    split_words(&name.to_lowercase()).any(|word| DIALOGUE_WORDS.contains(&word))
 }
 
 /// Picks the embedded subtitle track to use, returning its track ID and language.
@@ -784,9 +799,9 @@ pub fn select_best_subtitle_track(
             let ranked = canonical(language)
                 .filter(|_| matched || t.properties.language_ietf.is_some())
                 .unwrap_or(language);
-            let is_dialogue = is_dialogue_track(t.properties.track_name.as_deref().unwrap_or(""));
+            let level = subtitle_dialogue_level(t.properties.track_name.as_deref().unwrap_or(""));
             let score = score_subtitle_category(ranked, codec_id == "s_text/ass");
-            Some(((matched, score, is_dialogue, Reverse(tid)), tid, language))
+            Some(((matched, score, level, Reverse(tid)), tid, language))
         })
         .max_by_key(|(key, ..)| *key)
         .map(|(_, tid, language)| (tid, language.to_string()))

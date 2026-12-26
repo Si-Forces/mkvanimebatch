@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::domain::{
-    ancestor_dirs, detect_sub_lang, is_dialogue_file, lang_label, lang_mkv_tag, natural_sort_key,
-    parse_episode, score_subtitle_category, season_is_exact, seasons_match,
-    select_best_subtitle_track, EpisodeInfo, MkvTrack, NaturalSortToken, COVER_EXTENSIONS,
+    ancestor_dirs, detect_sub_lang, lang_label, lang_mkv_tag, natural_sort_key, parse_episode,
+    score_subtitle_category, season_is_exact, seasons_match, select_best_subtitle_track,
+    subtitle_dialogue_level, DialogueLevel, EpisodeInfo, MkvTrack, NaturalSortToken,
+    COVER_EXTENSIONS,
 };
 use crate::fonts::{find_fonts_dir, scan_fonts, FontInfo};
 use crate::language::canonical;
@@ -93,7 +94,7 @@ struct SubEntry {
     lang: String,
     is_ass: bool,
     category_score: i32,
-    is_dialogue: bool,
+    dialogue_level: DialogueLevel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -303,13 +304,13 @@ impl SubIndex {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("ass"));
         let category_score = score_subtitle_category(&lang, is_ass);
-        let is_dialogue = is_dialogue_file(&sub_file.stem);
+        let dialogue_level = subtitle_dialogue_level(&sub_file.stem);
         self.index.entry(key).or_default().push(SubEntry {
             file: sub_file,
             lang,
             is_ass,
             category_score,
-            is_dialogue,
+            dialogue_level,
         });
     }
 
@@ -341,7 +342,7 @@ impl SubIndex {
                         } else {
                             entry.category_score
                         },
-                        entry.is_dialogue,
+                        entry.dialogue_level,
                         std::cmp::Reverse(entry.file.name.len()),
                         std::cmp::Reverse(idx),
                     ),
