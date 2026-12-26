@@ -1,8 +1,8 @@
 use mkv_core::domain::{
-    detect_sub_lang, is_dialogue_track, natural_sort_key, output_stem, parse_episode, promote_file,
+    detect_sub_lang, natural_sort_key, output_stem, parse_episode, promote_file,
     resolve_output_dir, safe_filename, score_subtitle_category, season_is_exact, seasons_match,
-    select_audio_track, select_best_subtitle_track, unique_file_token, AudioTrack, EpisodeInfo,
-    EpisodeType, MkvTrack, TrackProperties,
+    select_audio_track, select_best_subtitle_track, subtitle_dialogue_level, unique_file_token,
+    AudioTrack, DialogueLevel, EpisodeInfo, EpisodeType, MkvTrack, TrackProperties,
 };
 use mkv_core::language::{canonical, matching_languages};
 use std::collections::HashSet;
@@ -586,16 +586,27 @@ fn test_season_is_exact() {
 // ─── DIALOGUE TRACK TESTS ────────────────────────────────────────────────────
 
 #[test]
-fn test_is_dialogue_track() {
-    assert!(is_dialogue_track("Full Dialogue"));
-    assert!(is_dialogue_track("Main"));
-    assert!(is_dialogue_track("Indo Sub"));
-    assert!(is_dialogue_track("Indonesia"));
-    assert!(is_dialogue_track("Complete"));
-    assert!(!is_dialogue_track("Signs & Songs"));
-    assert!(!is_dialogue_track("Signs.Indonesian"));
-    assert!(!is_dialogue_track(""));
-    assert!(!is_dialogue_track("Subtitles Track 1"));
+fn test_subtitle_dialogue_level() {
+    let cases = [
+        ("Full Dialogue", DialogueLevel::Dialogue),
+        ("Main", DialogueLevel::Dialogue),
+        ("Indo Sub", DialogueLevel::Dialogue),
+        ("Indonesia", DialogueLevel::Dialogue),
+        ("Complete", DialogueLevel::Dialogue),
+        ("Full + Signs & Songs", DialogueLevel::Dialogue),
+        ("[Full Dialogue]", DialogueLevel::Dialogue),
+        ("", DialogueLevel::Unmarked),
+        ("Subtitles Track 1", DialogueLevel::Unmarked),
+        ("Signs & Songs", DialogueLevel::SignsOnly),
+        ("Signs.Indonesian", DialogueLevel::SignsOnly),
+        ("Signs Indonesian", DialogueLevel::SignsOnly),
+        ("Indonesian (Songs)", DialogueLevel::SignsOnly),
+        ("Karaoke Indonesian", DialogueLevel::SignsOnly),
+        ("Forced Indonesian", DialogueLevel::SignsOnly),
+    ];
+    for (name, expected) in cases {
+        assert_eq!(subtitle_dialogue_level(name), expected, "{name:?}");
+    }
 }
 
 // ─── SUBTITLE TRACK SELECTION TESTS ──────────────────────────────────────────
@@ -647,6 +658,18 @@ fn test_select_best_subtitle_track_prefers_dialogue_within_category() {
             Some((2, lang.to_string()))
         );
     }
+}
+
+#[test]
+fn test_select_best_subtitle_track_prefers_unmarked_over_signs() {
+    let tracks = [
+        track(2, "eng", "s_text/ass", "Signs & Songs"),
+        track(3, "eng", "s_text/ass", "English"),
+    ];
+    assert_eq!(
+        select_best_subtitle_track(&tracks, None, None),
+        Some((3, "eng".to_string()))
+    );
 }
 
 #[test]
@@ -836,6 +859,14 @@ fn test_audio_ranking() {
             vec![
                 audio("und", 2, "", 1, "A_AAC"),
                 audio("und", 2, "", 2, "A_AAC"),
+            ],
+            1,
+        ),
+        (
+            "indonesian word does not boost audio track",
+            vec![
+                audio("und", 2, "Japanese", 1, "A_AAC"),
+                audio("und", 2, "Indonesian Dub", 2, "A_AAC"),
             ],
             1,
         ),
