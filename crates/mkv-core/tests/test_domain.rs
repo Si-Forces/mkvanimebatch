@@ -863,6 +863,14 @@ fn test_audio_ranking() {
             1,
         ),
         (
+            "dialogue cue in parentheses counts for audio",
+            vec![
+                audio("jpn", 2, "Japanese", 1, "A_AAC"),
+                audio("jpn", 2, "Japanese (Main)", 2, "A_AAC"),
+            ],
+            2,
+        ),
+        (
             "indonesian word does not boost audio track",
             vec![
                 audio("und", 2, "Japanese", 1, "A_AAC"),
