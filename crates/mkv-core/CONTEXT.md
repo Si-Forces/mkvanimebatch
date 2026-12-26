@@ -17,6 +17,8 @@ Parses, indexes, scores, probes, and executes anime fansub batch remuxing and ex
 | **Language Preferences** | Independent choices for the Remux video tag and audio language, and the subtitle language in both modes. Each can retain the engine default. |
 | **Selected Subtitle Track** | The single subtitle chosen for an episode. Remux can use a file or an embedded track. Extract considers embedded ASS and SSA only. |
 | **Language Fallback** | The engine uses Automatic ranking when no eligible audio or subtitle matches an explicit preference. The chosen track retains its own language. |
+| **Dialogue Cue** | A word in a track name or subtitle filename suggesting that it carries the full dialogue. An Indonesian word is a cue only for subtitles, and only without a Signs Marker. |
+| **Signs Marker** | A word in a subtitle's name suggesting that it covers only on-screen text, songs or forced lines. Such a subtitle ranks below an unmarked one, unless its name also has an explicit cue such as "full" or "dialogue". |
 | **Episode / Directory Cover** | Episode covers (`<stem>_cover`, `<stem>.cover`, adjacent `<stem>.<ext>`) vs. directory covers (`cover.<ext>`, `folder.<ext>`). Nearest directory wins, then exact season before open, then kind. |
 | **Font Registry** | Transactional font deduplicator (`fonts.rs`) using lazy size-indexed BLAKE2b hashing and RAII `FontClaimsGuard` to avoid duplicate extraction and race conditions. |
 | **Sidecar** | Per-video extract output (subtitle, chapters, cover) placed beside the output video; distinct from shared Extracted Fonts. |

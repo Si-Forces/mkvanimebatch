@@ -224,7 +224,7 @@ With **Automatic**, Remux takes the first source that has a match. With an expli
 
 Under Automatic, an English `.ass` next to the video wins over an embedded Indonesian track. External files match by episode identity parsed from the file name (`S01E02`, `- 02`, `[02]`, `EP02`, `第02話`, OVA and specials, fractional episodes such as `12.5`). Within one folder, a file of the video's known season beats one with no season; a nearer folder still wins first. An episode with no matching subtitle is skipped.
 
-Under Automatic, within one source, any ASS subtitle beats any other format (SSA included). Within one format, subtitles rank by language: Indonesian, then undetermined (`und`), then English, then others. Ties go to names that mark dialogue (`Full`, `Dialogue`, `Main`, and similar).
+Under Automatic, within one source, any ASS subtitle beats any other format (SSA included). Within one format, subtitles rank by language: Indonesian, then undetermined (`und`), then English, then others. Ties go to names that mark dialogue (`Full`, `Dialogue`, `Main`, and similar). Names that mark only signs, songs, karaoke or forced lines come last.
 
 ### Audio
 
