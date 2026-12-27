@@ -275,6 +275,10 @@ async fn language_priority_agrees_across_preview_and_remux() {
         "Show 12 Indo Sub.ass",
         "Show 13.English.ass",
         "Show 13.Indonesian.ass",
+        "Show 14 Signs.id-ID.ass",
+        "Show 14 Dialogue.id.ass",
+        "Show 15 Signs.en-GB.ass",
+        "Show 15 Dialogue.en.ass",
     ] {
         fs::write(release.join(name), b"").unwrap();
     }
@@ -327,6 +331,8 @@ async fn language_priority_agrees_across_preview_and_remux() {
         ("11", false, None, Some("[Group] Show 11.ass")),
         ("12", false, None, Some("Show 12 Indo Sub.ass")),
         ("13", false, None, Some("Show 13.Indonesian.ass")),
+        ("14", false, None, Some("Show 14 Dialogue.id.ass")),
+        ("15", false, None, Some("Show 15 Dialogue.en.ass")),
         ("419", false, Some("spa"), None),
     ] {
         let name = format!("Show {episode}.mkv");

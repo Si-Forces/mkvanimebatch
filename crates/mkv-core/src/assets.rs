@@ -92,7 +92,6 @@ impl ReleasePreparer {
 struct SubEntry {
     file: ParsedFile,
     lang: String,
-    is_ass: bool,
     category_score: i32,
     dialogue_level: DialogueLevel,
 }
@@ -308,7 +307,6 @@ impl SubIndex {
         self.index.entry(key).or_default().push(SubEntry {
             file: sub_file,
             lang,
-            is_ass,
             category_score,
             dialogue_level,
         });
@@ -336,12 +334,7 @@ impl SubIndex {
                         matched,
                         std::cmp::Reverse(distance),
                         season_is_exact(&parsed.season, &file_parsed.season),
-                        // Between matches only the format counts.
-                        if matched {
-                            i32::from(entry.is_ass)
-                        } else {
-                            entry.category_score
-                        },
+                        entry.category_score,
                         entry.dialogue_level,
                         std::cmp::Reverse(entry.file.name.len()),
                         std::cmp::Reverse(idx),

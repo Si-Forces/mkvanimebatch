@@ -235,30 +235,19 @@ pub fn lang_mkv_tag(code: &str) -> &str {
 // ─── SUBTITLE SCORING TABLES ─────────────────────────────────────────────────
 
 pub fn score_subtitle_category(language: &str, is_ass: bool) -> i32 {
-    // Compound tags such as en-GB rank with their primary language.
-    let language = match language {
-        tag if is_undetermined(tag) => "und",
-        tag if tag.contains('-') => canonical(tag).unwrap_or(tag),
-        tag => tag,
-    };
-    if is_ass {
-        match language {
-            "ind" => 12,
-            "id" => 11,
-            "und" => 10,
-            "eng" => 9,
-            "en" => 8,
-            _ => 7,
-        }
+    let lang_score = if is_undetermined(language) {
+        3
     } else {
-        match language {
-            "ind" => 6,
-            "id" => 5,
-            "und" => 4,
-            "eng" => 3,
-            "en" => 2,
+        match canonical(language) {
+            Some("ind") => 4,
+            Some("eng") => 2,
             _ => 1,
         }
+    };
+    if is_ass {
+        lang_score + 4
+    } else {
+        lang_score
     }
 }
 
@@ -795,12 +784,8 @@ pub fn select_best_subtitle_track(
             }
             let language = t.properties.language();
             let matched = preferred.is_some() && canonical(language) == preferred;
-            // LanguageIETF `id` ranks with the legacy `ind`.
-            let ranked = canonical(language)
-                .filter(|_| matched || t.properties.language_ietf.is_some())
-                .unwrap_or(language);
             let level = subtitle_dialogue_level(t.properties.track_name.as_deref().unwrap_or(""));
-            let score = score_subtitle_category(ranked, codec_id == "s_text/ass");
+            let score = score_subtitle_category(language, codec_id == "s_text/ass");
             Some(((matched, score, level, Reverse(tid)), tid, language))
         })
         .max_by_key(|(key, ..)| *key)
