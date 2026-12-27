@@ -160,9 +160,24 @@ export component LanguagePicker inherits ClickArea {
                         model: picker.options.items;
                         accessible-label: root.label + " options";
                         init => { self.set-current-item(0); }
+                        property <bool> pressed;
+                        property <int> highlighted;
+                        // The release reaches the pressed row even when the pointer has left it, and `clicked`
+                        // isn't exposed. But a click highlights its row just before the release, so clear the
+                        // highlight on press and choose the row only if it comes back.
                         item-pointer-event(i, event, _) => {
-                            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
-                                picker.choose(i);
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                self.pressed = true;
+                                self.highlighted = self.current-item;
+                                self.current-item = -1;
+                            } else if self.pressed && (event.kind == PointerEventKind.cancel
+                                || (event.kind == PointerEventKind.up && event.button == PointerEventButton.left)) {
+                                self.pressed = false;
+                                if self.current-item == i {
+                                    picker.choose(i);
+                                } else {
+                                    self.current-item = self.highlighted;
+                                }
                             }
                         }
                         if self.model.length == 0: Caption {
