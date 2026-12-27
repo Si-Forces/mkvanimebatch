@@ -161,7 +161,9 @@ fn picker_commits_only_a_click_completed_on_the_pressed_row() {
         mock_elapsed_time(Duration::from_secs(1));
         let shown = rows();
         assert_eq!(shown[0].accessible_label() == first, scroll == 0.);
-        let (pressed, other) = (&shown[2], &shown[3]);
+        // The first row is highlighted until the list is scrolled.
+        let pressed = &shown[if scroll == 0. { 0 } else { 2 }];
+        let other = &shown[3];
 
         // Positions in the popup are relative to it. It opens right below the field.
         let popup = field.absolute_position();
