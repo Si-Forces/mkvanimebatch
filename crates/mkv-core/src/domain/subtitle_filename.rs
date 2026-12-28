@@ -1,8 +1,9 @@
 //! Subtitle-only language markers shared by episode matching and output tagging.
 
-use super::{parse_episode, EpisodeInfo, OFFSET_TAG_RE};
+use super::{lang_mkv_tag, parse_episode, EpisodeInfo, OFFSET_TAG_RE};
 use crate::language::{canonical, filename_code, named};
 use regex::{Captures, Regex};
+use std::path::Path;
 use std::sync::LazyLock;
 
 // Bare suffixes also carry release markers such as .hi (hearing impaired) and .fin.
@@ -101,6 +102,12 @@ pub fn detect_sub_lang(stem: &str) -> String {
         .filter_map(|caps| marker_language(&stem, &caps))
         .last()
         .unwrap_or_else(|| "und".into())
+}
+
+/// The Matroska language tag Remux writes for a subtitle path when no explicit language is set.
+pub fn subtitle_mkv_lang(path: &Path) -> String {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    lang_mkv_tag(&detect_sub_lang(&stem)).to_owned()
 }
 
 /// Strips every marker so no region number (es-419) can become an episode number.

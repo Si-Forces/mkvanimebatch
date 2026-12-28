@@ -77,6 +77,7 @@ async fn language_save_during_scan_updates_previews_and_keeps_manual_tag() {
         let view = inspector(&core).await;
         assert_eq!(view.language_choice, choice, "{path}");
         assert_eq!(view.custom_language, custom, "{path}");
+        assert_eq!(view.custom_language_fallback, "", "{path}");
     }
     assign("Show 01.und-Latn.ass", "fra").await.unwrap();
     core.dispatch(prefer(None)).await.unwrap();
@@ -84,6 +85,118 @@ async fn language_save_during_scan_updates_previews_and_keeps_manual_tag() {
     assert_eq!(after.language_choice, "fra");
     assert_eq!(rung(&after, 1), (false, "Found", "Show 01.ind.ass"));
     assert_eq!(scanner.inspect_calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn blank_custom_language_shows_filename_fallback_across_edits_and_rescans() {
+    let manifest = InspectionManifest {
+        items: vec![
+            manifest_item("Show 01.mkv", "Show 01.mkv", ".", None),
+            manifest_item("Show 02.mkv", "Show 02.mkv", ".", None),
+        ],
+        ..manifest_of(&[])
+    };
+    let scanner = FakeInspector::default().with("/anime", manifest);
+    let (core, _) = spawn_core(scanner, FakeLauncher::default(), FakeSampler::default());
+    core.dispatch(prefer(Some("eng"))).await.unwrap();
+    core.dispatch(scan(REMUX)).await.unwrap();
+
+    let assign = |path: &str, language: &str, custom: &str| {
+        core.dispatch(Intent::AssignSubtitle {
+            mode: REMUX,
+            id: "Show 01.mkv".into(),
+            path: path.into(),
+            language: language.into(),
+            custom_language: custom.into(),
+            title: String::new(),
+            offset: String::new(),
+        })
+    };
+
+    for (path, caption) in [
+        ("Show 01.eng.ass", "Remux will use English (eng)."),
+        ("Show 01.en.ass", "Remux will use English (eng)."),
+        ("Show 01.fre-ca.ass", "Remux will use French (fr-CA)."),
+        (
+            "Show 01.und-Latn.ass",
+            "Remux will use Undetermined (und-Latn).",
+        ),
+        ("Show 01.ass", "Remux will use Undetermined (und)."),
+    ] {
+        assign(path, "und", "").await.unwrap();
+        assert_eq!(
+            inspector(&core).await.custom_language_fallback,
+            "",
+            "{path}"
+        );
+        assign(path, "custom", "").await.unwrap();
+        let view = inspector(&core).await;
+        assert_eq!(view.language_choice, "custom", "{path}");
+        assert_eq!(
+            view.assignment.as_ref().and_then(|a| a.language.as_deref()),
+            None
+        );
+        assert_eq!(view.custom_language_fallback, caption, "{path}");
+    }
+
+    // Show 01.ass is currently assigned with English preferred: explicit tags hide the caption,
+    // including "fil" where view.custom_language is empty; clearing or whitespace restores it.
+    for tag in ["pt-BR", "fil", "fil-", "fil-PH"] {
+        assign("Show 01.ass", "custom", tag).await.unwrap();
+        assert_eq!(inspector(&core).await.custom_language_fallback, "", "{tag}");
+    }
+    for blank in ["", "   "] {
+        assign("Show 01.ass", "custom", blank).await.unwrap();
+        assert_eq!(
+            inspector(&core).await.custom_language_fallback,
+            "Remux will use Undetermined (und).",
+            "{blank:?}"
+        );
+    }
+
+    // Switching episodes, changing saved preferences, and rescanning preserve the fallback.
+    core.dispatch(Intent::Inspect {
+        mode: REMUX,
+        id: Some("Show 02.mkv".into()),
+    })
+    .await
+    .unwrap();
+    assert_eq!(inspector(&core).await.custom_language_fallback, "");
+    core.dispatch(Intent::Inspect {
+        mode: REMUX,
+        id: Some("Show 01.mkv".into()),
+    })
+    .await
+    .unwrap();
+    core.dispatch(prefer(Some("jpn"))).await.unwrap();
+    core.dispatch(scan(REMUX)).await.unwrap();
+    let retained = inspector(&core).await;
+    assert_eq!(retained.language_choice, "custom");
+    assert_eq!(
+        retained.custom_language_fallback,
+        "Remux will use Undetermined (und)."
+    );
+
+    // Replacing the file uses normal initialization; Reset clears the assignment and caption.
+    assign("Show 01.eng.ass", "custom", "").await.unwrap();
+    let replaced = inspector(&core).await;
+    assert_eq!(replaced.language_choice, "eng");
+    assert_eq!(replaced.custom_language_fallback, "");
+
+    assign("Show 01.eng.ass", "custom", "").await.unwrap();
+    assert_eq!(
+        inspector(&core).await.custom_language_fallback,
+        "Remux will use English (eng)."
+    );
+    core.dispatch(Intent::ClearTrack {
+        mode: REMUX,
+        id: "Show 01.mkv".into(),
+    })
+    .await
+    .unwrap();
+    let cleared = inspector(&core).await;
+    assert_eq!(cleared.assignment, None);
+    assert_eq!(cleared.custom_language_fallback, "");
 }
 
 #[tokio::test(start_paused = true)]
