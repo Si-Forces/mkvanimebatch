@@ -268,26 +268,116 @@ fn inspector_retags_files_keeps_custom_input_and_reverts_edits_while_scanning() 
         test.flush();
     };
 
+    test.app
+        .window()
+        .set_size(slint::LogicalSize::new(920.0, 1000.0));
+    let tag_field = || {
+        mock_elapsed_time(Duration::from_millis(16));
+        ElementQuery::from_root(app)
+            .match_accessible_role(AccessibleRole::TextInput)
+            .match_accessible_label("Language tag")
+            .find_first()
+            .unwrap()
+    };
+
     app.invoke_choose_subtitle(1);
     test.flush();
     assert_eq!(app.get_sub_language(), "eng");
+    assert_eq!(app.get_remux_inspector().custom_language_fallback, "");
+
+    // Switching to Custom with a blank tag shows the filename fallback and exposes it as the
+    // field's accessible description without a second accessible text node.
+    retag("custom", "");
+    let fallback = "Remux will use English (eng).";
+    assert_eq!(app.get_remux_inspector().custom_language_fallback, fallback);
+    let field = tag_field();
+    assert_eq!(field.accessible_label().as_deref(), Some("Language tag"));
+    assert_eq!(field.accessible_description().as_deref(), Some(fallback));
+    assert!(ElementQuery::from_root(app)
+        .match_accessible_role(AccessibleRole::Text)
+        .match_accessible_label(fallback)
+        .find_first()
+        .is_none());
+
+    retag("custom", "pt-BR");
+    assert_eq!(app.get_remux_inspector().custom_language_fallback, "");
+    assert_eq!(
+        tag_field()
+            .accessible_description()
+            .as_deref()
+            .unwrap_or(""),
+        ""
+    );
+    for blank in ["", "   "] {
+        retag("custom", blank);
+        assert_eq!(app.get_remux_inspector().custom_language_fallback, fallback);
+        assert_eq!(
+            tag_field().accessible_description().as_deref(),
+            Some(fallback)
+        );
+    }
+
     app.invoke_choose_subtitle(2);
     test.flush();
     assert_eq!(app.get_sub_language(), "und");
+    assert_eq!(app.get_remux_inspector().custom_language_fallback, "");
     retag("hin", "");
     assert_eq!(app.get_remux_inspector().language, "hin");
-    // "fil" alone is a listed language, but the user is still typing.
-    for partial in ["fil", "fil-", "fil-PH"] {
-        retag("custom", partial);
+    // "fil" alone is a listed language, but the user is still typing and the caption stays hidden.
+    retag("custom", "");
+    assert_eq!(
+        app.get_remux_inspector().custom_language_fallback,
+        "Remux will use Undetermined (und)."
+    );
+    tag_field().mock_single_click(PointerEventButton::Left);
+    test.flush();
+    assert_eq!(
+        app.get_remux_inspector().custom_language_fallback,
+        "Remux will use Undetermined (und)."
+    );
+    let type_text = |text: &str| {
+        for ch in text.chars() {
+            let key = slint::SharedString::from(ch.to_string());
+            app.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+            app.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: key });
+            test.flush();
+        }
+    };
+    for (chunk, partial) in [("fil", "fil"), ("-", "fil-"), ("PH", "fil-PH")] {
+        type_text(chunk);
         assert_eq!(app.get_sub_language(), "custom");
+        assert_eq!(app.get_sub_custom(), partial);
+        assert_eq!(app.get_remux_inspector().custom_language_fallback, "");
     }
     assert_eq!(app.get_remux_inspector().custom_language, "fil-PH");
+    test.press(&[Key::Backspace; 6]);
+    assert_eq!(app.get_sub_custom(), "");
+    assert_eq!(
+        app.get_remux_inspector().custom_language_fallback,
+        "Remux will use Undetermined (und)."
+    );
     retag("eng", "fil-PH");
     assert_eq!(app.get_sub_custom(), "");
+    assert_eq!(app.get_remux_inspector().custom_language_fallback, "");
 
     let mut head = app.get_remux_head();
     head.selection_locked = true;
     app.set_remux_head(head);
     retag("fra", "");
     assert_eq!(app.get_sub_language(), "eng");
+
+    let mut head = app.get_remux_head();
+    head.selection_locked = false;
+    app.set_remux_head(head);
+    retag("custom", "");
+    assert_eq!(
+        app.get_remux_inspector().custom_language_fallback,
+        "Remux will use Undetermined (und)."
+    );
+    app.invoke_reset_subtitle();
+    test.flush();
+    assert!(!app.get_remux_inspector().assigned);
+    assert_eq!(app.get_remux_inspector().custom_language_fallback, "");
 }

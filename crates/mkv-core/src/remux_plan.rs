@@ -348,6 +348,49 @@ mod tests {
         assert_eq!(work.selection.video_lang.as_deref(), Some("jpn"));
         assert_eq!(work.job.subtitle_mkv_lang, "en-GB");
         assert_eq!(work.job.subtitle_label, "English");
+
+        // An assignment with no explicit language falls back to the filename's tag (not the
+        // saved preference) in both the planned job and the mkvmerge --language argument.
+        for (file, expected_tag) in [
+            ("Show 01.eng.ass", "eng"),
+            ("Show 01.en.ass", "eng"),
+            ("Show 01.fre-ca.ass", "fr-CA"),
+            ("Show 01.ass", "und"),
+            ("Show 01.und-Latn.ass", "und-Latn"),
+        ] {
+            write_subtitle(&dir.path().join(file));
+            let unassigned_lang = TrackAssignment {
+                language: None,
+                title: None,
+                offset_ms: None,
+                ..assignment("Show - 01.mkv", file)
+            };
+            let config = PipelineConfig {
+                input_dir: dir.path().to_path_buf(),
+                track_assignments: Some(vec![unassigned_lang]),
+                languages: LanguagePreferences {
+                    subtitle: Some("eng".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let work = planned(plan_video(&config, &inspections_of(&video), &video));
+            assert_eq!(work.job.subtitle_mkv_lang, expected_tag, "{file}");
+            let args = crate::remux::build_mkvmerge_args(
+                &work.job,
+                &work.selection,
+                None,
+                &FontInfo::default(),
+                &work.job.output_file,
+                0,
+            );
+            let expected_arg = format!("0:{expected_tag}");
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair[0] == "--language" && pair[1] == expected_arg),
+                "{file}: expected --language {expected_arg} in {args:?}"
+            );
+        }
     }
 
     #[test]

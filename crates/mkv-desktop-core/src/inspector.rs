@@ -9,7 +9,7 @@ use crate::presentation::{
 use crate::queue::Row;
 use crate::snapshot::ItemStatus;
 use mkv_core::assets::MatchedSubtitles;
-use mkv_core::domain::{detect_sub_lang, lang_mkv_tag};
+use mkv_core::domain::{lang_label, subtitle_mkv_lang};
 use mkv_core::language::{canonical, is_undetermined, LanguagePreferences};
 use mkv_core::manifest::{AudioSelection, InspectionMetadata, ManifestItem};
 use mkv_core::request::{AssignmentKind, TrackAssignment};
@@ -35,6 +35,7 @@ pub struct InspectorView {
     pub assignment: Option<TrackAssignment>,
     pub language_choice: &'static str,
     pub custom_language: String,
+    pub custom_language_fallback: String,
 }
 
 fn language_choice(assignment: Option<&TrackAssignment>) -> (&'static str, String) {
@@ -46,13 +47,22 @@ fn language_choice(assignment: Option<&TrackAssignment>) -> (&'static str, Strin
     }
 }
 
+/// What Remux will tag the assigned subtitle with when Custom leaves the tag blank.
+fn custom_language_fallback(assignment: Option<&TrackAssignment>) -> String {
+    let Some(assignment) = assignment.filter(|a| a.language.is_none()) else {
+        return String::new();
+    };
+    let tag = subtitle_mkv_lang(&assignment.asset_path);
+    format!("Remux will use {} ({tag}).", lang_label(&tag))
+}
+
 /// The language of a newly assigned file: its filename's, else the preferred one.
 pub(crate) fn initial_subtitle_language(path: &Path, preferred: Option<&str>) -> String {
-    let detected = detect_sub_lang(&path.file_stem().unwrap_or_default().to_string_lossy());
+    let detected = subtitle_mkv_lang(path);
     if is_undetermined(&detected) {
         preferred.unwrap_or("und").into()
     } else {
-        lang_mkv_tag(&detected).into()
+        detected
     }
 }
 
@@ -200,6 +210,7 @@ pub fn inspector_view(
         (Vec::new(), Vec::new())
     };
     let (language_choice, custom_language) = language_choice(assignment.as_ref());
+    let custom_language_fallback = custom_language_fallback(assignment.as_ref());
     let strings = |segments: Vec<&str>| segments.into_iter().map(str::to_string).collect();
     InspectorView {
         id: row.id.clone(),
@@ -232,6 +243,7 @@ pub fn inspector_view(
         assignment,
         language_choice,
         custom_language,
+        custom_language_fallback,
     }
 }
 
@@ -414,7 +426,48 @@ mod tests {
         assert_eq!(a.title.as_deref(), Some("Signs"));
         assert_eq!(a.offset_ms, Some(-250));
         assert_eq!(language_choice(Some(&a)), ("custom", "pt-BR".into()));
+        assert_eq!(custom_language_fallback(Some(&a)), "");
         assert_eq!(language_choice(None), ("und", String::new()));
+        assert_eq!(custom_language_fallback(None), "");
+
+        let listed = subtitle_assignment(
+            "ep1",
+            "Show 01.eng.ass",
+            SubtitleFields {
+                language: "custom",
+                custom_language: "fil",
+                title: "",
+                offset: "",
+            },
+        );
+        assert_eq!(language_choice(Some(&listed)), ("fil", String::new()));
+        assert_eq!(custom_language_fallback(Some(&listed)), "");
+
+        for (file, custom, expected) in [
+            ("Show 01.eng.ass", "", "Remux will use English (eng)."),
+            ("Show 01.en.ass", "   ", "Remux will use English (eng)."),
+            ("Show 01.fre-ca.ass", "", "Remux will use French (fr-CA)."),
+            ("Show 01.ass", "", "Remux will use Undetermined (und)."),
+            (
+                "Show 01.und-Latn.ass",
+                "\t",
+                "Remux will use Undetermined (und-Latn).",
+            ),
+        ] {
+            let blank = subtitle_assignment(
+                "ep1",
+                file,
+                SubtitleFields {
+                    language: "custom",
+                    custom_language: custom,
+                    title: "",
+                    offset: "",
+                },
+            );
+            assert_eq!(blank.language, None, "{file}");
+            assert_eq!(language_choice(Some(&blank)), ("custom", String::new()));
+            assert_eq!(custom_language_fallback(Some(&blank)), expected, "{file}");
+        }
 
         let bad = subtitle_assignment(
             "ep1",
@@ -427,6 +480,7 @@ mod tests {
             },
         );
         assert_eq!(bad.language.as_deref(), Some("und"));
+        assert_eq!(custom_language_fallback(Some(&bad)), "");
         assert_eq!(bad.title, None);
         assert_eq!(bad.offset_ms, None);
     }
