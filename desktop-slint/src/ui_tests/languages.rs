@@ -381,3 +381,181 @@ fn inspector_retags_files_keeps_custom_input_and_reverts_edits_while_scanning() 
     assert!(!app.get_remux_inspector().assigned);
     assert_eq!(app.get_remux_inspector().custom_language_fallback, "");
 }
+
+#[test]
+fn inspector_switches_custom_language_when_finished() {
+    let left = PointerEventButton::Left;
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = tempfile::tempdir().unwrap();
+    let inspector = FakeInspector::default().with("/anime", &["Show 01"]);
+    inspector
+        .manifests
+        .lock()
+        .unwrap()
+        .get_mut("/anime")
+        .unwrap()
+        .subtitle_candidates
+        .insert(".".into(), vec!["Show 01.ass".into()]);
+    let test = Launched::new(dir.path(), inspector);
+    test.press(&[Key::Escape]);
+    test.rt
+        .block_on(test.core.dispatch(Intent::ScanDirectory {
+            mode: PipelineMode::Remux,
+            path: "/anime".into(),
+            no_cache: false,
+        }))
+        .unwrap();
+    test.publisher.flush();
+    let app = &test.app;
+    app.window()
+        .set_size(slint::LogicalSize::new(920.0, 1000.0));
+    app.invoke_choose_subtitle(1);
+    test.flush();
+
+    let find = |role, label| {
+        mock_elapsed_time(Duration::from_millis(16));
+        ElementQuery::from_root(app)
+            .match_accessible_role(role)
+            .match_accessible_label(label)
+            .find_first()
+            .unwrap()
+    };
+    let send_text = |text: &str| {
+        for ch in text.chars() {
+            let key = slint::SharedString::from(ch.to_string());
+            app.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+            app.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: key });
+        }
+    };
+    let type_text = |text: &str| {
+        for ch in text.chars() {
+            send_text(&ch.to_string());
+            test.flush();
+        }
+    };
+    let enter_custom = || {
+        app.set_sub_language("custom".into());
+        app.set_sub_custom(Default::default());
+        app.invoke_subtitle_options_changed();
+        test.flush();
+        find(AccessibleRole::TextInput, "Language tag").mock_single_click(left);
+        mock_elapsed_time(Duration::from_millis(16));
+    };
+
+    // eng + Return shows English, clears the tag, and moves focus to the Language picker.
+    app.set_sub_title("Keep".into());
+    app.set_sub_offset("150".into());
+    app.invoke_subtitle_options_changed();
+    test.flush();
+    enter_custom();
+    type_text("eng");
+    assert_eq!(app.get_sub_language(), "custom");
+    test.press(&[Key::Return]);
+    mock_elapsed_time(Duration::from_millis(16));
+    assert_eq!(app.get_sub_language(), "eng");
+    assert_eq!(app.get_sub_custom(), "");
+    assert_eq!(app.get_sub_title(), "Keep");
+    assert_eq!(app.get_sub_offset(), "150");
+    let picker = find(AccessibleRole::Combobox, "Language");
+    assert_eq!(picker.accessible_value().as_deref(), Some("English (eng)"));
+    // Return on the focused Language picker opens its popup; Escape closes it again.
+    test.press(&[Key::Return]);
+    assert_eq!(picker.accessible_expanded(), Some(true));
+    test.press(&[Key::Escape]);
+    assert_eq!(picker.accessible_expanded(), Some(false));
+
+    // fil-PH survives every keystroke and stays under Custom with focus in the field after Return.
+    enter_custom();
+    let mut partial = String::new();
+    for ch in "fil-PH".chars() {
+        partial.push(ch);
+        type_text(&ch.to_string());
+        assert_eq!(app.get_sub_language(), "custom");
+        assert_eq!(app.get_sub_custom(), partial);
+    }
+    test.press(&[Key::Return]);
+    mock_elapsed_time(Duration::from_millis(16));
+    assert_eq!(app.get_sub_language(), "custom");
+    assert_eq!(app.get_sub_custom(), "fil-PH");
+    test.press(&[Key::Backspace]);
+    assert_eq!(app.get_sub_custom(), "fil-P");
+
+    // en + Tab shows English, and the next typing goes into Track title.
+    app.set_sub_title(Default::default());
+    app.invoke_subtitle_options_changed();
+    test.flush();
+    enter_custom();
+    type_text("en");
+    test.press(&[Key::Tab]);
+    mock_elapsed_time(Duration::from_millis(16));
+    test.flush();
+    assert_eq!(app.get_sub_language(), "eng");
+    assert_eq!(app.get_sub_custom(), "");
+    type_text("Signs");
+    assert_eq!(app.get_sub_title(), "Signs");
+
+    // Clicking Track title with eng typed shows English, and the next typing goes into Track title.
+    app.set_sub_title(Default::default());
+    app.invoke_subtitle_options_changed();
+    test.flush();
+    enter_custom();
+    type_text("eng");
+    find(AccessibleRole::TextInput, "Track title").mock_single_click(left);
+    mock_elapsed_time(Duration::from_millis(16));
+    test.flush();
+    assert_eq!(app.get_sub_language(), "eng");
+    assert_eq!(app.get_sub_custom(), "");
+    type_text("Dialogue");
+    assert_eq!(app.get_sub_title(), "Dialogue");
+
+    // Clicking the Language picker with eng typed shows English.
+    enter_custom();
+    type_text("eng");
+    let picker = find(AccessibleRole::Combobox, "Language");
+    picker.mock_single_click(left);
+    mock_elapsed_time(Duration::from_millis(16));
+    test.flush();
+    assert_eq!(app.get_sub_language(), "eng");
+    assert_eq!(app.get_sub_custom(), "");
+    assert_eq!(picker.accessible_value().as_deref(), Some("English (eng)"));
+    test.press(&[Key::Escape]);
+
+    // Window losing and regaining focus leaves Custom in place so -PH can still be added.
+    enter_custom();
+    type_text("fil");
+    app.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    mock_elapsed_time(Duration::from_millis(16));
+    app.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    mock_elapsed_time(Duration::from_millis(16));
+    test.flush();
+    assert_eq!(app.get_sub_language(), "custom");
+    assert_eq!(app.get_sub_custom(), "fil");
+    type_text("-PH");
+    assert_eq!(app.get_sub_language(), "custom");
+    assert_eq!(app.get_sub_custom(), "fil-PH");
+
+    // Without Desktop Core updates between keystrokes, eng + Return switches immediately and
+    // eng-GB + Return stays under Custom.
+    enter_custom();
+    send_text("eng");
+    press(app, &[Key::Return]);
+    assert_eq!(app.get_sub_language(), "eng");
+    assert_eq!(app.get_sub_custom(), "");
+    test.flush();
+    assert_eq!(app.get_sub_language(), "eng");
+    assert_eq!(app.get_remux_inspector().language, "eng");
+
+    enter_custom();
+    send_text("eng-GB");
+    press(app, &[Key::Return]);
+    assert_eq!(app.get_sub_language(), "custom");
+    assert_eq!(app.get_sub_custom(), "eng-GB");
+    test.flush();
+    assert_eq!(app.get_sub_language(), "custom");
+    assert_eq!(app.get_sub_custom(), "eng-GB");
+    assert_eq!(app.get_remux_inspector().custom_language, "eng-GB");
+}

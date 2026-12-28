@@ -9,7 +9,7 @@ use crate::presentation::{
 use crate::queue::Row;
 use crate::snapshot::ItemStatus;
 use mkv_core::assets::MatchedSubtitles;
-use mkv_core::domain::{lang_label, subtitle_mkv_lang};
+use mkv_core::domain::{lang_label, lang_mkv_tag, subtitle_mkv_lang};
 use mkv_core::language::{canonical, is_undetermined, LanguagePreferences};
 use mkv_core::manifest::{AudioSelection, InspectionMetadata, ManifestItem};
 use mkv_core::request::{AssignmentKind, TrackAssignment};
@@ -75,6 +75,15 @@ pub struct SubtitleFields<'a> {
     pub offset: &'a str,
 }
 
+/// The listed picker code for a typed custom tag (`und` included), or `None` when it stays custom.
+pub fn listed_language(tag: &str) -> Option<&'static str> {
+    let tag = lang_mkv_tag(tag.trim());
+    if tag == "und" {
+        return Some("und");
+    }
+    canonical(tag).filter(|&code| code == tag)
+}
+
 pub fn subtitle_assignment(id: &str, path: &str, fields: SubtitleFields<'_>) -> TrackAssignment {
     let trimmed = |text: &str| {
         let t = text.trim();
@@ -82,7 +91,10 @@ pub fn subtitle_assignment(id: &str, path: &str, fields: SubtitleFields<'_>) -> 
     };
     let language = match fields.language {
         "" => Some("und".into()),
-        "custom" => trimmed(fields.custom_language),
+        "custom" => match fields.custom_language.trim() {
+            "" => None,
+            tag => Some(lang_mkv_tag(tag).into()),
+        },
         language => Some(language.into()),
     };
     TrackAssignment {
@@ -430,18 +442,43 @@ mod tests {
         assert_eq!(language_choice(None), ("und", String::new()));
         assert_eq!(custom_language_fallback(None), "");
 
-        let listed = subtitle_assignment(
-            "ep1",
-            "Show 01.eng.ass",
-            SubtitleFields {
-                language: "custom",
-                custom_language: "fil",
-                title: "",
-                offset: "",
-            },
-        );
-        assert_eq!(language_choice(Some(&listed)), ("fil", String::new()));
-        assert_eq!(custom_language_fallback(Some(&listed)), "");
+        for (typed, saved, listed) in [
+            ("eng", Some("eng"), Some("eng")),
+            ("en", Some("eng"), Some("eng")),
+            ("ENG", Some("eng"), Some("eng")),
+            (" eng ", Some("eng"), Some("eng")),
+            ("id", Some("ind"), Some("ind")),
+            ("bh", Some("bih"), Some("bih")),
+            ("und", Some("und"), Some("und")),
+            ("UND", Some("UND"), None),
+            ("pt-BR", Some("pt-BR"), None),
+            ("fil-PH", Some("fil-PH"), None),
+            ("en-GB", Some("en-GB"), None),
+            ("xyz", Some("xyz"), None),
+            ("", None, None),
+            ("   ", None, None),
+        ] {
+            let assigned = subtitle_assignment(
+                "ep1",
+                "Show 01.eng.ass",
+                SubtitleFields {
+                    language: "custom",
+                    custom_language: typed,
+                    title: "",
+                    offset: "",
+                },
+            );
+            assert_eq!(assigned.language.as_deref(), saved, "{typed:?}");
+            assert_eq!(listed_language(typed), listed, "{typed:?}");
+            assert_eq!(
+                language_choice(Some(&assigned)).0,
+                listed.unwrap_or("custom"),
+                "{typed:?}"
+            );
+            if saved.is_some() {
+                assert_eq!(custom_language_fallback(Some(&assigned)), "", "{typed:?}");
+            }
+        }
 
         for (file, custom, expected) in [
             ("Show 01.eng.ass", "", "Remux will use English (eng)."),

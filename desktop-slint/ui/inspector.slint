@@ -3,7 +3,7 @@ import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { Caption, ClickArea, Heading, Surface, Theme } from "theme.slint";
 import { LinkButton } from "queue.slint";
 import { RowTone } from "types.slint";
-import { LanguagePicker } from "languages.slint";
+import { LanguagePicker, Languages } from "languages.slint";
 
 export struct LibraryItem {
     release: string,
@@ -124,6 +124,19 @@ export component InspectorPane inherits Rectangle {
     callback choose(index: int);
     callback reset();
     callback options-changed();
+
+    function finish-custom-language() -> bool {
+        if root.language != "custom" {
+            return false;
+        }
+        let code = Languages.listed(root.custom-language);
+        if code == "" {
+            return false;
+        }
+        root.language = code;
+        root.options-changed();
+        true
+    }
 
     Rectangle {
         x: 0;
@@ -378,6 +391,11 @@ export component InspectorPane inherits Rectangle {
                                 current-index <=> root.choice;
                                 enabled: !root.busy;
                                 accessible-label: "Subtitle source";
+                                changed has-focus => {
+                                    if self.has-focus {
+                                        root.finish-custom-language();
+                                    }
+                                }
                                 selected(_) => { root.choose(self.current-index); }
                             }
                             if root.insp.assigned: LinkButton {
@@ -392,12 +410,17 @@ export component InspectorPane inherits Rectangle {
                             spacing: 8px;
                             Labelled {
                                 label: "Language";
-                                LanguagePicker {
+                                language-picker := LanguagePicker {
                                     popup-top: root.absolute-position.y;
                                     popup-bottom: root.absolute-position.y + root.height;
                                     label: "Language";
                                     code: root.language;
                                     enabled: !root.busy;
+                                    changed active => {
+                                        if self.active {
+                                            root.finish-custom-language();
+                                        }
+                                    }
                                     selected(code) => {
                                         root.language = code;
                                         root.options-changed();
@@ -413,7 +436,13 @@ export component InspectorPane inherits Rectangle {
                                     accessible-description: root.insp.custom-language-fallback;
                                     enabled: !root.busy;
                                     edited(_) => { root.options-changed(); }
-                                    accepted(_) => { root.options-changed(); }
+                                    accepted(_) => {
+                                        if root.finish-custom-language() {
+                                            language-picker.focus();
+                                        } else {
+                                            root.options-changed();
+                                        }
+                                    }
                                 }
                                 if root.insp.custom-language-fallback != "": Caption {
                                     text: root.insp.custom-language-fallback;
@@ -434,6 +463,11 @@ export component InspectorPane inherits Rectangle {
                                         placeholder-text: "e.g. Dialogue";
                                         accessible-label: "Track title";
                                         enabled: !root.busy;
+                                        changed has-focus => {
+                                            if self.has-focus {
+                                                root.finish-custom-language();
+                                            }
+                                        }
                                         edited(_) => { root.options-changed(); }
                                         accepted(_) => { root.options-changed(); }
                                     }
@@ -446,6 +480,11 @@ export component InspectorPane inherits Rectangle {
                                         placeholder-text: "0";
                                         accessible-label: "Offset (ms)";
                                         enabled: !root.busy;
+                                        changed has-focus => {
+                                            if self.has-focus {
+                                                root.finish-custom-language();
+                                            }
+                                        }
                                         edited(_) => { root.options-changed(); }
                                         accepted(_) => { root.options-changed(); }
                                     }
