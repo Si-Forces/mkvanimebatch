@@ -22,4 +22,4 @@ Directory-at-a-time processing starved workers across multi-folder releases (`Se
 
 3. **Inline 1:1 Track Assignment & Queue Controls**:
    - The desktop queue provides per-row selection checkboxes, bulk Select/Deselect All, and `▲`/`▼` reordering.
-   - The Episode Inspector's subtitle section exposes candidate picks, arbitrary subtitle browsing (`rfd`), custom ISO-639-2 language codes, track titles, and millisecond offsets (`offset_ms`) while maintaining 1:1 subtitle override semantics.
+   - The Episode Inspector's subtitle section exposes candidate picks, arbitrary subtitle browsing (`rfd`), listed languages or a Custom Language Tag, track titles, and millisecond offsets (`offset_ms`) while maintaining 1:1 subtitle override semantics.

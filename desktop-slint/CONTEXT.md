@@ -17,6 +17,7 @@ Native desktop GUI over `mkv-core`: presents the episode queue, drives preflight
 | **Library & Episode Inspector** | Sidebar release list (scroll navigation) and right-hand episode detail pane showing output path, effective Remux video tag, audio and subtitle choices, Track Assignment controls, Extract Subtitle Preview, fonts and Language Fallback warnings. |
 | **Remux Audio Preview** | The queue row and Episode Inspector’s description of the Selected Audio Track under the current Settings Draft. It shows passthrough for copied audio or the Effective Opus Bitrate for FLAC. |
 | **Language Preferences** | App-wide choices persisted for the current user, separate from each mode’s live Settings Draft. The dialog stages changes until Save and refreshes both modes together. |
+| **Custom Language Tag** | A BCP-47 tag typed for a Track Assignment instead of choosing a listed language, such as `pt-BR`. |
 | **Extract Subtitle Preview** | The queue and Episode Inspector show the winning embedded ASS or SSA track and its language, or None. |
 | **Settings Draft** | Per-mode user-typed form values (not persisted across launches); parsed and converted into a `BatchRequest` solely by Desktop Core. |
 | **Run Log** | Per-mode 2000-line ring of typed `LogLine`s cleared when a Run's request resolves. |
