@@ -226,7 +226,11 @@ pub fn build_mkvmerge_args(
             job.custom_offset_ms.unwrap_or(default_sub_offset_ms),
         ));
 
-        let custom = job.custom_language.as_deref();
+        let custom = job
+            .custom_language
+            .as_deref()
+            .map(str::trim)
+            .filter(|lang| !lang.is_empty());
         let lang = custom.unwrap_or(&job.subtitle_mkv_lang);
         if !lang.is_empty() {
             args.push("--language".to_string());
