@@ -16,6 +16,7 @@ export global Languages {
 
     pure callback label(automatic: string, code: string) -> string;
     pure callback search(automatic: string, query: string) -> LanguageOptions;
+    pure callback listed(tag: string) -> string;
     callback save(codes: [string]);
     callback dismiss();
 
@@ -50,6 +51,7 @@ export component LanguagePicker inherits ClickArea {
     in property <string> code;
     in property <length> popup-top;
     in property <length> popup-bottom;
+    out property <bool> active: self.focused || popup.is-open;
     callback selected(string);
 
     // Keep the field visible even when Slint would slide the popup over it.

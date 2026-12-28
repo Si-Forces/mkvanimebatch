@@ -4,6 +4,7 @@ use crate::intents::Intents;
 use mkv_anime_batch_ui::{App, LanguageOptions, Languages};
 use mkv_core::language::LanguagePreferences;
 use mkv_desktop_core::actor::Intent;
+use mkv_desktop_core::inspector::listed_language;
 use mkv_desktop_core::language::{label, search, LanguageView};
 use slint::{ComponentHandle, Model, SharedString, StandardListViewItem};
 
@@ -28,6 +29,7 @@ pub(crate) fn show(app: &App, view: &LanguageView) {
 pub(crate) fn wire(app: &App, send: Intents) {
     let ui = app.global::<Languages>();
     ui.on_label(|automatic, code| label(&automatic, &code).into());
+    ui.on_listed(|tag| listed_language(&tag).unwrap_or_default().into());
     ui.on_search(|automatic, query| {
         let (codes, items): (Vec<SharedString>, Vec<StandardListViewItem>) =
             search(&automatic, &query)
