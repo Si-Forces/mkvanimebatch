@@ -388,6 +388,20 @@ fn custom_language_names_an_untitled_track() {
     let sub = options_for(&args, "/dummy/sub.ass");
     assert!(has_pair(sub, "--language", "0:ind"), "{args:?}");
     assert!(has_pair(sub, "--track-name", "0:Indonesian"), "{args:?}");
+
+    // An empty title asks for no track name.
+    job.custom_title = Some(String::new());
+    let args = mkvmerge_args(&job, None, 0);
+    let sub = options_for(&args, "/dummy/sub.ass");
+    assert!(!sub.contains(&"--track-name".to_string()), "{args:?}");
+
+    // A blank language acts as if it was left out.
+    let unset = mkvmerge_args(&subtitle_job(), None, 0);
+    for blank in ["", " "] {
+        let mut job = subtitle_job();
+        job.custom_language = Some(blank.into());
+        assert_eq!(mkvmerge_args(&job, None, 0), unset, "{blank:?}");
+    }
 }
 
 #[tokio::test]
