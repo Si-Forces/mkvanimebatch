@@ -1,4 +1,7 @@
 use super::*;
+use i_slint_backend_testing::{AccessibleRole, ElementQuery};
+use slint::platform::PointerEventButton;
+use slint::LogicalPosition;
 use std::path::Path;
 
 struct Launched {
@@ -131,6 +134,64 @@ fn settings_dialog_searches_stages_and_shares_choices_across_modes() {
     languages.invoke_commit();
     test.flush();
     assert_eq!(test.summary(), DEFAULTS);
+}
+
+#[test]
+fn picker_commits_only_a_click_completed_on_the_pressed_row() {
+    let left = PointerEventButton::Left;
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = tempfile::tempdir().unwrap();
+    let test = launch(dir.path());
+    let field = ElementQuery::from_root(&test.app)
+        .match_accessible_role(AccessibleRole::Combobox)
+        .match_accessible_label("Audio language")
+        .find_first()
+        .unwrap();
+    let rows = || {
+        ElementQuery::from_root(&test.app)
+            .match_accessible_role(AccessibleRole::ListItem)
+            .find_all()
+    };
+
+    for scroll in [0., -300.] {
+        test.choose(["", "", ""]);
+        field.mock_single_click(left);
+        let first = rows()[0].accessible_label();
+        rows()[0].scroll(0., scroll);
+        mock_elapsed_time(Duration::from_secs(1));
+        let shown = rows();
+        assert_eq!(shown[0].accessible_label() == first, scroll == 0.);
+        // The first row is highlighted until the list is scrolled.
+        let pressed = &shown[if scroll == 0. { 0 } else { 2 }];
+        let other = &shown[3];
+
+        // Positions in the popup are relative to it. It opens right below the field.
+        let popup = field.absolute_position();
+        let row = other.absolute_position();
+        let y = popup.y + field.size().height + row.y + other.size().height / 2.;
+        let over_other = LogicalPosition::new(popup.x + row.x + 20., y);
+        let outside = LogicalPosition::new(popup.x - 40., y - other.size().height);
+        for target in [over_other, outside] {
+            pressed.mock_drag(target, left);
+            assert_eq!(test.codes(), ["", "", ""]);
+            assert!(!rows().is_empty(), "the picker closed");
+            // The first row stays highlighted.
+            assert_eq!(shown[0].accessible_item_selected(), Some(scroll == 0.));
+        }
+
+        // The same point does commit when the press began on that row.
+        let label = other.accessible_label().unwrap();
+        other.mock_drag(over_other, left);
+        let code = &test.codes()[1];
+        assert!(label.ends_with(&format!("({code})")), "{label}: {code}");
+        assert!(rows().is_empty(), "the picker stayed open");
+    }
+
+    // The first row is already highlighted when the picker opens.
+    field.mock_single_click(left);
+    rows()[0].mock_single_click(left);
+    assert_eq!(test.codes(), ["", "", ""]);
+    assert!(rows().is_empty(), "the picker stayed open");
 }
 
 #[test]

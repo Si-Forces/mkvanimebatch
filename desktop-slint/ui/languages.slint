@@ -116,6 +116,8 @@ export component LanguagePicker inherits ClickArea {
                 }
             }
             capture-key-pressed(event) => {
+                // Typing and the arrow keys move the highlight, which must not pass for a click.
+                results.cancel-press();
                 if event.text == Key.Escape {
                     popup.close();
                     root.focus();
@@ -160,9 +162,30 @@ export component LanguagePicker inherits ClickArea {
                         model: picker.options.items;
                         accessible-label: root.label + " options";
                         init => { self.set-current-item(0); }
-                        item-pointer-event(i, event, _) => {
-                            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
-                                picker.choose(i);
+                        property <bool> pressed;
+                        property <int> highlighted;
+                        function cancel-press() {
+                            if self.pressed {
+                                self.pressed = false;
+                                self.current-item = self.highlighted;
+                            }
+                        }
+                        // The release reaches the pressed row even when the pointer has left it, and `clicked`
+                        // isn't exposed. But a click highlights its row just before the release, so clear the
+                        // highlight on press and choose the row only if it comes back.
+                        item-pointer-event(i, event, position) => {
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                self.pressed = true;
+                                self.highlighted = self.current-item;
+                                self.current-item = -1;
+                            } else if self.pressed && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                                // Slint also counts a click on the part of a row hidden past the list's edge.
+                                let clicked = event.kind == PointerEventKind.up && event.button == PointerEventButton.left
+                                    && self.current-item == i && position.y >= 0px && position.y < self.visible-height;
+                                self.cancel-press();
+                                if clicked {
+                                    picker.choose(i);
+                                }
                             }
                         }
                         if self.model.length == 0: Caption {
