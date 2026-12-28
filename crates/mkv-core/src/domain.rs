@@ -349,8 +349,8 @@ static OFFSET_TAG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\.\[[-+]?\d+(?:\.\d+)?s\]$").unwrap());
 
 mod subtitle_filename;
-pub use subtitle_filename::detect_sub_lang;
 pub(crate) use subtitle_filename::parse_subtitle_episode;
+pub use subtitle_filename::{detect_sub_lang, subtitle_mkv_lang};
 
 // ─── EPISODE PARSER ──────────────────────────────────────────────────────────
 

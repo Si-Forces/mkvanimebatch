@@ -43,6 +43,7 @@ export struct Inspector {
     choice: int,
     language: string,
     custom-language: string,
+    custom-language-fallback: string,
     track-title: string,
     offset: string,
 }
@@ -409,9 +410,18 @@ export component InspectorPane inherits Rectangle {
                                     text <=> root.custom-language;
                                     placeholder-text: "BCP-47, e.g. pt-BR or zh-Hans";
                                     accessible-label: "Language tag";
+                                    accessible-description: root.insp.custom-language-fallback;
                                     enabled: !root.busy;
                                     edited(_) => { root.options-changed(); }
                                     accepted(_) => { root.options-changed(); }
+                                }
+                                if root.insp.custom-language-fallback != "": Caption {
+                                    text: root.insp.custom-language-fallback;
+                                    wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
+                                    color: Theme.mute;
+                                    min-width: 0px;
+                                    // Exposed as the LineEdit's accessible description.
+                                    accessible-role: none;
                                 }
                             }
                             HorizontalLayout {

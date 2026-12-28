@@ -8,8 +8,8 @@ use std::sync::Arc;
 use crate::domain::{
     ancestor_dirs, detect_sub_lang, lang_label, lang_mkv_tag, natural_sort_key, parse_episode,
     score_subtitle_category, season_is_exact, seasons_match, select_best_subtitle_track,
-    subtitle_dialogue_level, DialogueLevel, EpisodeInfo, MkvTrack, NaturalSortToken,
-    COVER_EXTENSIONS,
+    subtitle_dialogue_level, subtitle_mkv_lang, DialogueLevel, EpisodeInfo, MkvTrack,
+    NaturalSortToken, COVER_EXTENSIONS,
 };
 use crate::fonts::{find_fonts_dir, scan_fonts, FontInfo};
 use crate::language::canonical;
@@ -581,11 +581,7 @@ struct SubResolution {
 
 impl SubResolution {
     fn from_assigned(assigned: &Path) -> Self {
-        let stem = assigned
-            .file_stem()
-            .map(|s| s.to_string_lossy())
-            .unwrap_or_default();
-        Self::external(assigned.to_path_buf(), detect_sub_lang(&stem))
+        Self::external(assigned.to_path_buf(), subtitle_mkv_lang(assigned))
     }
 
     fn external(path: PathBuf, lang: String) -> Self {

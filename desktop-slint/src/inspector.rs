@@ -71,6 +71,7 @@ pub(crate) fn map_inspector(view: Option<&InspectorView>, mode: Mode) -> Inspect
         language: view.language_choice.into(),
         asset_path: asset_path.into(),
         custom_language: view.custom_language.as_str().into(),
+        custom_language_fallback: view.custom_language_fallback.as_str().into(),
         track_title: assignment
             .and_then(|a| a.title.as_deref())
             .unwrap_or_default()
