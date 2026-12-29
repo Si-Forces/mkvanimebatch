@@ -558,4 +558,35 @@ fn inspector_switches_custom_language_when_finished() {
     assert_eq!(app.get_sub_language(), "custom");
     assert_eq!(app.get_sub_custom(), "eng-GB");
     assert_eq!(app.get_remux_inspector().custom_language, "eng-GB");
+
+    // Pasting fil from the right-click menu while Track title has the focus stays under Custom, and
+    // the next typing goes into Language tag.
+    app.set_sub_title("fil".into());
+    app.set_sub_language("custom".into());
+    app.set_sub_custom(Default::default());
+    app.invoke_subtitle_options_changed();
+    test.flush();
+    find(AccessibleRole::TextInput, "Track title").mock_single_click(left);
+    let control = slint::SharedString::from(Key::Control);
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: control.clone(),
+    });
+    send_text("ac");
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: control });
+    find(AccessibleRole::TextInput, "Language tag").mock_single_click(PointerEventButton::Right);
+    mock_elapsed_time(Duration::from_millis(16));
+    // Undo, Redo, separator, Cut, Copy, Paste.
+    ElementQuery::from_root(app)
+        .match_inherits("MenuItem")
+        .find_all()[5]
+        .mock_single_click(left);
+    mock_elapsed_time(Duration::from_millis(16));
+    test.flush();
+    assert_eq!(app.get_sub_language(), "custom");
+    assert_eq!(app.get_sub_custom(), "fil");
+    type_text("-PH");
+    assert_eq!(app.get_sub_language(), "custom");
+    assert_eq!(app.get_sub_custom(), "fil-PH");
+    assert_eq!(app.get_sub_title(), "fil");
 }
