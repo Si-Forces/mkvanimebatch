@@ -125,8 +125,12 @@ export component InspectorPane inherits Rectangle {
     callback reset();
     callback options-changed();
 
+    // The Language tag's right-click menu can edit it without focusing it. When the menu closes, Slint
+    // hands the focus back to the previous control, which must not finish the tag.
+    property <bool> tag-needs-focus;
+
     function finish-custom-language() -> bool {
-        if root.language != "custom" {
+        if root.language != "custom" || root.tag-needs-focus {
             return false;
         }
         let code = Languages.listed(root.custom-language);
@@ -435,7 +439,17 @@ export component InspectorPane inherits Rectangle {
                                     accessible-label: "Language tag";
                                     accessible-description: root.insp.custom-language-fallback;
                                     enabled: !root.busy;
-                                    edited(_) => { root.options-changed(); }
+                                    property <bool> needs-focus <=> root.tag-needs-focus;
+                                    changed needs-focus => {
+                                        if self.needs-focus {
+                                            self.focus();
+                                            self.needs-focus = false;
+                                        }
+                                    }
+                                    edited(_) => {
+                                        self.needs-focus = !self.has-focus;
+                                        root.options-changed();
+                                    }
                                     accepted(_) => {
                                         if root.finish-custom-language() {
                                             language-picker.focus();
