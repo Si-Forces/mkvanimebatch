@@ -1,12 +1,13 @@
 //! Light/dark theme preference saved under `<config dir>/com.mkvanimebatch.desktop/appearance`.
 
+use crate::preferences::replace_file;
 use mkv_anime_batch_ui::{App, Theme};
 use slint::ComponentHandle;
 use std::path::{Path, PathBuf};
 
 const FILE: &str = "appearance";
 
-pub(crate) fn load_dark(dir: &Path) -> Option<bool> {
+fn load_dark(dir: &Path) -> Option<bool> {
     let text = std::fs::read_to_string(dir.join(FILE)).ok()?;
     for line in text.lines() {
         if let Some((k, v)) = line.split_once('=') {
@@ -23,13 +24,12 @@ pub(crate) fn load_dark(dir: &Path) -> Option<bool> {
 }
 
 fn save_dark(dir: &Path, dark: bool) {
-    let _ = std::fs::create_dir_all(dir);
     let value = if dark {
         "theme=dark\n"
     } else {
         "theme=light\n"
     };
-    if let Err(error) = std::fs::write(dir.join(FILE), value) {
+    if let Err(error) = replace_file(dir, FILE, value) {
         tracing::warn!("Cannot save theme preference in {}: {error}", dir.display());
     }
 }
