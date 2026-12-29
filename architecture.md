@@ -38,8 +38,9 @@ Owns every decision about what ends up in an output file. See [crates/mkv-core/C
   - `scan_mkv_files` fails with the path and OS reason when it cannot open the Input Directory, before any cache prune or `BatchStart`; it skips unreadable subdirectories and entries, and a readable empty directory scans as empty.
   - `probe_video` runs native EBML container parsing on `spawn_blocking` and falls back to async `mkvmerge -J` only on error or panic (ADR-0006, ADR-0013).
   - `inspect::inspect_videos` bounds bulk probes to `(workers * 2).clamp(2, 16)` and shares `PersistentInspectCache` (`inspect_cache.json`, keyed on path, size, and mtime, streamed atomically via `BufWriter`).
-- **Episode Parsing & Asset Resolution (`domain.rs`, `assets.rs`)**:
-  - `domain.rs` parses season, `EpisodeType` (`Episode`, `Part`, `Ova`, `Special`), and episode numbers (preserving 1–2 digit numeric fractions while rejecting audio-channel layouts like `5.1` / `2.0`).
+- **Episode Parsing & Asset Resolution (`domain.rs`, `domain/subtitle_filename.rs`, `language.rs`, `assets.rs`)**:
+  - `domain.rs` parses season, `EpisodeType` (`Episode`, `Part`, `Ova`, `Special`), and episode numbers (preserving 1–2 digit numeric fractions while rejecting audio-channel layouts like `5.1` / `2.0`); `domain/subtitle_filename.rs` reads language markers from subtitle names.
+  - `language.rs` holds the ISO 639-2 catalog, tag matching and `LanguagePreferences`.
   - `ReleasePreparer` caches per-directory scans, font directories, and `AssetResolver` indices across shared ancestors.
   - Manual `TrackAssignment` wins. Automatic ranks sources before language (adjacent external → embedded → nearest ancestor external → `--assets-dir`). An explicit desktop subtitle preference ranks language matches across all four tiers first (ADR-0004, ADR-0008). Automatic and ties within a directory use season exactness, format, language and dialogue cues, in that order.
   - Remux keeps the first video and optionally overrides its language tag. Audio selection excludes commentary and description when regular audio exists, then applies the requested language or Automatic (Japanese, then `und`, then stereo). FLAC audio is transcoded to Opus; other codecs are copied.
@@ -58,7 +59,7 @@ Owns every decision about what ends up in an output file. See [crates/mkv-core/C
 Toolkit-agnostic actor managing all desktop state and presentation values (ADR-0016). See [desktop-slint/CONTEXT.md](desktop-slint/CONTEXT.md).
 
 - **Actor (`actor.rs`, `actor/start.rs`, `actor/timers.rs`)**: single Tokio task with an unbounded inbox for `Intent`s, `JobEvent`s, `LogBatch`es, and timers. Publishes whole `ViewState` snapshots in-process via `Publisher` (66 ms coalescing cap; immediate flush before non-draft replies).
-- **Queue, Drafts, Logs & Presentation (`queue.rs`, `draft.rs`, `log.rs`, `presentation.rs`, `inspector.rs`)**:
+- **Queue, Drafts, Logs & Presentation (`queue.rs`, `draft.rs`, `log.rs`, `presentation.rs`, `inspector.rs`, `language.rs`)**:
   - Per-mode `Queue` (manifest, selection, reorder, 1:1 Track Assignments), `SettingsDraft` (in-memory only, validated exclusively by Desktop Core), and 2000-line `RunLog` ring (cleared when a Run's request resolves).
   - Derives every displayed label, typed `PillTone`, single-line `meta`, filter counts, progress segments, batch clock, and Episode Inspector `Rung` ladder.
   - App-wide Language Preferences are applied by Desktop Core and saved per user by the Slint host. Both modes recompute queue and Inspector previews from in-memory tracks omitted from `--plan` v2 JSON. The engine shares selection rules with execution, including the Remux Opus bitrate cap and the Extract ASS/SSA restriction.
@@ -75,7 +76,8 @@ Toolkit-agnostic actor managing all desktop state and presentation values (ADR-0
   - Renders `ViewState` and `LogBatch` into Slint models (`publisher.rs`, `queue.rs`, `inspector.rs`, `settings.rs`, `jobs.rs`, `run_log.rs`, `telemetry.rs`) using `std-widgets.slint` plus frameless glass panes (`backdrop-blur: 10px` on Skia OpenGL).
   - `renderer.rs` defaults to Skia OpenGL and honors `MKV_RENDERER=software`, or a software choice saved by 2.0.0-rc.1, for software rendering (faked glass).
   - `intents.rs` dispatches `Intent`s directly to `CoreHandle::dispatch`; `rfd` folder/file dialogs run on `spawn_blocking`.
-  - `appearance.rs` follows `Palette.color-scheme` and persists user light/dark overrides under `<config_dir>/com.mkvanimebatch.desktop/appearance`.
+  - `appearance.rs` follows `Palette.color-scheme` and persists user light/dark overrides under `<config_dir>/com.mkvanimebatch.desktop/appearance`; `preferences.rs` persists Language Preferences in `languages` beside it. Both replace the file through a temporary one, so a failed save keeps the previous choice.
+  - `languages.rs` wires the Language Preferences dialog, its warning and the language pickers' search.
   - `diagnostics.rs` writes Engine Diagnostics to `<data_local_dir>/com.mkvanimebatch.desktop/logs/mkv-anime-batch.log` (truncated at startup if > 1 MB) and stderr.
 - **CLI (`crates/mkv-cli`, ADR-0014)**:
   - Thin argument parser supporting `--plan` (Manifest v2 JSON), `--events` (v1 `@event:` NDJSON), `--dry-run`, `--selected-item` / `--selected-items`, `--assignments`, `--clear-cache`, and executable-name default (`mkv-extract`).
