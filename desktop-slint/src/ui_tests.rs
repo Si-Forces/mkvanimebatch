@@ -362,16 +362,27 @@ fn log_drawer_follows_lines_that_arrive_together() {
 }
 
 #[test]
-fn theme_toggle_flips_dark_and_persists_choice() {
+fn theme_choice_survives_relaunch_and_a_failed_save() {
     i_slint_backend_testing::init_no_event_loop();
     let dir = tempfile::tempdir().unwrap();
-    let app = App::new().unwrap();
-    appearance::wire(&app, Some(dir.path().to_path_buf()));
+    let launch = || {
+        let app = App::new().unwrap();
+        appearance::wire(&app, Some(dir.path().to_path_buf()));
+        app
+    };
+    let app = launch();
+    let theme = app.global::<Theme>();
+    assert!(!theme.get_dark());
+    theme.invoke_toggle();
+    assert!(theme.get_dark());
+    assert!(launch().global::<Theme>().get_dark());
 
-    assert!(!app.global::<Theme>().get_dark());
-    app.global::<Theme>().invoke_toggle();
-    assert!(app.global::<Theme>().get_dark());
-    assert_eq!(appearance::load_dark(dir.path()), Some(true));
+    // A folder in the way of the temporary file makes the save fail.
+    let temp = format!("appearance.{}.tmp", std::process::id());
+    std::fs::create_dir(dir.path().join(temp)).unwrap();
+    theme.invoke_toggle();
+    assert!(!theme.get_dark());
+    assert!(launch().global::<Theme>().get_dark());
 }
 
 mod languages;

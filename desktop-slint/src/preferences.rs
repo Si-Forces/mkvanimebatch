@@ -1,4 +1,5 @@
-//! Per-user language preferences saved under `<config dir>/com.mkvanimebatch.desktop/languages`.
+//! Per-user language preferences saved under `<config dir>/com.mkvanimebatch.desktop/languages`,
+//! and the file replacement shared with the theme preference.
 
 use mkv_core::language::{canonical, LanguagePreferences};
 use mkv_desktop_core::language::LanguageStore;
@@ -33,19 +34,23 @@ fn load(dir: &Path) -> Result<Option<LanguagePreferences>, String> {
     }
 }
 
-fn write(dir: &Path, prefs: &LanguagePreferences) -> io::Result<()> {
+/// A failed save, or one from another running instance, must leave the previous file whole.
+pub(crate) fn replace_file(dir: &Path, name: &str, text: &str) -> io::Result<()> {
     fs::create_dir_all(dir)?;
+    let temp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+    fs::write(&temp, text)
+        .and_then(|()| fs::rename(&temp, dir.join(name)))
+        .inspect_err(|_| drop(fs::remove_file(&temp)))
+}
+
+fn write(dir: &Path, prefs: &LanguagePreferences) -> io::Result<()> {
     let text = format!(
         "video={}\naudio={}\nsubtitle={}\n",
         prefs.video.as_deref().unwrap_or("original"),
         prefs.audio.as_deref().unwrap_or("auto"),
         prefs.subtitle.as_deref().unwrap_or("auto"),
     );
-    // A failed save, or one from another running instance, must leave the previous file whole.
-    let temp = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
-    fs::write(&temp, text)
-        .and_then(|()| fs::rename(&temp, dir.join(FILE)))
-        .inspect_err(|_| drop(fs::remove_file(&temp)))
+    replace_file(dir, FILE, &text)
 }
 
 pub(crate) fn store(config: Option<PathBuf>) -> LanguageStore {
