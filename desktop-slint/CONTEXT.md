@@ -21,6 +21,7 @@ Native desktop GUI over `mkv-core`: presents the episode queue, drives preflight
 | **Extract Subtitle Preview** | The queue and Episode Inspector show the winning embedded ASS or SSA track and its language, or None. |
 | **Settings Draft** | Per-mode user-typed form values (not persisted across launches); parsed and converted into a `BatchRequest` solely by Desktop Core. |
 | **Run Log** | Per-mode 2000-line ring of typed `LogLine`s cleared when a Run's request resolves. |
+| **Log Following** | The Log drawer keeps the end of the newest Run Log line in view, including through a window resize. Any upward scroll stops it for that mode. Scrolling back to the end, reopening the drawer or starting a Run in that mode resumes it. |
 | **System Telemetry Provider** | Samples host CPU/RAM and app+child disk write rate (1 s busy — also advancing row elapsed times and the batch clock — / 30 s idle; paused while the window is occluded, which only X11 reports). |
 
 Engine terms (**Inspection Manifest**, **Selected Audio Track**, **Selected Subtitle Track**, **Language Fallback**, **Preset Profile**, **Effective Settings**, **Effective Opus Bitrate**, **Batch Request**, **Track Assignment**, **Unnumbered Video**, **Item Outcome**, **Job Event**) are owned by the [Media Engine context](../crates/mkv-core/CONTEXT.md).

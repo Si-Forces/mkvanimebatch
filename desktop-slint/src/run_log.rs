@@ -122,25 +122,41 @@ pub(crate) fn apply(app: &App, mode: Mode, patch: LogPatch) {
         return;
     };
     let wrote = patch.clear || !patch.rows.is_empty();
+    let follow = app.global::<LogFollow>();
     if patch.clear {
-        model.clear();
-    }
-    for _ in 0..patch.drop.min(model.row_count()) {
-        model.remove(0);
-    }
-    if !patch.rows.is_empty() {
-        // While the drawer follows the newest line, replace the rows: Slint 1.19's ListView misjudges
-        // the height of added ones and stops short (#340, drop with #301). Otherwise add to them, so
-        // the lines being read stay in place.
-        let follow = app.global::<LogFollow>();
-        let following = match mode {
-            Mode::Remux => follow.get_remux(),
-            Mode::Extract => follow.get_extract(),
-        };
-        if following {
-            model.set_vec(model.iter().chain(patch.rows).collect::<Vec<_>>());
-        } else {
-            model.extend(patch.rows);
+        // A new Run is followed, even if the old log was scrolled up.
+        match mode {
+            Mode::Remux => follow.set_remux(true),
+            Mode::Extract => follow.set_extract(true),
+        }
+        let rows = patch.rows.into_iter().chain([LogRow::default()]);
+        model.set_vec(rows.collect::<Vec<_>>());
+    } else {
+        for _ in 0..patch.drop.min(model.row_count() - 1) {
+            model.remove(0);
+        }
+        if !patch.rows.is_empty() {
+            let following = match mode {
+                Mode::Remux => follow.get_remux(),
+                Mode::Extract => follow.get_extract(),
+            };
+            if following {
+                // While the drawer follows the newest line, replace the rows: Slint 1.19's ListView
+                // misjudges the height of added ones and stops short (#340, drop with #301). `take`
+                // leaves out the old end row.
+                let lines = model.row_count() - 1;
+                let rows = model
+                    .iter()
+                    .take(lines)
+                    .chain(patch.rows)
+                    .chain([LogRow::default()]);
+                model.set_vec(rows.collect::<Vec<_>>());
+            } else {
+                // Insert before the end row so the lines being read stay where they are.
+                for row in patch.rows {
+                    model.insert(model.row_count() - 1, row);
+                }
+            }
         }
     }
     if wrote {
@@ -176,9 +192,11 @@ pub(crate) fn system_clipboard() -> Clipboard {
     })
 }
 
+// Each model keeps one trailing empty end row so `LogConsole` can scroll past a tall last line
+// to show its end (#360).
 pub(crate) fn install_models(app: &App) {
-    app.set_remux_log(Rc::new(VecModel::<LogRow>::default()).into());
-    app.set_extract_log(Rc::new(VecModel::<LogRow>::default()).into());
+    app.set_remux_log(Rc::new(VecModel::from(vec![LogRow::default()])).into());
+    app.set_extract_log(Rc::new(VecModel::from(vec![LogRow::default()])).into());
 }
 
 pub(crate) fn wire(app: &App, publisher: &SlintPublisher, mut clipboard: Clipboard) {

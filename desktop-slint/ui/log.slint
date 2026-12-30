@@ -81,23 +81,39 @@ component LogConsole inherits Rectangle {
     in property <int> version;
     in-out property <bool> follow;
 
+    property <{y: length, width: length, height: length, content: length, version: int}> view: {
+        y: list.content-y, width: list.visible-width, height: list.visible-height,
+        content: list.content-height, version: root.version,
+    };
+    // What the list showed when `follow` was last worked out.
+    property <{y: length, width: length, height: length, content: length, version: int}> seen;
+
     // The drawer is made on each open: start at the newest line, as a closed drawer would have followed.
     init => {
         root.follow = true;
-        if root.rows.length > 0 {
-            list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant);
-        }
+        root.seen = root.view;
+        root.to-newest();
     }
 
-    changed version => {
-        if root.rows.length == 0 {
-            root.follow = true;
-        } else if root.follow {
-            list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant);
+    // New lines and resizes move the list too: while following, they lead back to the end. Any other
+    // move decides whether to follow.
+    changed view => {
+        if root.follow && (root.view.version != root.seen.version || root.view.width != root.seen.width
+            || root.view.height != root.seen.height) {
+            root.to-newest();
+        } else if root.view != root.seen {
+            // During a resize, `to-newest()` moves the list and runs this handler again before the
+            // list is laid out; without the guard, that second run would turn `follow` off.
+            root.follow = -list.content-y + list.visible-height >= list.content-height - 2px;
         }
+        root.seen = root.view;
     }
 
-    if root.rows.length == 0: Text {
+    function to-newest() {
+        list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant);
+    }
+
+    if root.rows.length <= 1: Text {
         x: 14px;
         y: 8px;
         width: parent.width - 28px;
@@ -112,12 +128,13 @@ component LogConsole inherits Rectangle {
         width: parent.width;
         height: parent.height;
         accessible-label: "Log";
-        scrolled => {
-            root.follow = -self.content-y + self.visible-height >= self.content-height - 32px;
-        }
+        // Trailing 3 px end row (> the 2 px follow tolerance) so scrolling to it shows the end of
+        // a tall last line (#360) and Slint keeps laying it out when nearly at the bottom.
         for line[i] in root.rows: Rectangle {
-            height: text.preferred-height + 4px;
+            property <bool> end: i == root.rows.length - 1;
+            height: self.end ? 3px : text.preferred-height + 4px;
             text := Text {
+                visible: !parent.end;
                 x: 14px;
                 y: 2px;
                 width: parent.width - 28px;
