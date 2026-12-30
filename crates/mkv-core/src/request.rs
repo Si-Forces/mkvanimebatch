@@ -29,6 +29,9 @@ pub const DEFAULT_IO_JOBS: usize = 2;
 /// The Preset Profile whose bitrate and complexity apply when a request sets neither a preset
 /// nor those values.
 pub const DEFAULT_PRESET_ID: &str = "balanced";
+/// Extensions of the standalone subtitle files a [`TrackAssignment`] can attach. Media containers
+/// are left out even when they hold a subtitle track: muxing one adds its other tracks too.
+pub const ASSIGNABLE_SUBTITLE_EXTS: [&str; 7] = ["ass", "ssa", "srt", "vtt", "sub", "idx", "sup"];
 
 /// The kind of track a [`TrackAssignment`] attaches. Only subtitles are supported; the enum keeps
 /// the `track_type` wire field typed, so any value other than `"subtitle"` fails deserialization.
@@ -119,6 +122,14 @@ pub(crate) fn resolve_path(path: &Path) -> PathBuf {
 /// Whether `path` is `root` or lies beneath it.
 fn is_at_or_under(path: &Path, root: &Path) -> bool {
     resolve_path(path).starts_with(resolve_path(root))
+}
+
+fn is_assignable_subtitle(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        ASSIGNABLE_SUBTITLE_EXTS
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
+    })
 }
 
 fn has_mkv_extension(path: &str) -> bool {
@@ -509,13 +520,21 @@ impl BatchRequest {
 
                 self.require_input_video(&target_id, "Assigned target video file")?;
 
-                // Fail-fast preflight per ADR-0008: the assigned asset must exist on disk.
+                // Fail-fast preflight per ADR-0008: the assigned asset must be a subtitle file
+                // that exists on disk.
                 let asset =
                     assignment.resolve_asset_path(&self.input_dir, self.assets_dir.as_deref());
                 if !asset.is_file() {
                     return Err(format!(
                         "Assigned asset file does not exist: '{}'",
                         asset.display()
+                    ));
+                }
+                if !is_assignable_subtitle(&asset) {
+                    return Err(format!(
+                        "Assigned asset for '{target_id}' is not a supported subtitle file: '{}' (expected .{})",
+                        asset.display(),
+                        ASSIGNABLE_SUBTITLE_EXTS.join(", .")
                     ));
                 }
             }
@@ -897,6 +916,27 @@ mod tests {
         let err =
             resolve_with_assignments(dir.path(), vec![subtitle("ep01.mkv", missing)]).unwrap_err();
         assert!(err.contains("Assigned asset file does not exist"), "{err}");
+    }
+
+    #[test]
+    fn test_assigned_asset_must_be_a_subtitle_file() {
+        let dir = tempdir().unwrap();
+        touch(dir.path(), "Show 01.mkv");
+        let episode = touch(dir.path(), "Show 02.mkv");
+        assert_eq!(
+            resolve_with_assignments(dir.path(), vec![subtitle("Show 01.mkv", "Show 02.mkv")])
+                .unwrap_err(),
+            format!(
+                "Assigned asset for 'Show 01.mkv' is not a supported subtitle file: '{}' (expected .ass, .ssa, .srt, .vtt, .sub, .idx, .sup)",
+                episode.display()
+            )
+        );
+
+        touch(dir.path(), "Show 01.ASS");
+        assert!(
+            resolve_with_assignments(dir.path(), vec![subtitle("Show 01.mkv", "Show 01.ASS")])
+                .is_ok()
+        );
     }
 
     #[test]

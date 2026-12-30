@@ -29,7 +29,7 @@ Parses, indexes, scores, probes, and executes anime fansub batch remuxing and ex
 | **Effective Settings** | The batch’s resolved worker count, I/O limit, decoder thread count, bitrate, and encoder complexity. The bitrate is the Requested Opus Bitrate before any per-track cap. |
 | **Requested Opus Bitrate** | The batch-wide Opus target set by the preset or a manual override. |
 | **Effective Opus Bitrate** | The encoder target for a selected FLAC track, capped at 256k per channel. When the channel count is unknown, the requested bitrate applies. |
-| **Track Assignment** | 1:1 human subtitle override targeting one `ItemId` with optional language, title, and `offset_ms` (`Some(0)` suppresses the batch default). |
+| **Track Assignment** | 1:1 human subtitle override pairing one `ItemId` with one standalone subtitle file, with optional language, title, and `offset_ms` (`Some(0)` suppresses the batch default). A media container is never a valid choice, even when it holds a subtitle track. |
 | **Selected Items** | Ordered subset of discovered videos (`ItemId`s) restricting and sequencing execution and `--plan` output. |
 | **Batch Pipeline** | Bounded Tokio execution engine (`pipeline.rs`) with global `workers` concurrency and an `io_jobs` semaphore gating mux/extract/promotion. |
 | **Item Outcome** | Closed terminal item status: `completed`, `skipped`, `error`, `cancelled`, `planned`. |
