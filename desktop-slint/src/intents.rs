@@ -1,10 +1,11 @@
 //! Wires Slint window callbacks directly to `CoreHandle::dispatch`.
 
-use crate::inspector::{typed_fields, write_form, SUBTITLE_FILTER};
+use crate::inspector::{typed_fields, write_form};
 use crate::publisher::SlintPublisher;
 use crate::{jobs, languages, settings};
 use mkv_anime_batch_ui::{App, Mode};
 use mkv_core::pipeline::PipelineMode;
+use mkv_core::request::ASSIGNABLE_SUBTITLE_EXTS;
 use mkv_desktop_core::actor::{CoreHandle, Intent};
 use mkv_desktop_core::queue::Direction;
 use slint::{ComponentHandle, Model};
@@ -211,8 +212,9 @@ pub(crate) fn wire(
         };
         let episode = shown_episode(&app);
         s.runtime.clone().spawn_blocking(move || {
-            let (name, exts) = SUBTITLE_FILTER;
-            let picked = rfd::FileDialog::new().add_filter(name, &exts).pick_file();
+            let picked = rfd::FileDialog::new()
+                .add_filter("Subtitle Files", &ASSIGNABLE_SUBTITLE_EXTS)
+                .pick_file();
             picking.store(false, Ordering::Relaxed);
             let _ = window.upgrade_in_event_loop(move |app| match picked {
                 Some(path) if shown_episode(&app) == episode => {

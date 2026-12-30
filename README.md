@@ -202,7 +202,7 @@ A Track Assignment tells the tool which subtitle file to use for one episode. `-
 { "Show - 01.mkv": "Show - 01.ass" }
 ```
 
-`target_video` is the video's path relative to `--input-dir`. `asset_path` is absolute, or relative to `--input-dir` (then `--assets-dir`). `language`, `title`, and `offset_ms` are optional. Without `language`, or with a blank one, the track gets the language detected from the subtitle's filename, or `und` if none is recognized. Without `title`, the track is named after its language. An empty `title` adds no name. `offset_ms` replaces `--sub-offset` for that episode, and `0` means no shift. A target that does not exist or is outside the selection, a missing subtitle, or two assignments for one video fail the run before it starts.
+`target_video` is the video's path relative to `--input-dir`. `asset_path` is absolute, or relative to `--input-dir` (then `--assets-dir`), and must be a subtitle file: `.ass`, `.ssa`, `.srt`, `.vtt`, `.sub`, `.idx`, or `.sup`. A media container such as `.mkv` or `.mks` is refused even if it has a subtitle track, so extract the subtitle first. `language`, `title`, and `offset_ms` are optional. Without `language`, or with a blank one, the track gets the language detected from the subtitle's filename, or `und` if none is recognized. Without `title`, the track is named after its language. An empty `title` adds no name. `offset_ms` replaces `--sub-offset` for that episode, and `0` means no shift. A target that does not exist or is outside the selection, a missing or unsupported subtitle file, or two assignments for one video fail the run before it starts.
 
 ---
 

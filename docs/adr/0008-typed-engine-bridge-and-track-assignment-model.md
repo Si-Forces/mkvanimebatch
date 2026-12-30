@@ -22,7 +22,7 @@ String-based CLI argument passing, duplicated frontend presets, and silent fallb
 3. **Fail-fast 1:1 `TrackAssignment`**:
    - Manual subtitle overrides are modeled as `TrackAssignment` entities keyed by canonical `ItemId`.
    - Fail closed at two points (amending ADR-0004):
-     - **Before `BatchStart` (validation)**: missing/invalid targets, duplicates, or unselected targets fail the run outright with no per-item outcomes; the bridge supervisor settles the job once as failed.
+     - **Before `BatchStart` (validation)**: missing/invalid targets, duplicates, unselected targets, or an assigned file that is missing or not a standalone subtitle file (`ASSIGNABLE_SUBTITLE_EXTS`; media containers are refused even with a subtitle track inside) fail the run outright with no per-item outcomes; if a job has already started, the bridge supervisor settles it once as failed.
      - **After `BatchStart` (planning/resolution)**: an assigned subtitle disappearing between validation and resolution aborts the batch, settling the affected and remaining items as `error` followed by one failed `BatchComplete`. Neither path ever falls back to automatic subtitle matching.
 
 4. **`JobSnapshot` & Item Settlement**:

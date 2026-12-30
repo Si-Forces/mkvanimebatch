@@ -8,9 +8,6 @@ use slint::SharedString;
 
 pub(crate) const CHOOSE_FILE: &str = "Choose a file…";
 
-pub(crate) const SUBTITLE_FILTER: (&str, [&str; 5]) =
-    ("Subtitle Files", ["ass", "ssa", "srt", "vtt", "sub"]);
-
 fn default_out(mode: Mode) -> &'static str {
     match mode {
         Mode::Remux => "Output folder next to the input",
