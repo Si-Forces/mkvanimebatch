@@ -3,7 +3,7 @@ import "fonts/Inter-opsz-wght.ttf";
 import "fonts/Onest-wght.ttf";
 import "fonts/Unbounded-wght.ttf";
 import "fonts/JetBrainsMono-wght.ttf";
-import { Caption, ClickArea, Heading, Surface, Theme } from "theme.slint";
+import { Caption, ClickArea, GlassPane, Heading, Surface, Theme } from "theme.slint";
 import { LanguageDialog, LanguageOptions, Languages } from "languages.slint";
 import { TitleBar } from "title-bar.slint";
 import { Button, ScrollView } from "std-widgets.slint";
@@ -248,8 +248,15 @@ export component App inherits Window {
     }
 
     property <[LibraryItem]> library: root.mode == Mode.remux ? root.remux-library : root.extract-library;
+    property <QueueHead> active-head: root.mode == Mode.remux ? root.remux-head : root.extract-head;
+    property <bool> library-root-focused;
+    property <bool> title-trigger: !root.modal-open && !root.sheet-open
+        && (root.mode == Mode.remux ? remux-pane.show-title : extract-pane.show-title);
+    property <bool> title-dismissed;
+    changed title-trigger => { if !root.title-trigger { root.title-dismissed = false; } }
+    property <bool> title-tooltip-shown: root.title-trigger && !root.title-dismissed;
     property <length> side-width: root.width >= 1180px ? 220px : root.width >= 980px ? 200px : 196px;
-    property <bool> show-inspector: !(root.mode == Mode.remux ? root.remux-head : root.extract-head).card-shown;
+    property <bool> show-inspector: !root.active-head.card-shown;
     property <length> insp-width: !root.show-inspector ? 0px : root.width >= 1180px ? 320px : root.width >= 980px ? 280px : 248px;
     property <length> queue-width: max(0px, root.width - root.side-width - root.insp-width);
     property <bool> tab-backward;
@@ -284,6 +291,10 @@ export component App inherits Window {
                     }
                     if root.sheet-open {
                         root.close-sheet();
+                        return accept;
+                    }
+                    if root.title-tooltip-shown {
+                        root.title-dismissed = true;
                         return accept;
                     }
                     if root.log-open {
@@ -392,6 +403,9 @@ export component App inherits Window {
                                 spacing: 2px;
                                 for item in root.library: LibraryEntry {
                                     item: item;
+                                    focus-changed(active) => {
+                                        if item.root { root.library-root-focused = active; }
+                                    }
                                     clicked => { root.reveal-release(item.release, item.root); }
                                 }
                             }
@@ -448,6 +462,7 @@ export component App inherits Window {
                         list-scroll <=> root.remux-scroll;
                         busy: root.busy;
                         tab-backward: root.tab-backward;
+                        library-focused: root.library-root-focused;
                         set-selected(id, selected) => { root.set-selected(id, selected); }
                         set-all-selected(selected) => { root.set-all-selected(selected); }
                         reorder(id, up) => { root.reorder(id, up); }
@@ -465,6 +480,7 @@ export component App inherits Window {
                         list-scroll <=> root.extract-scroll;
                         busy: root.busy;
                         tab-backward: root.tab-backward;
+                        library-focused: root.library-root-focused;
                         set-selected(id, selected) => { root.set-selected(id, selected); }
                         set-all-selected(selected) => { root.set-all-selected(selected); }
                         reorder(id, up) => { root.reorder(id, up); }
@@ -532,6 +548,23 @@ export component App inherits Window {
                 remux-version: root.remux-log-version;
                 extract-version: root.extract-log-version;
                 extract: root.mode == Mode.extract;
+            }
+
+            if root.title-tooltip-shown: GlassPane {
+                width: min(520px, root.width - root.side-width - 28px);
+                height: label.preferred-height + 16px;
+                x: root.side-width + 20px;
+                y: min(root.height - self.height - 8px,
+                    (root.mode == Mode.remux ? remux-pane.title-bottom : extract-pane.title-bottom) + 6px);
+                label := Text {
+                    x: 12px;
+                    y: 8px;
+                    width: parent.width - 24px;
+                    text: root.active-head.title;
+                    color: Theme.fg;
+                    wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
+                    accessible-role: none;
+                }
             }
 
             if root.sheet-open: Rectangle {

@@ -78,6 +78,7 @@ export component ClickArea inherits Rectangle {
     out property <bool> pressed: area.pressed;
     out property <bool> focused: scope.has-focus;
     callback clicked();
+    callback focus-changed(bool);
 
     accessible-role: button;
     accessible-enabled: root.enabled;
@@ -90,6 +91,7 @@ export component ClickArea inherits Rectangle {
 
     scope := FocusScope {
         enabled: root.enabled;
+        focus-changed-event => { root.focus-changed(self.has-focus); }
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") && !event.repeat {
                 root.clicked();

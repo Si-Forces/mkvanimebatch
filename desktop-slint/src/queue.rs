@@ -171,6 +171,16 @@ pub(crate) fn map_head(view: &ModeView, filter: QueueFilter) -> QueueHead {
     let last_shown = shown.next_back().unwrap_or(first_shown);
     QueueHead {
         title: view.title.as_str().into(),
+        // A covering scan can have the same folder name as the previous Library root.
+        title_in_library: !view.library.is_empty()
+            && match &view.scan {
+                ScanView::Scanning { directory } | ScanView::Failed { directory }
+                    if view.scan_covers_queue =>
+                {
+                    view.directory.as_deref() == Some(directory.as_str())
+                }
+                _ => true,
+            },
         crumbs: if view.crumbs.len() > 1 {
             view.crumbs.join(CRUMB_SEPARATOR).into()
         } else {

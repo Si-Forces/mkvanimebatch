@@ -562,3 +562,173 @@ fn queue_tab_traversal_handles_extract_mode_cards_and_modals() {
     press(&app, &[Key::Tab, Key::Return]); // directly to Log
     assert!(app.get_log_open());
 }
+
+fn episode_list(app: &App) -> ElementHandle {
+    let pane = match app.get_mode() {
+        Mode::Remux => "App::remux-pane",
+        Mode::Extract => "App::extract-pane",
+    };
+    ElementHandle::find_by_element_id(app, pane)
+        .next()
+        .unwrap()
+        .query_descendants()
+        .match_id("QueuePane::list")
+        .find_first()
+        .unwrap()
+}
+
+fn assert_episode_visible(list: &ElementHandle, name: &str) {
+    let episode = list
+        .query_descendants()
+        .match_accessible_role(i_slint_backend_testing::AccessibleRole::Button)
+        .match_accessible_label(name)
+        .find_first()
+        .expect("episode name button");
+    let top = episode.absolute_position().y - list.absolute_position().y;
+    assert!(
+        episode.size().height > 0.
+            && top >= -0.01
+            && top + episode.size().height <= list.size().height + 0.01,
+        "{name} is clipped: top {top}, height {}, list height {}",
+        episode.size().height,
+        list.size().height
+    );
+}
+
+fn long_folder() -> String {
+    let title = "Anime Season Collection 1080p BluRay x264 ".repeat(6);
+    format!("/media/{}", title.trim_end())
+}
+
+#[test]
+fn long_folder_title_keeps_episodes_visible_and_scrollable_on_open() {
+    let remux = long_folder();
+    let extract = remux.replace(' ', "_");
+    let inspector = FakeInspector::default();
+    for path in [&remux, &extract] {
+        inspector
+            .manifests
+            .lock()
+            .unwrap()
+            .insert(path.clone(), season_manifest(16, 8));
+    }
+    let (rt, app, core, publisher) = harness(inspector, FakeLauncher::default());
+    app.show().unwrap();
+    for (mode, pipeline, path, height) in [
+        (Mode::Remux, PipelineMode::Remux, remux, 520.),
+        (Mode::Extract, PipelineMode::Extract, extract, 480.),
+    ] {
+        app.set_mode(mode);
+        app.window().set_size(slint::LogicalSize::new(760., height));
+        rt.block_on(core.dispatch(Intent::ScanDirectory {
+            mode: pipeline,
+            path,
+            no_cache: false,
+        }))
+        .unwrap();
+        publisher.flush();
+        mock_elapsed_time(Duration::from_millis(16));
+        let list = episode_list(&app);
+        assert_episode_visible(&list, "Show 01.mkv");
+        list.scroll(0., -2000.);
+        mock_elapsed_time(Duration::from_secs(1));
+        assert_episode_visible(&list, "Show 16.mkv");
+    }
+}
+
+#[test]
+fn shrinking_a_long_title_keeps_focus_until_the_user_scrolls_away() {
+    let path = long_folder();
+    let inspector = FakeInspector::default();
+    inspector
+        .manifests
+        .lock()
+        .unwrap()
+        .insert(path.clone(), season_manifest(30, 10));
+    let (rt, app, core, publisher) = harness(inspector, FakeLauncher::default());
+    rt.block_on(core.dispatch(Intent::ScanDirectory {
+        mode: PipelineMode::Remux,
+        path,
+        no_cache: false,
+    }))
+    .unwrap();
+    publisher.flush();
+    app.show().unwrap();
+    let resize = |width, height| {
+        app.window()
+            .set_size(slint::LogicalSize::new(width, height));
+        mock_elapsed_time(Duration::from_millis(16));
+    };
+    resize(920., 640.);
+    focus_above_remux_queue(&app, false);
+    press(&app, &[Key::Tab; 14]); // Episode four's name, below the smaller viewport.
+    resize(760., 480.);
+    let list = episode_list(&app);
+    assert_episode_visible(&list, "Show 04.mkv");
+    press(&app, &[Key::Return]);
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    assert_eq!(app.get_remux_inspector().id, "ep04");
+
+    // The Fluent scrollbar handles wheel events separately from the list body.
+    list.query_descendants()
+        .match_id("ScrollView::vertical-bar")
+        .find_first()
+        .expect("episode scrollbar")
+        .scroll(0., -2000.);
+    mock_elapsed_time(Duration::from_secs(1));
+    resize(760., 520.);
+    assert_episode_visible(&list, "Show 30.mkv");
+    press(&app, &[Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Return]);
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    assert_eq!(app.get_remux_inspector().id, "ep05");
+    assert_episode_visible(&list, "Show 05.mkv");
+}
+
+#[test]
+fn escape_dismisses_the_full_folder_name_before_the_log() {
+    let path = long_folder();
+    let inspector = FakeInspector::default().with(&path, &["ep01", "ep02"]);
+    let (rt, app, core, publisher) = harness(inspector, FakeLauncher::default());
+    app.show().unwrap();
+    app.window().set_size(slint::LogicalSize::new(760., 480.));
+    for (path, failed) in [
+        (path.clone(), false),
+        (path.replace("/media/", "/other/"), true),
+    ] {
+        rt.block_on(core.dispatch(Intent::ScanDirectory {
+            mode: PipelineMode::Remux,
+            path,
+            no_cache: false,
+        }))
+        .unwrap();
+        publisher.flush();
+        focus_window_root(&app);
+        press(&app, &[Key::Tab; 9]); // Library root
+        if failed {
+            // The previous Library and the failed scan happen to have the same basename.
+            for _ in 0..app.get_presets().row_count() + 2 {
+                press(&app, &[Key::Tab]);
+            }
+        }
+        mock_elapsed_time(Duration::from_millis(16));
+        app.set_log_open(true);
+        press(&app, &[Key::Escape]);
+        assert!(
+            app.get_log_open(),
+            "expected title tooltip for failed={failed}"
+        );
+        press(&app, &[Key::Escape]);
+        assert!(!app.get_log_open());
+    }
+
+    // Once the failed scan's title fits, Tab still continues to Choose another folder.
+    app.window().set_size(slint::LogicalSize::new(1250., 750.));
+    mock_elapsed_time(Duration::from_millis(16));
+    let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+    let clicked = opened.clone();
+    app.on_open_folder(move || clicked.set(true));
+    press(&app, &[Key::Tab, Key::Return]);
+    assert!(opened.get());
+}

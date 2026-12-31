@@ -100,7 +100,7 @@ Regional tags count as matches for their primary language. If a preference is un
 Preferences are locked during a batch. The CLI always uses Automatic and keeps the original video tag.
 
 1. Pick **Remux** or **Extract** under **Pipeline** in the sidebar.
-2. Click **Open folder…** and choose the release folder. The app scans it, including subfolders, and lists every episode, grouped by folder.
+2. Click **Open folder…** and choose the release folder. The app scans it, including subfolders, and lists every episode, grouped by folder. If the folder name ends in an ellipsis, hover over it or Tab to the folder in **Library** to read the full name. During a scan or after a failure, Tab to the title itself if the folder is missing from **Library**.
 3. Tick the episodes to process. The arrows on a row change the order they run in.
 4. Click an episode to open the inspector. It shows the output file, the audio and subtitle tracks, the subtitle ladder (which subtitle would be used, and why), and the fonts. In Remux mode you can assign a different subtitle there, with its own language, title, and offset.
 5. Pick a preset in the sidebar, or open the settings sheet with the gear next to the mode. The sheet holds the input, output, fonts, and assets folders, the Opus bitrate and complexity, the subtitle offset, worker and disk I/O limits, **Dry run**, and **Bypass inspection cache**. Empty worker and disk I/O fields use the engine's defaults, shown as `auto (N)`.

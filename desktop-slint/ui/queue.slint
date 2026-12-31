@@ -9,6 +9,7 @@ export enum QueueFilter { all, todo, done, failed }
 
 export struct QueueHead {
     title: string,
+    title-in-library: bool,
     crumbs: string,
     directory: string,
     filter: QueueFilter,
@@ -24,7 +25,7 @@ export struct QueueHead {
     last-shown: int,
 }
 
-enum FocusTarget { none, check, pick, down }
+enum FocusTarget { none, check, pick, up, down }
 
 export struct QueueCounts {
     all: int,
@@ -168,13 +169,12 @@ component GroupHead inherits Rectangle {
 
 component EpRow inherits Rectangle {
     in property <QueueRow> item;
-    in property <int> row-index;
     in property <bool> inspected;
     in property <bool> locked;
     in property <bool> filtered;
-    in property <int> pending-row: -1;
-    in property <bool> pending-forward: true;
+    in property <FocusTarget> pending-target;
     in property <int> pending-serial;
+    callback control-focus(FocusTarget, bool);
     callback toggle();
     callback pick();
     callback move-up();
@@ -182,7 +182,7 @@ component EpRow inherits Rectangle {
     callback tab-to(row: int, forward: bool);
     callback focused-pending();
 
-    property <length> head-height: item.opens ? 34px : 0px;
+    out property <length> head-height: item.opens ? 34px : 0px;
     property <bool> reorderable: !locked && !filtered;
     property <bool> down-focused;
     changed reorderable => {
@@ -190,11 +190,6 @@ component EpRow inherits Rectangle {
             self.down-focused = false;
         }
     }
-    property <FocusTarget> pending-target: root.item.shown && root.pending-row == root.row-index
-        ? (root.pending-forward
-            ? (root.locked ? FocusTarget.pick : FocusTarget.check)
-            : (root.reorderable ? FocusTarget.down : FocusTarget.pick))
-        : FocusTarget.none;
     property <color> episode-color: item.selected ? Theme.fg : Theme.mute;
     property <color> tone-color: item.tone == RowTone.info ? Theme.info
         : item.tone == RowTone.ok ? Theme.ok
@@ -279,6 +274,9 @@ component EpRow inherits Rectangle {
             }
 
             HorizontalLayout {
+                // Leave the name button's focus ring inside an exactly fitting episode.
+                padding-top: 4px;
+                padding-bottom: 4px;
                 padding-left: 10px;
                 padding-right: root.reorderable ? 4px : 12px;
                 spacing: 10px;
@@ -298,7 +296,8 @@ component EpRow inherits Rectangle {
                         accessible-checkable: true;
                         accessible-checked: root.item.selected;
                         accessible-label: "Include " + root.item.name;
-                        clicked => { root.toggle(); }
+                        focus-changed(active) => { root.control-focus(FocusTarget.check, active); }
+                        clicked => { self.focus(); root.toggle(); }
 
                         if root.item.selected: Path {
                             x: 3px;
@@ -322,7 +321,8 @@ component EpRow inherits Rectangle {
                     border-radius: 8px;
                     accessible-label: root.item.name;
                     accessible-description: root.item.meta;
-                    clicked => { root.pick(); }
+                    focus-changed(active) => { root.control-focus(FocusTarget.pick, active); }
+                    clicked => { self.focus(); root.pick(); }
 
                     HorizontalLayout {
                         spacing: 12px;
@@ -396,30 +396,32 @@ component EpRow inherits Rectangle {
                     width: 22px;
                     alignment: center;
                     opacity: body.has-hover || up.focused || down.focused ? 1 : 0;
+                    property <int> grab-serial: root.pending-target == FocusTarget.up || root.pending-target == FocusTarget.down
+                        ? root.pending-serial : 0;
+                    function take-focus() {
+                        if root.pending-target == FocusTarget.up {
+                            up.focus();
+                            root.focused-pending();
+                        } else if root.pending-target == FocusTarget.down {
+                            down.focus();
+                            root.focused-pending();
+                        }
+                        root.down-focused = down.focused;
+                    }
+                    init => { self.take-focus(); }
+                    changed grab-serial => { self.take-focus(); }
                     up := ReorderButton {
                         glyph: "M6 15l6-6 6 6";
                         accessible-label: "Move " + root.item.name + " up";
-                        clicked => { root.move-up(); }
+                        focus-changed(active) => { root.control-focus(FocusTarget.up, active); }
+                        clicked => { self.focus(); root.move-up(); }
                     }
                     down := ReorderButton {
                         glyph: "M6 9l6 6 6-6";
                         accessible-label: "Move " + root.item.name + " down";
-                        property <int> grab-serial: root.pending-target == FocusTarget.down ? root.pending-serial : 0;
-                        init => {
-                            if root.pending-target == FocusTarget.down {
-                                self.focus();
-                                root.focused-pending();
-                            }
-                            root.down-focused = self.focused;
-                        }
-                        changed grab-serial => {
-                            if self.grab-serial > 0 {
-                                self.focus();
-                                root.focused-pending();
-                            }
-                        }
                         changed focused => { root.down-focused = self.focused; }
-                        clicked => { root.move-down(); }
+                        focus-changed(active) => { root.control-focus(FocusTarget.down, active); }
+                        clicked => { self.focus(); root.move-down(); }
                     }
                 }
             }
@@ -489,6 +491,14 @@ export component LinkButton inherits ClickArea {
     }
 }
 
+component FolderName inherits Text {
+    font-size: 20px;
+    font-weight: 700;
+    color: Theme.fg;
+    wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
+    accessible-role: none;
+}
+
 export component QueuePane inherits Rectangle {
     in property <QueueHead> head;
     in property <QueueCounts> counts;
@@ -503,6 +513,12 @@ export component QueuePane inherits Rectangle {
     callback set-filter(filter: QueueFilter);
     callback open-folder();
 
+    in property <bool> library-focused;
+    out property <bool> show-title: root.truncated && (title-area.has-hover
+        || (root.head.title-in-library ? root.library-focused : title-scope.has-focus));
+    out property <length> title-bottom: title-scope.absolute-position.y + title-scope.height;
+    property <bool> truncated: full-title.preferred-height > title-view.preferred-height;
+
     public function reveal(row: int) {
         if row >= 0 && row < root.rows.length {
             list.ensure-row-visible(row, ScrollBehavior.instant);
@@ -515,46 +531,126 @@ export component QueuePane inherits Rectangle {
     property <bool> enterable: root.visible && !root.head.card-shown
         && root.head.first-shown >= 0 && root.head.first-shown < root.rows.length;
     property <QueueFilter> active-filter: root.head.filter;
+    property <string> directory: root.head.directory;
+    changed directory => {
+        root.focused-row = -1;
+        root.pending-row = -1;
+        root.list-scroll = 0px;
+    }
     property <int> pending-row: -1;
-    property <bool> pending-forward: true;
     property <int> pending-serial;
+    property <FocusTarget> pending-target;
+    property <int> focused-row: -1;
+    property <FocusTarget> focused-control;
+    property <length> focused-y;
+    property <bool> scrolling;
+    property <length> viewport: list.visible-height;
+    property <bool> reorderable: !root.head.selection-locked && !root.filtered;
+
+    // Keep the exact control when a smaller viewport would recycle its delegate.
+    changed viewport => {
+        if root.enterable && root.focused-row >= 0 && !parked.has-focus {
+            root.focus-control(root.focused-row, root.focused-control);
+        }
+    }
+
+    // Park focus as soon as manual scrolling clips the episode. Fluent scrollbar
+    // arrows and wheel events also move rows without emitting scrolled. In that
+    // case wait for the row to leave the viewport, since ListView re-estimates
+    // offsets during a resize even when the focused episode stays on screen.
+    changed list-scroll => {
+        let top = root.focused-y + root.list-scroll;
+        let bottom = top + 52px;
+        let left-view = bottom <= 0px || top >= root.viewport;
+        let clipped = top < 0px || bottom > root.viewport;
+        if root.enterable && root.focused-row >= 0 && root.pending-row < 0 && !parked.has-focus
+            && (left-view || (root.scrolling && clipped)) {
+            let row = root.focused-row;
+            parked.focus();
+            root.focused-row = row;
+        }
+    }
 
     changed enterable => {
         if !self.enterable {
             self.pending-row = -1;
+            self.focused-row = -1;
         }
     }
     changed active-filter => {
         self.pending-row = -1;
+        self.focused-row = -1;
     }
 
     function hand-focus(row: int, forward: bool) {
+        root.focus-control(row, forward
+            ? (root.head.selection-locked ? FocusTarget.pick : FocusTarget.check)
+            : (root.reorderable ? FocusTarget.down : FocusTarget.pick));
+    }
+
+    function focus-control(row: int, target: FocusTarget) {
         if row < 0 || row >= root.rows.length {
             return;
         }
-        root.pending-forward = forward;
+        root.scrolling = false;
+        root.pending-target = target;
         root.pending-row = row;
         list.ensure-row-visible(row, ScrollBehavior.instant);
         root.pending-serial += 1;
     }
 
     VerticalLayout {
-        VerticalLayout {
+        x: 0px;
+        // Keep the title outside the controls' layout so its own wrapping never
+        // affects the measured height of the filters, breadcrumbs or bulk actions.
+        Rectangle {
+            height: 14px + (root.head.title == "" ? 0px : title-scope.height + 4px);
+            title-scope := FocusScope {
+                x: 20px;
+                y: 14px;
+                width: parent.width - 40px;
+                height: title-view.preferred-height;
+                visible: root.head.title != "";
+                focus-on-click: false;
+                // Removing a Tab stop on resize leaves existing focus intact until Tab.
+                focus-on-tab-navigation: root.truncated && !root.head.title-in-library;
+                accessible-role: text;
+                accessible-label: root.head.title;
+
+                line := FolderName { visible: false; text: "Ag"; }
+                full-title := FolderName {
+                    visible: false;
+                    width: parent.width;
+                    text: root.head.title;
+                }
+                title-view := FolderName {
+                    width: parent.width;
+                    text: root.head.title;
+                    overflow: elide;
+                    // One release heading (34) and two episodes (52 each), plus
+                    // divider (1) and list inset (4). Cards need room for their action.
+                    property <length> reserve: root.head.card-shown ? 200px : 138px + 5px;
+                    property <length> available: root.height - controls.preferred-height - 18px - self.reserve;
+                    max-lines: max(1, floor(self.available / max(1px, line.preferred-height)));
+                }
+                title-area := TouchArea { enabled: root.truncated; }
+                if title-scope.has-focus: Rectangle {
+                    x: -4px;
+                    y: -2px;
+                    width: parent.width + 8px;
+                    height: parent.height + 4px;
+                    border-width: 2px;
+                    border-color: Theme.accent;
+                    border-radius: 6px;
+                }
+            }
+        }
+        controls := VerticalLayout {
             vertical-stretch: 0;
             padding-left: 20px;
             padding-right: 20px;
-            padding-top: 14px;
             padding-bottom: 12px;
             spacing: 4px;
-
-            if root.head.title != "": Text {
-                text: root.head.title;
-                color: Theme.fg;
-                font-size: 20px;
-                font-weight: 700;
-                wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
-                min-width: 0px;
-            }
 
             if root.head.crumbs != "": Caption {
                 text: root.head.crumbs;
@@ -633,6 +729,7 @@ export component QueuePane inherits Rectangle {
 
         Rectangle {
             vertical-stretch: 1;
+            min-height: 90px; // At least a heading and a complete episode after the 4px inset.
 
             // Entry stop for Tab from controls above the list: hands focus to the first matching row
             // regardless of scroll position. Shift+Tab passes over it.
@@ -644,6 +741,45 @@ export component QueuePane inherits Rectangle {
                 focus-gained => { root.hand-focus(root.head.first-shown, true); }
             }
 
+            // A non-tabbable stop immediately before the list also allows a natural
+            // backwards exit if the user scrolled away from its very first control.
+            parked := FocusScope {
+                width: 0px;
+                height: 0px;
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+                focus-lost => { root.focused-row = -1; }
+                key-pressed(event) => {
+                    if event.modifiers.control || event.modifiers.alt || event.modifiers.meta
+                        || (event.text != Key.Tab && event.text != Key.Backtab)
+                        || root.focused-row < 0 || root.focused-row >= root.rows.length {
+                        return reject;
+                    }
+                    let back = event.text == Key.Backtab || event.modifiers.shift;
+                    let row = root.focused-row;
+                    let control = root.focused-control;
+                    if back && control == FocusTarget.down && root.reorderable {
+                        root.focus-control(row, FocusTarget.up);
+                    } else if !back && control == FocusTarget.up && root.reorderable {
+                        root.focus-control(row, FocusTarget.down);
+                    } else if (back && control == FocusTarget.up) || (!back && control == FocusTarget.check) {
+                        root.focus-control(row, FocusTarget.pick);
+                    } else if back && control == FocusTarget.pick && !root.head.selection-locked {
+                        root.focus-control(row, FocusTarget.check);
+                    } else if !back && control == FocusTarget.pick && root.reorderable {
+                        root.focus-control(row, FocusTarget.up);
+                    } else {
+                        let neighbor = back ? root.rows[row].prev-shown : root.rows[row].next-shown;
+                        if neighbor < 0 {
+                            if !back { after-list.focus(); }
+                            return reject;
+                        }
+                        root.hand-focus(neighbor, !back);
+                    }
+                    accept
+                }
+            }
+
             list := ListView {
                 accessible-label: "Episodes";
                 width: parent.width;
@@ -651,14 +787,24 @@ export component QueuePane inherits Rectangle {
                 height: parent.height - 4px;
                 visible: !root.head.card-shown;
                 content-y <=> root.list-scroll;
+                scrolled => { root.scrolling = true; }
                 for row[index] in root.rows: EpRow {
                     item: row;
-                    row-index: index;
                     inspected: row.id == root.head.inspected;
                     locked: root.head.selection-locked;
                     filtered: root.filtered;
-                    pending-row: root.pending-row;
-                    pending-forward: root.pending-forward;
+                    pending-target: row.shown && root.pending-row == index ? root.pending-target : FocusTarget.none;
+                    control-focus(target, active) => {
+                        if active {
+                            root.focused-row = index;
+                            root.focused-control = target;
+                            root.focused-y = self.absolute-position.y - list.absolute-position.y
+                                - root.list-scroll + self.head-height;
+                            root.scrolling = false;
+                        } else if root.focused-row == index {
+                            root.focused-row = -1;
+                        }
+                    }
                     pending-serial: root.pending-serial;
                     tab-to(target, forward) => { root.hand-focus(target, forward); }
                     focused-pending => { root.pending-row = -1; }
@@ -671,12 +817,14 @@ export component QueuePane inherits Rectangle {
 
             // Entry stop for Shift+Tab from controls below the list: hands focus to the last matching
             // row regardless of scroll position. Forward Tab passes over it.
-            FocusScope {
+            after-list := FocusScope {
                 width: 0px;
                 height: 0px;
                 focus-on-click: false;
                 focus-on-tab-navigation: root.enterable && root.tab-backward;
-                focus-gained => { root.hand-focus(root.head.last-shown, false); }
+                focus-gained(reason) => {
+                    if reason == FocusReason.tab-navigation { root.hand-focus(root.head.last-shown, false); }
+                }
             }
 
             if root.head.filter-empty: Text {
@@ -698,7 +846,7 @@ export component QueuePane inherits Rectangle {
                         alignment: center;
                         ScanSpinner { }
                     }
-                    if !root.head.card-spinner: HorizontalLayout {
+                    if !root.head.card-spinner && parent.height >= 220px: HorizontalLayout {
                         alignment: center;
                         Image {
                             source: @image-url("release-folder.svg");
