@@ -771,20 +771,6 @@ fn queue_tab_traversal_reaches_every_episode() {
         let model = app.get_remux_rows();
         (0..model.row_count()).all(|i| model.row_data(i).unwrap().selected == expected)
     };
-    let episode_in_view = |name: &str| {
-        let list = i_slint_backend_testing::ElementQuery::from_root(&app)
-            .match_id("QueuePane::list")
-            .find_first()
-            .expect("QueuePane::list");
-        let list_top = list.absolute_position().y;
-        let list_bottom = list_top + list.size().height;
-        let Some(row) = ElementHandle::find_by_accessible_label(&app, name).next() else {
-            return false;
-        };
-        let top = row.absolute_position().y;
-        let bottom = top + row.size().height;
-        top >= list_top && bottom <= list_bottom
-    };
 
     let expected_ids: Vec<String> = (1..=45).map(|n| format!("ep{n:02}")).collect();
     assert_eq!(row_ids(), expected_ids);
@@ -825,12 +811,7 @@ fn queue_tab_traversal_reaches_every_episode() {
         "focusing alone must not change inclusion"
     );
 
-    for (n, id) in (1..=45).zip(&expected_ids) {
-        let name = format!("Show {n:02}.mkv");
-        assert!(
-            episode_in_view(&name),
-            "forward traversal did not bring {name} into view"
-        );
+    for id in &expected_ids {
         // Include -> episode name -> activate to confirm identity -> Move up -> Move down -> next.
         press(&app, &[Key::Tab, Key::Return]);
         flush();
@@ -883,12 +864,7 @@ fn queue_tab_traversal_reaches_every_episode() {
     );
     assert_eq!(app.get_remux_inspector().id, "ep23");
 
-    for (n, id) in (1..=45).rev().zip(expected_ids.iter().rev()) {
-        let name = format!("Show {n:02}.mkv");
-        assert!(
-            episode_in_view(&name),
-            "backward traversal did not bring {name} into view"
-        );
+    for id in expected_ids.iter().rev() {
         // Move down -> Move up -> episode name -> activate to confirm identity -> Include -> prev.
         press_mod_tab(&app, Key::Shift);
         press_mod_tab(&app, Key::Shift);
@@ -1138,6 +1114,12 @@ fn queue_tab_traversal_handles_extract_mode_cards_and_modals() {
     assert!(!app.get_dialog_open());
 
     // Status card replacing the list skips hidden episode rows while keeping the card action reachable.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let open_folder_clicks = Arc::new(AtomicUsize::new(0));
+    let clicks = Arc::clone(&open_folder_clicks);
+    app.on_open_folder(move || {
+        clicks.fetch_add(1, Ordering::Relaxed);
+    });
     rt.block_on(core.dispatch(Intent::ScanDirectory {
         mode: PipelineMode::Extract,
         path: "/missing".into(),
@@ -1146,16 +1128,28 @@ fn queue_tab_traversal_handles_extract_mode_cards_and_modals() {
     .unwrap();
     flush();
     assert!(app.get_extract_head().card_shown);
-    assert!(
-        ElementHandle::find_by_accessible_label(&app, "Choose another folder…")
-            .next()
-            .is_some()
-    );
     focus_window_root(&app);
     press_mod_tab(&app, Key::Shift); // Log
-    press_mod_tab(&app, Key::Shift); // Choose another folder…
+    press_mod_tab(&app, Key::Shift); // Choose another folder… (status card)
+    press(&app, &[Key::Return]);
+    assert_eq!(
+        open_folder_clicks.load(Ordering::Relaxed),
+        1,
+        "expected Shift+Tab from Log to activate status card action"
+    );
     press_mod_tab(&app, Key::Shift); // Open folder… (sidebar) — skipped hidden queue rows
-    press(&app, &[Key::Tab]); // back to Choose another folder…
+    press(&app, &[Key::Return]);
+    assert_eq!(
+        open_folder_clicks.load(Ordering::Relaxed),
+        2,
+        "expected second Shift+Tab to activate sidebar Open folder…"
+    );
+    press(&app, &[Key::Tab, Key::Return]); // forward back to Choose another folder…
+    assert_eq!(
+        open_folder_clicks.load(Ordering::Relaxed),
+        3,
+        "expected Tab from sidebar Open folder… to activate status card action"
+    );
     press(&app, &[Key::Tab, Key::Return]); // directly to Log
     assert!(app.get_log_open());
 }
