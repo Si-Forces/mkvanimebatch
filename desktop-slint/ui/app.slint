@@ -252,6 +252,7 @@ export component App inherits Window {
     property <bool> show-inspector: !(root.mode == Mode.remux ? root.remux-head : root.extract-head).card-shown;
     property <length> insp-width: !root.show-inspector ? 0px : root.width >= 1180px ? 320px : root.width >= 980px ? 280px : 248px;
     property <length> queue-width: max(0px, root.width - root.side-width - root.insp-width);
+    property <bool> tab-backward;
 
     Rectangle {
         x: 0;
@@ -267,6 +268,10 @@ export component App inherits Window {
                 if event.text.to-lowercase() == "t" && !event.repeat && (event.modifiers.control || event.modifiers.meta) {
                     Theme.toggle();
                     return accept;
+                }
+                if !(event.modifiers.control || event.modifiers.alt || event.modifiers.meta)
+                    && (event.text == Key.Tab || event.text == Key.Backtab) {
+                    root.tab-backward = event.text == Key.Backtab || event.modifiers.shift;
                 }
                 if event.text == Key.Escape {
                     if root.dialog-open {
@@ -442,6 +447,7 @@ export component App inherits Window {
                         rows: root.remux-rows;
                         list-scroll <=> root.remux-scroll;
                         busy: root.busy;
+                        tab-backward: root.tab-backward;
                         set-selected(id, selected) => { root.set-selected(id, selected); }
                         set-all-selected(selected) => { root.set-all-selected(selected); }
                         reorder(id, up) => { root.reorder(id, up); }
@@ -458,6 +464,7 @@ export component App inherits Window {
                         rows: root.extract-rows;
                         list-scroll <=> root.extract-scroll;
                         busy: root.busy;
+                        tab-backward: root.tab-backward;
                         set-selected(id, selected) => { root.set-selected(id, selected); }
                         set-all-selected(selected) => { root.set-all-selected(selected); }
                         reorder(id, up) => { root.reorder(id, up); }
