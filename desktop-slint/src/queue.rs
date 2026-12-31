@@ -98,10 +98,17 @@ pub(crate) fn map_rows(
             }
         }
     }
+    let mut neighbors = vec![(-1, -1); rows.len()];
+    for (pos, &row_idx) in shown.iter().enumerate() {
+        let prev = pos.checked_sub(1).map_or(-1, |p| to_slint_count(shown[p]));
+        let next = shown.get(pos + 1).map_or(-1, |&n| to_slint_count(n));
+        neighbors[row_idx] = (prev, next);
+    }
     rows.iter()
         .zip(heads)
+        .zip(neighbors)
         .enumerate()
-        .map(|(index, (row, head))| {
+        .map(|(index, ((row, head), (prev, next)))| {
             let label = if row.selected {
                 row.label.as_str()
             } else {
@@ -127,6 +134,8 @@ pub(crate) fn map_rows(
                 head: head.as_ref().map(|(l, ..)| l.clone()).unwrap_or_default(),
                 head_count: head.as_ref().map_or(0, |&(_, n, _)| to_slint_count(n)),
                 opens: head.is_some_and(|(.., opens)| opens),
+                prev_shown: prev,
+                next_shown: next,
             }
         })
         .collect()
@@ -152,6 +161,14 @@ pub(crate) fn map_head(view: &ModeView, filter: QueueFilter) -> QueueHead {
         QueueFilter::Done => view.filters.done == 0,
         QueueFilter::Failed => view.filters.failed == 0,
     };
+    let mut shown = view
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| shows(row, filter))
+        .map(|(index, _)| to_slint_count(index));
+    let first_shown = shown.next().unwrap_or(-1);
+    let last_shown = shown.next_back().unwrap_or(first_shown);
     QueueHead {
         title: view.title.as_str().into(),
         crumbs: if view.crumbs.len() > 1 {
@@ -169,6 +186,8 @@ pub(crate) fn map_head(view: &ModeView, filter: QueueFilter) -> QueueHead {
         card_spinner,
         selection_locked: view.controls.selection_locked,
         inspected: view.inspector.as_ref().map_or("", |i| i.id.as_str()).into(),
+        first_shown,
+        last_shown,
     }
 }
 

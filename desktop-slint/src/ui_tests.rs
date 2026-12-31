@@ -596,3 +596,4 @@ fn theme_choice_survives_relaunch_and_a_failed_save() {
 }
 
 mod languages;
+mod queue_tab_traversal;

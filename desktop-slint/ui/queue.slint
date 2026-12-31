@@ -20,7 +20,11 @@ export struct QueueHead {
     card-spinner: bool,
     selection-locked: bool,
     inspected: string,
+    first-shown: int,
+    last-shown: int,
 }
+
+enum FocusTarget { none, check, pick, down }
 
 export struct QueueCounts {
     all: int,
@@ -164,16 +168,33 @@ component GroupHead inherits Rectangle {
 
 component EpRow inherits Rectangle {
     in property <QueueRow> item;
+    in property <int> row-index;
     in property <bool> inspected;
     in property <bool> locked;
     in property <bool> filtered;
+    in property <int> pending-row: -1;
+    in property <bool> pending-forward: true;
+    in property <int> pending-serial;
     callback toggle();
     callback pick();
     callback move-up();
     callback move-down();
+    callback tab-to(row: int, forward: bool);
+    callback focused-pending();
 
     property <length> head-height: item.opens ? 34px : 0px;
     property <bool> reorderable: !locked && !filtered;
+    property <bool> down-focused;
+    changed reorderable => {
+        if !self.reorderable {
+            self.down-focused = false;
+        }
+    }
+    property <FocusTarget> pending-target: root.item.shown && root.pending-row == root.row-index
+        ? (root.pending-forward
+            ? (root.locked ? FocusTarget.pick : FocusTarget.check)
+            : (root.reorderable ? FocusTarget.down : FocusTarget.pick))
+        : FocusTarget.none;
     property <color> episode-color: item.selected ? Theme.fg : Theme.mute;
     property <color> tone-color: item.tone == RowTone.info ? Theme.info
         : item.tone == RowTone.ok ? Theme.ok
@@ -190,160 +211,216 @@ component EpRow inherits Rectangle {
         count: root.item.head-count;
     }
 
-    if item.shown: body := TouchArea {
-        x: 12px;
-        y: root.head-height;
-        width: parent.width - 24px;
-        height: 52px;
+    if item.shown: FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
 
-        Rectangle {
-            border-radius: 8px;
-            background: root.inspected ? Theme.sel : body.has-hover ? Theme.hover : transparent;
+        function take-focus() {
+            if root.pending-target == FocusTarget.check {
+                check.focus();
+                root.focused-pending();
+            } else if root.pending-target == FocusTarget.pick {
+                pick.focus();
+                root.focused-pending();
+            }
+        }
+        property <int> grab-serial: root.pending-target == FocusTarget.check || root.pending-target == FocusTarget.pick
+            ? root.pending-serial
+            : 0;
+        init => { self.take-focus(); }
+        changed grab-serial => {
+            if self.grab-serial > 0 {
+                self.take-focus();
+            }
         }
 
-        // Encode progress, under the text it belongs to.
-        if root.item.mark == RowMark.bar: Rectangle {
-            x: 84px;
-            y: parent.height - 5px;
-            width: parent.width - 96px;
-            height: 2px;
-            border-radius: 1px;
-            background: Theme.info-soft;
+        capture-key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+                return reject;
+            }
+            let back = event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift);
+            if !back && event.text == Key.Tab && root.item.next-shown >= 0
+                && (root.reorderable ? root.down-focused : pick.focused) {
+                root.tab-to(root.item.next-shown, true);
+                return accept;
+            }
+            if back && root.item.prev-shown >= 0 && (root.locked ? pick.focused : check.focused) {
+                root.tab-to(root.item.prev-shown, false);
+                return accept;
+            }
+            reject
+        }
+
+        body := TouchArea {
+            x: 12px;
+            y: root.head-height;
+            width: parent.width - 24px;
+            height: 52px;
+
             Rectangle {
-                x: 0;
-                width: parent.width * clamp(root.item.progress, 0, 100) / 100;
-                border-radius: 1px;
-                background: Theme.info;
-            }
-        }
-
-        HorizontalLayout {
-            padding-left: 10px;
-            padding-right: root.reorderable ? 4px : 12px;
-            spacing: 10px;
-
-            VerticalLayout {
-                alignment: center;
-                ClickArea {
-                    width: 16px;
-                    height: 16px;
-                    border-radius: 4px;
-                    background: !root.item.selected ? transparent : root.locked ? Theme.sel : Theme.accent;
-                    border-width: root.item.selected ? 0px : 1px;
-                    border-color: Theme.mute;
-                    opacity: root.locked && !root.item.selected ? 0.5 : 1;
-                    enabled: !root.locked;
-                    accessible-role: checkbox;
-                    accessible-checkable: true;
-                    accessible-checked: root.item.selected;
-                    accessible-label: "Include " + root.item.name;
-                    clicked => { root.toggle(); }
-
-                    if root.item.selected: Path {
-                        x: 3px;
-                        y: 3px;
-                        width: 10px;
-                        height: 10px;
-                        fit: preserve;
-                        commands: "M 1.5 5.2 L 4 7.7 L 8.5 2.5";
-                        stroke: root.locked ? Theme.mute : Theme.accent-fg;
-                        stroke-width: 1.8px;
-                        stroke-line-cap: round;
-                        stroke-line-join: round;
-                        accessible-role: none;
-                    }
-                }
-            }
-
-            ClickArea {
-                horizontal-stretch: 1;
-                min-width: 0px;
                 border-radius: 8px;
-                accessible-label: root.item.name;
-                accessible-description: root.item.meta;
-                clicked => { root.pick(); }
+                background: root.inspected ? Theme.sel : body.has-hover ? Theme.hover : transparent;
+            }
 
-                HorizontalLayout {
-                    spacing: 12px;
-                    Text {
-                        width: 36px;
-                        text: root.item.num;
-                        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                        color: root.episode-color;
-                        font-family: "Unbounded";
-                        font-size: 14px;
-                        font-weight: 600;
-                        letter-spacing: -0.34px;
-                        vertical-alignment: center;
-                        accessible-role: none;
-                    }
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        spacing: 2px;
-                        alignment: center;
-                        Text {
-                            text: root.item.name;
-                            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                            color: root.episode-color;
-                            font-weight: 600;
-                            overflow: elide;
-                            accessible-role: none;
-                        }
-                        Caption {
-                            text: root.item.meta;
-                            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                            color: root.item.meta-tone == RowTone.err ? Theme.err
-                                : root.item.meta-tone == RowTone.warn ? Theme.warn
-                                : Theme.mute;
-                            overflow: elide;
-                            accessible-role: none;
-                        }
-                    }
+            // Encode progress, under the text it belongs to.
+            if root.item.mark == RowMark.bar: Rectangle {
+                x: 84px;
+                y: parent.height - 5px;
+                width: parent.width - 96px;
+                height: 2px;
+                border-radius: 1px;
+                background: Theme.info-soft;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * clamp(root.item.progress, 0, 100) / 100;
+                    border-radius: 1px;
+                    background: Theme.info;
                 }
             }
 
             HorizontalLayout {
-                horizontal-stretch: 0;
-                max-width: 150px;
-                spacing: 8px;
-                alignment: end;
-                if root.item.mark == RowMark.spin: VerticalLayout {
+                padding-left: 10px;
+                padding-right: root.reorderable ? 4px : 12px;
+                spacing: 10px;
+
+                VerticalLayout {
                     alignment: center;
-                    Ring { }
-                }
-                if root.item.mark == RowMark.ok || root.item.mark == RowMark.err: VerticalLayout {
-                    alignment: center;
-                    Glyph {
-                        stroke: root.tone-color;
-                        glyph: root.item.mark == RowMark.ok ? "M5 12.5l4.5 4.5L19 7.5" : "M6 6l12 12M18 6L6 18";
+                    check := ClickArea {
+                        width: 16px;
+                        height: 16px;
+                        border-radius: 4px;
+                        background: !root.item.selected ? transparent : root.locked ? Theme.sel : Theme.accent;
+                        border-width: root.item.selected ? 0px : 1px;
+                        border-color: Theme.mute;
+                        opacity: root.locked && !root.item.selected ? 0.5 : 1;
+                        enabled: !root.locked;
+                        accessible-role: checkbox;
+                        accessible-checkable: true;
+                        accessible-checked: root.item.selected;
+                        accessible-label: "Include " + root.item.name;
+                        clicked => { root.toggle(); }
+
+                        if root.item.selected: Path {
+                            x: 3px;
+                            y: 3px;
+                            width: 10px;
+                            height: 10px;
+                            fit: preserve;
+                            commands: "M 1.5 5.2 L 4 7.7 L 8.5 2.5";
+                            stroke: root.locked ? Theme.mute : Theme.accent-fg;
+                            stroke-width: 1.8px;
+                            stroke-line-cap: round;
+                            stroke-line-join: round;
+                            accessible-role: none;
+                        }
                     }
                 }
-                Caption {
-                    min-width: min(self.preferred-width, 120px);
-                    text: root.item.label;
-                    wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                    // A finished row steps back: its tick is green, its text is not.
-                    color: root.item.tone == RowTone.ok ? Theme.mute : root.tone-color;
-                    font-weight: root.item.tone == RowTone.info || root.item.tone == RowTone.err ? 600 : 450;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-            }
 
-            if root.reorderable: VerticalLayout {
-                width: 22px;
-                alignment: center;
-                opacity: body.has-hover || up.focused || down.focused ? 1 : 0;
-                up := ReorderButton {
-                    glyph: "M6 15l6-6 6 6";
-                    accessible-label: "Move " + root.item.name + " up";
-                    clicked => { root.move-up(); }
+                pick := ClickArea {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    border-radius: 8px;
+                    accessible-label: root.item.name;
+                    accessible-description: root.item.meta;
+                    clicked => { root.pick(); }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text {
+                            width: 36px;
+                            text: root.item.num;
+                            wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                            color: root.episode-color;
+                            font-family: "Unbounded";
+                            font-size: 14px;
+                            font-weight: 600;
+                            letter-spacing: -0.34px;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            spacing: 2px;
+                            alignment: center;
+                            Text {
+                                text: root.item.name;
+                                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                                color: root.episode-color;
+                                font-weight: 600;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+                            Caption {
+                                text: root.item.meta;
+                                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                                color: root.item.meta-tone == RowTone.err ? Theme.err
+                                    : root.item.meta-tone == RowTone.warn ? Theme.warn
+                                    : Theme.mute;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+                        }
+                    }
                 }
-                down := ReorderButton {
-                    glyph: "M6 9l6 6 6-6";
-                    accessible-label: "Move " + root.item.name + " down";
-                    clicked => { root.move-down(); }
+
+                HorizontalLayout {
+                    horizontal-stretch: 0;
+                    max-width: 150px;
+                    spacing: 8px;
+                    alignment: end;
+                    if root.item.mark == RowMark.spin: VerticalLayout {
+                        alignment: center;
+                        Ring { }
+                    }
+                    if root.item.mark == RowMark.ok || root.item.mark == RowMark.err: VerticalLayout {
+                        alignment: center;
+                        Glyph {
+                            stroke: root.tone-color;
+                            glyph: root.item.mark == RowMark.ok ? "M5 12.5l4.5 4.5L19 7.5" : "M6 6l12 12M18 6L6 18";
+                        }
+                    }
+                    Caption {
+                        min-width: min(self.preferred-width, 120px);
+                        text: root.item.label;
+                        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                        // A finished row steps back: its tick is green, its text is not.
+                        color: root.item.tone == RowTone.ok ? Theme.mute : root.tone-color;
+                        font-weight: root.item.tone == RowTone.info || root.item.tone == RowTone.err ? 600 : 450;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                if root.reorderable: VerticalLayout {
+                    width: 22px;
+                    alignment: center;
+                    opacity: body.has-hover || up.focused || down.focused ? 1 : 0;
+                    up := ReorderButton {
+                        glyph: "M6 15l6-6 6 6";
+                        accessible-label: "Move " + root.item.name + " up";
+                        clicked => { root.move-up(); }
+                    }
+                    down := ReorderButton {
+                        glyph: "M6 9l6 6 6-6";
+                        accessible-label: "Move " + root.item.name + " down";
+                        property <int> grab-serial: root.pending-target == FocusTarget.down ? root.pending-serial : 0;
+                        init => {
+                            if root.pending-target == FocusTarget.down {
+                                self.focus();
+                                root.focused-pending();
+                            }
+                            root.down-focused = self.focused;
+                        }
+                        changed grab-serial => {
+                            if self.grab-serial > 0 {
+                                self.focus();
+                                root.focused-pending();
+                            }
+                        }
+                        changed focused => { root.down-focused = self.focused; }
+                        clicked => { root.move-down(); }
+                    }
                 }
             }
         }
@@ -417,6 +494,7 @@ export component QueuePane inherits Rectangle {
     in property <QueueCounts> counts;
     in property <[QueueRow]> rows;
     in property <bool> busy;
+    in property <bool> tab-backward;
     in-out property <length> list-scroll;
     callback set-selected(id: string, selected: bool);
     callback set-all-selected(selected: bool);
@@ -434,6 +512,31 @@ export component QueuePane inherits Rectangle {
     }
 
     property <bool> filtered: head.filter != QueueFilter.all;
+    property <bool> enterable: root.visible && !root.head.card-shown
+        && root.head.first-shown >= 0 && root.head.first-shown < root.rows.length;
+    property <QueueFilter> active-filter: root.head.filter;
+    property <int> pending-row: -1;
+    property <bool> pending-forward: true;
+    property <int> pending-serial;
+
+    changed enterable => {
+        if !self.enterable {
+            self.pending-row = -1;
+        }
+    }
+    changed active-filter => {
+        self.pending-row = -1;
+    }
+
+    function hand-focus(row: int, forward: bool) {
+        if row < 0 || row >= root.rows.length {
+            return;
+        }
+        root.pending-forward = forward;
+        root.pending-row = row;
+        list.ensure-row-visible(row, ScrollBehavior.instant);
+        root.pending-serial += 1;
+    }
 
     VerticalLayout {
         VerticalLayout {
@@ -531,6 +634,16 @@ export component QueuePane inherits Rectangle {
         Rectangle {
             vertical-stretch: 1;
 
+            // Entry stop for Tab from controls above the list: hands focus to the first matching row
+            // regardless of scroll position. Shift+Tab passes over it.
+            FocusScope {
+                width: 0px;
+                height: 0px;
+                focus-on-click: false;
+                focus-on-tab-navigation: root.enterable && !root.tab-backward;
+                focus-gained => { root.hand-focus(root.head.first-shown, true); }
+            }
+
             list := ListView {
                 accessible-label: "Episodes";
                 width: parent.width;
@@ -538,16 +651,32 @@ export component QueuePane inherits Rectangle {
                 height: parent.height - 4px;
                 visible: !root.head.card-shown;
                 content-y <=> root.list-scroll;
-                for row in root.rows: EpRow {
+                for row[index] in root.rows: EpRow {
                     item: row;
+                    row-index: index;
                     inspected: row.id == root.head.inspected;
                     locked: root.head.selection-locked;
                     filtered: root.filtered;
+                    pending-row: root.pending-row;
+                    pending-forward: root.pending-forward;
+                    pending-serial: root.pending-serial;
+                    tab-to(target, forward) => { root.hand-focus(target, forward); }
+                    focused-pending => { root.pending-row = -1; }
                     toggle => { root.set-selected(row.id, !row.selected); }
                     pick => { root.inspect(row.id); }
                     move-up => { root.reorder(row.id, true); }
                     move-down => { root.reorder(row.id, false); }
                 }
+            }
+
+            // Entry stop for Shift+Tab from controls below the list: hands focus to the last matching
+            // row regardless of scroll position. Forward Tab passes over it.
+            FocusScope {
+                width: 0px;
+                height: 0px;
+                focus-on-click: false;
+                focus-on-tab-navigation: root.enterable && root.tab-backward;
+                focus-gained => { root.hand-focus(root.head.last-shown, false); }
             }
 
             if root.head.filter-empty: Text {
