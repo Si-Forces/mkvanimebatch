@@ -508,15 +508,19 @@ fn queue_tab_traversal_handles_extract_mode_cards_and_modals() {
     press(&app, &[Key::Return]);
 
     // Modal focus in SettingsSheet and ConfirmDialog stays inside the modal over a long queue.
+    let extract_scroll = app.get_extract_scroll();
     app.set_sheet_open(true);
     mock_elapsed_time(Duration::from_millis(16));
-    press(&app, &[Key::Tab, Key::Backtab, Key::Return]);
-    assert!(!app.get_sheet_open());
-    app.global::<Sheet>().invoke_clear_cache();
+    press_mod_tab(&app, Key::Shift); // Done wraps to Clear inspection cache…
+    press(&app, &[Key::Return]);
     mock_elapsed_time(Duration::from_millis(16));
     assert!(app.get_dialog_open());
+    assert_eq!(app.get_extract_scroll(), extract_scroll);
     press(&app, &[Key::Tab, Key::Backtab, Key::Return]);
+    mock_elapsed_time(Duration::from_millis(16));
     assert!(!app.get_dialog_open());
+    press(&app, &[Key::Tab, Key::Backtab, Key::Return]);
+    assert!(!app.get_sheet_open());
 
     // Status card replacing the list skips hidden episode rows while keeping the card action reachable.
     use std::sync::atomic::{AtomicUsize, Ordering};

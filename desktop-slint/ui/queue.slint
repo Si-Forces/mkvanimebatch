@@ -512,7 +512,8 @@ export component QueuePane inherits Rectangle {
     }
 
     property <bool> filtered: head.filter != QueueFilter.all;
-    property <bool> enterable: root.visible && !root.head.card-shown && root.head.first-shown >= 0;
+    property <bool> enterable: root.visible && !root.head.card-shown
+        && root.head.first-shown >= 0 && root.head.first-shown < root.rows.length;
     property <QueueFilter> active-filter: root.head.filter;
     property <int> pending-row: -1;
     property <bool> pending-forward: true;
@@ -531,8 +532,8 @@ export component QueuePane inherits Rectangle {
         if row < 0 || row >= root.rows.length {
             return;
         }
-        root.pending-row = row;
         root.pending-forward = forward;
+        root.pending-row = row;
         list.ensure-row-visible(row, ScrollBehavior.instant);
         root.pending-serial += 1;
     }
