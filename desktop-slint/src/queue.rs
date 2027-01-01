@@ -8,6 +8,7 @@ use mkv_desktop_core::presentation::{Bucket, LibraryEntry, StripCell, Tone, NOT_
 use mkv_desktop_core::queue::Row;
 use mkv_desktop_core::snapshot::ItemStatus;
 use slint::SharedString;
+use std::path::Path;
 
 const DEFAULT_GROUP: &str = "Episodes";
 const SCANNING_TITLE: &str = "Scanning folder";
@@ -171,6 +172,16 @@ pub(crate) fn map_head(view: &ModeView, filter: QueueFilter) -> QueueHead {
     let last_shown = shown.next_back().unwrap_or(first_shown);
     QueueHead {
         title: view.title.as_str().into(),
+        // A covering scan can have the same folder name as the previous Library root.
+        title_in_library: !view.library.is_empty()
+            && match &view.scan {
+                ScanView::Scanning { directory } | ScanView::Failed { directory }
+                    if view.scan_covers_queue =>
+                {
+                    view.directory.as_deref().map(Path::new) == Some(Path::new(directory))
+                }
+                _ => true,
+            },
         crumbs: if view.crumbs.len() > 1 {
             view.crumbs.join(CRUMB_SEPARATOR).into()
         } else {
