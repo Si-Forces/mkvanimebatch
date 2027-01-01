@@ -579,7 +579,14 @@ export component QueuePane inherits Rectangle {
     }
     changed active-filter => {
         self.pending-row = -1;
-        self.focused-row = -1;
+        // A pointer click on a filter can leave an episode control focused.
+        let row = self.focused-row;
+        if row >= 0 && row < self.rows.length && self.rows[row].shown && !parked.has-focus
+            && (self.focused-control == FocusTarget.check || self.focused-control == FocusTarget.pick) {
+            self.focus-control(row, self.focused-control);
+        } else {
+            self.focused-row = -1;
+        }
     }
 
     function hand-focus(row: int, forward: bool) {
@@ -794,12 +801,23 @@ export component QueuePane inherits Rectangle {
                     locked: root.head.selection-locked;
                     filtered: root.filtered;
                     pending-target: row.shown && root.pending-row == index ? root.pending-target : FocusTarget.none;
+                    // Reordering across releases can insert a heading above a control
+                    // that keeps focus. Track its position in the list's content.
+                    property <string> episode-id: row.id;
+                    function remember-position() {
+                        root.focused-y = self.absolute-position.y - list.absolute-position.y
+                            - root.list-scroll + self.head-height;
+                    }
+                    changed episode-id => {
+                        if root.focused-row == index && !parked.has-focus {
+                            self.remember-position();
+                        }
+                    }
                     control-focus(target, active) => {
                         if active {
                             root.focused-row = index;
                             root.focused-control = target;
-                            root.focused-y = self.absolute-position.y - list.absolute-position.y
-                                - root.list-scroll + self.head-height;
+                            self.remember-position();
                             root.scrolling = false;
                         } else if root.focused-row == index {
                             root.focused-row = -1;

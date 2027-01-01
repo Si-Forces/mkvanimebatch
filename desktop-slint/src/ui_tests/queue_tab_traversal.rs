@@ -732,3 +732,39 @@ fn escape_dismisses_the_full_folder_name_before_the_log() {
     press(&app, &[Key::Tab, Key::Return]);
     assert!(opened.get());
 }
+
+#[test]
+fn reordering_across_releases_keeps_the_visible_move_button_active() {
+    let inspector = FakeInspector::default();
+    inspector
+        .manifests
+        .lock()
+        .unwrap()
+        .insert("/anime".into(), season_manifest(18, 3));
+    let (rt, app, core, publisher) = harness(inspector, FakeLauncher::default());
+    rt.block_on(core.dispatch(Intent::ScanDirectory {
+        mode: PipelineMode::Remux,
+        path: "/anime".into(),
+        no_cache: false,
+    }))
+    .unwrap();
+    publisher.flush();
+    app.show().unwrap();
+    app.window().set_size(slint::LogicalSize::new(920., 640.));
+    mock_elapsed_time(Duration::from_millis(16));
+    focus_above_remux_queue(&app, false);
+    press(&app, &[Key::Tab; 12]); // Move down on the last episode of the first release.
+    let move_down = || {
+        press(&app, &[Key::Return]);
+        rt.block_on(core.state()).unwrap();
+        publisher.flush();
+        mock_elapsed_time(Duration::from_millis(16));
+        app.get_remux_rows().row_data(2).unwrap().id
+    };
+    assert_eq!(move_down(), "ep04");
+    let list = episode_list(&app);
+    list.scroll(0., -150.);
+    mock_elapsed_time(Duration::from_secs(1));
+    assert_episode_visible(&list, "Show 04.mkv");
+    assert_eq!(move_down(), "ep03");
+}
