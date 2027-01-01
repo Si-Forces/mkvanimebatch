@@ -669,11 +669,18 @@ fn shrinking_a_long_title_keeps_focus_until_the_user_scrolls_away() {
     };
     resize(920., 640.);
     focus_above_remux_queue(&app, false);
-    press(&app, &[Key::Tab; 14]); // Episode four's name, below the smaller viewport.
-    resize(760., 480.);
+    press(&app, &[Key::Tab; 13]); // Episode four's checkbox, below the smaller viewport.
     let list = episode_list(&app);
+    // Shrinking while inactive must keep the full focused episode visible on return.
+    app.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    mock_elapsed_time(Duration::from_millis(16));
+    resize(760., 480.);
+    app.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    mock_elapsed_time(Duration::from_millis(16));
     assert_episode_visible(&list, "Show 04.mkv");
-    press(&app, &[Key::Return]);
+    press(&app, &[Key::Tab, Key::Return]); // Move to episode four's name and inspect it.
     rt.block_on(core.state()).unwrap();
     publisher.flush();
     assert_eq!(app.get_remux_inspector().id, "ep04");

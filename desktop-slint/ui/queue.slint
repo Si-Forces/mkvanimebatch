@@ -174,7 +174,7 @@ component EpRow inherits Rectangle {
     in property <bool> filtered;
     in property <FocusTarget> pending-target;
     in property <int> pending-serial;
-    callback control-focus(FocusTarget, bool);
+    callback control-focus(FocusTarget, bool, FocusReason);
     callback toggle();
     callback pick();
     callback move-up();
@@ -296,7 +296,7 @@ component EpRow inherits Rectangle {
                         accessible-checkable: true;
                         accessible-checked: root.item.selected;
                         accessible-label: "Include " + root.item.name;
-                        focus-changed(active) => { root.control-focus(FocusTarget.check, active); }
+                        focus-changed(active, reason) => { root.control-focus(FocusTarget.check, active, reason); }
                         clicked => { self.focus(); root.toggle(); }
 
                         if root.item.selected: Path {
@@ -321,7 +321,7 @@ component EpRow inherits Rectangle {
                     border-radius: 8px;
                     accessible-label: root.item.name;
                     accessible-description: root.item.meta;
-                    focus-changed(active) => { root.control-focus(FocusTarget.pick, active); }
+                    focus-changed(active, reason) => { root.control-focus(FocusTarget.pick, active, reason); }
                     clicked => { self.focus(); root.pick(); }
 
                     HorizontalLayout {
@@ -413,14 +413,14 @@ component EpRow inherits Rectangle {
                     up := ReorderButton {
                         glyph: "M6 15l6-6 6 6";
                         accessible-label: "Move " + root.item.name + " up";
-                        focus-changed(active) => { root.control-focus(FocusTarget.up, active); }
+                        focus-changed(active, reason) => { root.control-focus(FocusTarget.up, active, reason); }
                         clicked => { self.focus(); root.move-up(); }
                     }
                     down := ReorderButton {
                         glyph: "M6 9l6 6 6-6";
                         accessible-label: "Move " + root.item.name + " down";
                         changed focused => { root.down-focused = self.focused; }
-                        focus-changed(active) => { root.control-focus(FocusTarget.down, active); }
+                        focus-changed(active, reason) => { root.control-focus(FocusTarget.down, active, reason); }
                         clicked => { self.focus(); root.move-down(); }
                     }
                 }
@@ -846,13 +846,13 @@ export component QueuePane inherits Rectangle {
                             root.focus-control(index, root.focused-control);
                         }
                     }
-                    control-focus(target, active) => {
+                    control-focus(target, active, reason) => {
                         if active {
                             parked.holding = false;
                             root.focused-row = index;
                             root.focused-control = target;
                             root.scrolling = false;
-                        } else if root.focused-row == index {
+                        } else if root.focused-row == index && reason != FocusReason.window-activation {
                             root.focused-row = -1;
                         }
                     }
