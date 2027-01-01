@@ -535,6 +535,7 @@ export component QueuePane inherits Rectangle {
     changed directory => {
         root.focused-row = -1;
         root.pending-row = -1;
+        parked.holding = false;
         root.list-scroll = 0px;
     }
     property <int> pending-row: -1;
@@ -546,49 +547,48 @@ export component QueuePane inherits Rectangle {
     property <length> viewport: list.visible-height;
     property <bool> reorderable: !root.head.selection-locked && !root.filtered;
 
-    // Keep the exact control when a smaller viewport would recycle its delegate.
-    changed viewport => {
-        if root.enterable && root.focused-row >= 0 && !parked.has-focus {
-            root.focus-control(root.focused-row, root.focused-control);
-        }
-    }
-
     // Slint removes hidden rows and reorder buttons without sending focus-lost.
     pure function available(row: int, target: FocusTarget) -> bool {
         return row >= 0 && row < root.rows.length && root.rows[row].shown
             && (target == FocusTarget.pick || (target == FocusTarget.check && !root.head.selection-locked)
-                || root.reorderable);
+                || ((target == FocusTarget.up || target == FocusTarget.down) && root.reorderable));
     }
     property <bool> control-available: root.available(root.focused-row, root.focused-control);
     changed control-available => {
         if !self.control-available && self.focused-row >= 0 {
             self.focused-row = -1;
             self.pending-row = -1;
+            parked.holding = self.enterable;
             if self.enterable { parked.focus(); }
         }
     }
 
-    // Scrollbar gestures can change content-y without a scrolled callback.
-    // Ask the mounted rows to check the viewport after ListView updates them.
-    property <length> previous-scroll;
-    property <bool> toward-end;
+    // A resize can also change the scroll offset. Handle the two together so
+    // the focused row is revealed before evaluating any new scroll position.
+    property <{height: length, offset: length}> view: { height: root.viewport, offset: root.list-scroll };
+    property <length> previous-height;
     property <int> scroll-serial;
-    changed list-scroll => {
-        if root.enterable && root.control-available && !parked.has-focus && root.pending-row < 0 {
-            root.toward-end = root.list-scroll < root.previous-scroll;
-            root.scroll-serial += 1;
+    changed view => {
+        let resized = root.previous-height != root.viewport;
+        root.previous-height = root.viewport;
+        if root.enterable && root.control-available && !parked.holding {
+            if resized {
+                root.focus-control(root.focused-row, root.focused-control);
+            } else if root.pending-row < 0 {
+                root.scroll-serial += 1;
+            }
         }
-        root.previous-scroll = root.list-scroll;
     }
 
     changed enterable => {
         if !self.enterable {
             self.pending-row = -1;
             self.focused-row = -1;
+            parked.holding = false;
         }
     }
     changed active-filter => {
-        if root.control-available && !parked.has-focus {
+        if root.control-available && !parked.holding {
             root.focus-control(root.focused-row, root.focused-control);
         }
     }
@@ -759,8 +759,15 @@ export component QueuePane inherits Rectangle {
                 height: 0px;
                 focus-on-click: false;
                 focus-on-tab-navigation: false;
+                // Window deactivation clears has-focus while the user is still
+                // browsing away from the focused episode.
+                property <bool> holding;
+                focus-gained => { self.holding = true; }
                 focus-lost(reason) => {
-                    if reason != FocusReason.window-activation { root.focused-row = -1; }
+                    if reason != FocusReason.window-activation {
+                        self.holding = false;
+                        root.focused-row = -1;
+                    }
                 }
                 key-pressed(event) => {
                     if event.modifiers.control || event.modifiers.alt || event.modifiers.meta
@@ -816,22 +823,32 @@ export component QueuePane inherits Rectangle {
                     // delegate may already be gone, but a different row covers its edge.
                     property <int> scroll-check: root.scroll-serial;
                     changed scroll-check => {
-                        if !row.shown || !root.control-available || parked.has-focus || root.pending-row >= 0 {
+                        if !row.shown || !root.control-available || parked.holding || root.pending-row >= 0 {
                             return;
                         }
                         let top = self.absolute-position.y - list.absolute-position.y;
                         let bottom = top + self.height;
                         let focused = root.focused-row;
-                        if (root.toward-end && index > focused && top <= 0px && bottom > 0px)
-                            || (!root.toward-end && index < focused && top < root.viewport && bottom >= root.viewport)
+                        if (index > focused && top <= 0px && bottom > 0px)
+                            || (index < focused && top < root.viewport && bottom >= root.viewport)
                             || (index == focused && root.scrolling
                                 && (top + self.head-height < 0px || bottom > root.viewport)) {
                             parked.focus();
+                            parked.holding = true;
                             root.focused-row = focused;
+                        }
+                    }
+                    // Reordering across a release heading can grow this row or the row
+                    // above it without changing scroll offset; keep the focused control visible.
+                    property <string> episode-id: row.id;
+                    changed episode-id => {
+                        if root.focused-row == index && !parked.holding && root.pending-row < 0 {
+                            root.focus-control(index, root.focused-control);
                         }
                     }
                     control-focus(target, active) => {
                         if active {
+                            parked.holding = false;
                             root.focused-row = index;
                             root.focused-control = target;
                             root.scrolling = false;

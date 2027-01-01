@@ -253,7 +253,9 @@ export component App inherits Window {
     changed library => {
         if root.library-root-focused {
             root.library-root-focused = false;
-            keys.focus();
+            if !root.modal-open && !root.sheet-open {
+                keys.focus();
+            }
         }
     }
     property <bool> title-trigger: !root.modal-open && !root.sheet-open

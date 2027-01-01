@@ -685,19 +685,58 @@ fn shrinking_a_long_title_keeps_focus_until_the_user_scrolls_away() {
         .expect("episode scrollbar")
         .scroll(0., -2000.);
     mock_elapsed_time(Duration::from_secs(1));
+    assert_episode_visible(&list, "Show 30.mkv");
+    // Resizing while the window is inactive must keep the scrolled browsing position.
+    app.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    mock_elapsed_time(Duration::from_millis(16));
     resize(760., 520.);
     assert_episode_visible(&list, "Show 30.mkv");
-    // The user switches windows while browsing away from the focused episode.
-    for active in [false, true] {
-        app.window()
-            .dispatch_event(WindowEvent::WindowActiveChanged(active));
-        mock_elapsed_time(Duration::from_millis(16));
-    }
+    app.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    mock_elapsed_time(Duration::from_millis(16));
     press(&app, &[Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Return]);
     rt.block_on(core.state()).unwrap();
     publisher.flush();
     assert_eq!(app.get_remux_inspector().id, "ep05");
     assert_episode_visible(&list, "Show 05.mkv");
+
+    // Scrolling a tall release heading off the top edge over the scrollbar must
+    // still park focus even when Slint's average-height offset moves oppositely.
+    app.invoke_reveal(Mode::Remux, 29);
+    mock_elapsed_time(Duration::from_millis(16));
+    app.invoke_reveal(Mode::Remux, 20);
+    mock_elapsed_time(Duration::from_millis(16));
+    click(&app, "Show 21.mkv");
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    assert_eq!(app.get_remux_inspector().id, "ep21");
+    list.query_descendants()
+        .match_id("ScrollView::vertical-bar")
+        .find_first()
+        .expect("episode scrollbar")
+        .scroll(0., -92.);
+    mock_elapsed_time(Duration::from_secs(1));
+    assert!(
+        list.query_descendants()
+            .match_accessible_label("Show 21.mkv")
+            .find_first()
+            .is_none(),
+        "expected Show 21.mkv to scroll out of view"
+    );
+    resize(760., 480.);
+    assert!(
+        list.query_descendants()
+            .match_accessible_label("Show 21.mkv")
+            .find_first()
+            .is_none(),
+        "resize snapped back to Show 21.mkv after scrolling its heading out of view"
+    );
+    press(&app, &[Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Return]);
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    assert_eq!(app.get_remux_inspector().id, "ep22");
+    assert_episode_visible(&list, "Show 22.mkv");
 }
 
 #[test]
@@ -759,38 +798,58 @@ fn escape_dismisses_the_full_folder_name_before_the_log() {
 
 #[test]
 fn reordering_across_releases_keeps_the_visible_move_button_active() {
+    let path = long_folder();
     let inspector = FakeInspector::default();
     inspector
         .manifests
         .lock()
         .unwrap()
-        .insert("/anime".into(), season_manifest(18, 3));
+        .insert(path.clone(), season_manifest(18, 3));
     let (rt, app, core, publisher) = harness(inspector, FakeLauncher::default());
     rt.block_on(core.dispatch(Intent::ScanDirectory {
         mode: PipelineMode::Remux,
-        path: "/anime".into(),
+        path,
         no_cache: false,
     }))
     .unwrap();
     publisher.flush();
     app.show().unwrap();
-    app.window().set_size(slint::LogicalSize::new(920., 640.));
+    app.window().set_size(slint::LogicalSize::new(760., 480.));
     mock_elapsed_time(Duration::from_millis(16));
     focus_above_remux_queue(&app, false);
     press(&app, &[Key::Tab; 12]); // Move down on the last episode of the first release.
-    let move_down = || {
+    let list = episode_list(&app);
+    assert_episode_visible(&list, "Show 03.mkv");
+    let move_row = |index| {
         press(&app, &[Key::Return]);
         rt.block_on(core.state()).unwrap();
         publisher.flush();
         mock_elapsed_time(Duration::from_millis(16));
-        app.get_remux_rows().row_data(2).unwrap().id
+        app.get_remux_rows().row_data(index).unwrap().id
     };
-    assert_eq!(move_down(), "ep04");
-    let list = episode_list(&app);
+    assert_eq!(move_row(2), "ep04");
+    assert_episode_visible(&list, "Show 04.mkv");
+    // Reverse at the minimum size too, then confirm moving back up from the next release.
+    assert_eq!(move_row(2), "ep03");
+    assert_episode_visible(&list, "Show 03.mkv");
+
+    // Focus Move up on ep04 (index 3) and swap it up across the release boundary.
+    press(&app, &[Key::Tab, Key::Tab, Key::Tab]);
+    assert_episode_visible(&list, "Show 04.mkv");
+    assert_eq!(move_row(3), "ep03");
+    assert_episode_visible(&list, "Show 03.mkv");
+
+    // Larger viewport: scrolling slightly while the focused button stays visible keeps it active.
+    app.window().set_size(slint::LogicalSize::new(920., 640.));
+    mock_elapsed_time(Duration::from_millis(16));
+    assert_eq!(move_row(3), "ep04");
+    focus_above_remux_queue(&app, false);
+    press(&app, &[Key::Tab; 12]);
+    assert_eq!(move_row(2), "ep04");
     list.scroll(0., -150.);
     mock_elapsed_time(Duration::from_secs(1));
     assert_episode_visible(&list, "Show 04.mkv");
-    assert_eq!(move_down(), "ep03");
+    assert_eq!(move_row(2), "ep03");
 }
 
 #[test]
