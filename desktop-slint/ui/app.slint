@@ -43,7 +43,7 @@ component ModeTab inherits Rectangle {
         accessible-item-selected: root.active;
         accessible-label: root.title;
         accessible-description: root.controls.tone == StatusTone.idle ? "" : root.controls.status;
-        clicked => { root.clicked(); }
+        clicked => { self.focus(); root.clicked(); }
     }
 
     gear := GearButton {
@@ -250,6 +250,12 @@ export component App inherits Window {
     property <[LibraryItem]> library: root.mode == Mode.remux ? root.remux-library : root.extract-library;
     property <QueueHead> active-head: root.mode == Mode.remux ? root.remux-head : root.extract-head;
     property <bool> library-root-focused;
+    changed library => {
+        if root.library-root-focused {
+            root.library-root-focused = false;
+            keys.focus();
+        }
+    }
     property <bool> title-trigger: !root.modal-open && !root.sheet-open
         && (root.mode == Mode.remux ? remux-pane.show-title : extract-pane.show-title);
     property <bool> title-dismissed;
@@ -406,7 +412,7 @@ export component App inherits Window {
                                     focus-changed(active) => {
                                         if item.root { root.library-root-focused = active; }
                                     }
-                                    clicked => { root.reveal-release(item.release, item.root); }
+                                    clicked => { self.focus(); root.reveal-release(item.release, item.root); }
                                 }
                             }
                             OpenFolderNav {

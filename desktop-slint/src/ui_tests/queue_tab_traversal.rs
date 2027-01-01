@@ -563,6 +563,14 @@ fn queue_tab_traversal_handles_extract_mode_cards_and_modals() {
     assert!(app.get_log_open());
 }
 
+fn click(app: &App, label: &str) {
+    ElementHandle::find_by_accessible_label(app, label)
+        .next()
+        .unwrap_or_else(|| panic!("missing {label}"))
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+    mock_elapsed_time(Duration::from_millis(16));
+}
+
 fn episode_list(app: &App) -> ElementHandle {
     let pane = match app.get_mode() {
         Mode::Remux => "App::remux-pane",
@@ -679,6 +687,12 @@ fn shrinking_a_long_title_keeps_focus_until_the_user_scrolls_away() {
     mock_elapsed_time(Duration::from_secs(1));
     resize(760., 520.);
     assert_episode_visible(&list, "Show 30.mkv");
+    // The user switches windows while browsing away from the focused episode.
+    for active in [false, true] {
+        app.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(active));
+        mock_elapsed_time(Duration::from_millis(16));
+    }
     press(&app, &[Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Return]);
     rt.block_on(core.state()).unwrap();
     publisher.flush();
@@ -721,6 +735,16 @@ fn escape_dismisses_the_full_folder_name_before_the_log() {
         );
         press(&app, &[Key::Escape]);
         assert!(!app.get_log_open());
+
+        if !failed {
+            // Leaving the focused Library for an empty one must release its tooltip.
+            press(&app, &[Key::Backtab, Key::Tab]);
+            click(&app, "Extract");
+            click(&app, "Remux");
+            app.set_log_open(true);
+            press(&app, &[Key::Escape]);
+            assert!(!app.get_log_open());
+        }
     }
 
     // Once the failed scan's title fits, Tab still continues to Choose another folder.
@@ -767,4 +791,40 @@ fn reordering_across_releases_keeps_the_visible_move_button_active() {
     mock_elapsed_time(Duration::from_secs(1));
     assert_episode_visible(&list, "Show 04.mkv");
     assert_eq!(move_down(), "ep03");
+}
+
+#[test]
+fn filter_clicks_keep_the_episode_anchor_on_screen_and_while_browsing() {
+    let (rt, app, core, publisher) =
+        launch_remux_with_done_episodes(30, 10, &["ep05", "ep06", "ep19"], true);
+    app.window().set_size(slint::LogicalSize::new(920., 640.));
+    app.invoke_set_filter(QueueFilter::Done);
+    publisher.flush();
+    mock_elapsed_time(Duration::from_millis(16));
+    focus_above_remux_queue(&app, false);
+    press(&app, &[Key::Tab; 2]); // Name of episode five, currently first.
+
+    // Inserting four rows above the focused episode moves it down the screen.
+    click(&app, "All 30");
+    publisher.flush();
+    mock_elapsed_time(Duration::from_millis(16));
+    let list = episode_list(&app);
+    list.scroll(0., -90.);
+    mock_elapsed_time(Duration::from_secs(1));
+    assert_episode_visible(&list, "Show 05.mkv");
+    press(&app, &[Key::Return]);
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    assert_eq!(app.get_remux_inspector().id, "ep05");
+
+    // Return to Done after scrolling away. Tab resumes from episode five.
+    list.scroll(0., -2000.);
+    mock_elapsed_time(Duration::from_secs(1));
+    click(&app, "Done 3");
+    publisher.flush();
+    mock_elapsed_time(Duration::from_millis(16));
+    press(&app, &[Key::Tab, Key::Tab, Key::Return]);
+    rt.block_on(core.state()).unwrap();
+    publisher.flush();
+    assert_eq!(app.get_remux_inspector().id, "ep06");
 }
