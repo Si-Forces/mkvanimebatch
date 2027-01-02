@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::language::test_support::SharedDisk;
+use crate::language::{LanguageFile, LanguageSaveRequest};
 use mkv_core::language::LanguagePreferences;
 
 fn prefer(subtitle: Option<&str>) -> Intent {
@@ -349,78 +351,16 @@ async fn saving_refreshes_both_queues_in_place_after_a_batch() {
     launcher.end_job(0);
 }
 
-#[derive(Clone)]
-struct SharedDisk {
-    state: Arc<Mutex<SharedDiskState>>,
-}
-
-struct SharedDiskState {
-    file: crate::language::LanguageFile,
-    fail_lock: bool,
-    fail_write: bool,
-}
-
-impl SharedDisk {
-    fn new(file: crate::language::LanguageFile) -> Self {
-        Self {
-            state: Arc::new(Mutex::new(SharedDiskState {
-                file,
-                fail_lock: false,
-                fail_write: false,
-            })),
-        }
-    }
-
-    fn set_file(&self, file: crate::language::LanguageFile) {
-        self.state.lock().unwrap().file = file;
-    }
-
-    fn file(&self) -> crate::language::LanguageFile {
-        self.state.lock().unwrap().file.clone()
-    }
-
-    fn set_fail_lock(&self, fail: bool) {
-        self.state.lock().unwrap().fail_lock = fail;
-    }
-
-    fn set_fail_write(&self, fail: bool) {
-        self.state.lock().unwrap().fail_write = fail;
-    }
-
-    fn store(&self) -> LanguageStore {
-        let loaded = self.file();
-        let state = Arc::clone(&self.state);
-        LanguageStore {
-            loaded,
-            commit: Box::new(move |plan| {
-                let mut guard = state.lock().unwrap();
-                if guard.fail_lock {
-                    return Err(crate::language::LanguageCommitError::Lock(
-                        "lock held".into(),
-                    ));
-                }
-                let read = guard.file.clone();
-                if let Some(next) = plan(read.clone()) {
-                    if guard.fail_write {
-                        return Err(crate::language::LanguageCommitError::Write {
-                            read,
-                            error: "write failed".into(),
-                        });
-                    }
-                    guard.file = crate::language::LanguageFile::Valid(next);
-                }
-                Ok(())
-            }),
-        }
-    }
-}
-
 fn prefs(video: Option<&str>, audio: Option<&str>, subtitle: Option<&str>) -> LanguagePreferences {
     LanguagePreferences {
         video: video.map(str::to_owned),
         audio: audio.map(str::to_owned),
         subtitle: subtitle.map(str::to_owned),
     }
+}
+
+async fn save(core: &CoreHandle, request: LanguageSaveRequest) -> Result<bool, String> {
+    core.dispatch(Intent::SaveLanguages(request)).await
 }
 
 #[tokio::test]
@@ -435,7 +375,7 @@ async fn pending_save_blocks_run_repeat_save_and_setup_dismissal() {
     let calls_ref = Arc::clone(&calls);
 
     let store = LanguageStore {
-        loaded: crate::language::LanguageFile::Absent,
+        loaded: LanguageFile::Absent,
         commit: Box::new(move |plan| {
             calls_ref.fetch_add(1, Ordering::SeqCst);
             if let Some(tx) = entered.lock().unwrap().take() {
@@ -444,7 +384,7 @@ async fn pending_save_blocks_run_repeat_save_and_setup_dismissal() {
             if let Some(rx) = release.lock().unwrap().take() {
                 let _ = rx.recv();
             }
-            let _ = plan(crate::language::LanguageFile::Absent);
+            let _ = plan(LanguageFile::Absent);
             Ok(())
         }),
     };
@@ -511,7 +451,7 @@ async fn two_instances_merge_independently_and_unedited_save_adopts_preserving_a
             vec![track(1, "jpn", "A_FLAC", 2), track(2, "eng", "A_AAC", 2)];
         item.metadata.subtitle_tracks = vec![subtitle(3, "ASS", "ind"), subtitle(4, "ASS", "fin")];
     }
-    let disk = SharedDisk::new(crate::language::LanguageFile::Valid(Default::default()));
+    let disk = SharedDisk::new(LanguageFile::Valid(Default::default()));
     let (core_a, _) = spawn_core_with_languages(
         FakeInspector::default().with("/anime", manifest.clone()),
         FakeLauncher::default(),
@@ -551,23 +491,16 @@ async fn two_instances_merge_independently_and_unedited_save_adopts_preserving_a
 
     // A saves English audio, B saves Finnish subtitles without changing audio.
     assert_eq!(
-        core_a
-            .dispatch(Intent::SaveLanguages(prefs(None, Some("eng"), None).into()))
-            .await,
+        save(&core_a, prefs(None, Some("eng"), None).into()).await,
         Ok(true)
     );
     assert_eq!(
-        core_b
-            .dispatch(Intent::SaveLanguages(prefs(None, None, Some("fin")).into()))
-            .await,
+        save(&core_b, prefs(None, None, Some("fin")).into()).await,
         Ok(true)
     );
 
     let merged = prefs(None, Some("eng"), Some("fin"));
-    assert_eq!(
-        disk.file(),
-        crate::language::LanguageFile::Valid(merged.clone())
-    );
+    assert_eq!(disk.file(), LanguageFile::Valid(merged.clone()));
 
     let state_b = core_b.state().await.unwrap();
     assert_eq!(state_b.languages.active, merged);
@@ -599,9 +532,7 @@ async fn two_instances_merge_independently_and_unedited_save_adopts_preserving_a
     assert!(before_a.extract.rows[0].meta.contains("Indonesian"));
 
     assert_eq!(
-        core_a
-            .dispatch(Intent::SaveLanguages(before_a.languages.active.into()))
-            .await,
+        save(&core_a, before_a.languages.active.into()).await,
         Ok(true)
     );
     let after_a = core_a.state().await.unwrap();
@@ -620,293 +551,4 @@ async fn two_instances_merge_independently_and_unedited_save_adopts_preserving_a
         std::path::Path::new("custom.ass")
     );
     assert!(after_a.extract.rows[0].meta.contains("Finnish"));
-}
-
-#[tokio::test(start_paused = true)]
-async fn conflict_resolution_retry_and_revalidation_rules() {
-    use crate::language::{ConflictResolution, FieldDecision, LanguageSaveRequest};
-
-    let disk = SharedDisk::new(crate::language::LanguageFile::Valid(Default::default()));
-    let (core, _) = spawn_core_with_languages(
-        FakeInspector::default(),
-        FakeLauncher::default(),
-        FakeSampler::default(),
-        disk.store(),
-    );
-
-    // Another instance saves audio=eng; local edits audio=jpn and subtitle=fin -> conflict on audio.
-    disk.set_file(crate::language::LanguageFile::Valid(prefs(
-        None,
-        Some("eng"),
-        None,
-    )));
-    let mixed = LanguageSaveRequest::from(prefs(None, Some("jpn"), Some("fin")));
-    assert_eq!(core.dispatch(Intent::SaveLanguages(mixed)).await, Ok(false));
-    let conflict = core.state().await.unwrap().languages;
-    assert!(!conflict.close_dialog);
-    assert_eq!(conflict.active, prefs(None, None, None));
-    assert_eq!(
-        conflict.conflicts[1]
-            .as_ref()
-            .and_then(|c| c.saved.as_deref()),
-        Some("eng")
-    );
-    assert!(conflict.conflicts[2].is_none());
-
-    // Resolve audio with UseSaved, force a lock failure, then change saved audio elsewhere to fra.
-    disk.set_fail_lock(true);
-    let use_saved = LanguageSaveRequest {
-        chosen: prefs(None, Some("jpn"), Some("fin")),
-        decisions: [
-            None,
-            Some(FieldDecision::UseSaved {
-                shown_saved: Some("eng".into()),
-            }),
-            None,
-        ],
-    };
-    assert_eq!(
-        core.dispatch(Intent::SaveLanguages(use_saved)).await,
-        Ok(false)
-    );
-    let failed = core.state().await.unwrap().languages;
-    assert!(failed.close_dialog);
-    assert!(failed
-        .warning
-        .as_deref()
-        .unwrap()
-        .contains("for this session only"));
-    // Fallback shown saved value applied for audio, local edit applied for subtitle.
-    assert_eq!(failed.active, prefs(None, Some("eng"), Some("fin")));
-
-    // Another instance changes audio to fra, lock clears, and user retries without editing audio.
-    disk.set_fail_lock(false);
-    disk.set_file(crate::language::LanguageFile::Valid(prefs(
-        None,
-        Some("fra"),
-        None,
-    )));
-    assert_eq!(
-        core.dispatch(Intent::SaveLanguages(failed.active.into()))
-            .await,
-        Ok(true)
-    );
-    let retried = core.state().await.unwrap().languages;
-    assert_eq!(retried.active, prefs(None, Some("fra"), Some("fin")));
-    assert_eq!(
-        disk.file(),
-        crate::language::LanguageFile::Valid(prefs(None, Some("fra"), Some("fin")))
-    );
-
-    // Now test KeepMine + failed save + other instance restores baseline -> must ask again.
-    disk.set_file(crate::language::LanguageFile::Valid(prefs(
-        None,
-        Some("deu"),
-        Some("fin"),
-    )));
-    assert_eq!(
-        core.dispatch(Intent::SaveLanguages(
-            prefs(None, Some("spa"), Some("fin")).into()
-        ))
-        .await,
-        Ok(false)
-    );
-    disk.set_fail_write(true);
-    let keep_mine = LanguageSaveRequest {
-        chosen: prefs(None, Some("spa"), Some("fin")),
-        decisions: [
-            None,
-            Some(FieldDecision::KeepMine {
-                authorized_saved: Some("deu".into()),
-            }),
-            None,
-        ],
-    };
-    assert_eq!(
-        core.dispatch(Intent::SaveLanguages(keep_mine)).await,
-        Ok(false)
-    );
-    let keep_failed = core.state().await.unwrap().languages;
-    assert_eq!(keep_failed.active, prefs(None, Some("spa"), Some("fin")));
-
-    // Other instance restores baseline (fra); retry must re-conflict even though disk == baseline.
-    disk.set_fail_write(false);
-    disk.set_file(crate::language::LanguageFile::Valid(prefs(
-        None,
-        Some("fra"),
-        Some("fin"),
-    )));
-    assert_eq!(
-        core.dispatch(Intent::SaveLanguages(keep_failed.active.into()))
-            .await,
-        Ok(false)
-    );
-    let reconflicted = core.state().await.unwrap().languages;
-    assert!(!reconflicted.close_dialog);
-    assert_eq!(
-        reconflicted.conflicts[1]
-            .as_ref()
-            .and_then(|c| c.saved.as_deref()),
-        Some("fra")
-    );
-
-    // Still-valid KeepMine on audio is preserved if subtitle hits a new conflict on Save.
-    disk.set_file(crate::language::LanguageFile::Valid(prefs(
-        None,
-        Some("fra"),
-        Some("jpn"),
-    )));
-    let partial_conflict = LanguageSaveRequest {
-        chosen: prefs(None, Some("spa"), Some("eng")),
-        decisions: [
-            None,
-            Some(FieldDecision::KeepMine {
-                authorized_saved: Some("fra".into()),
-            }),
-            None,
-        ],
-    };
-    assert_eq!(
-        core.dispatch(Intent::SaveLanguages(partial_conflict)).await,
-        Ok(false)
-    );
-    let preserved = core.state().await.unwrap().languages;
-    assert_eq!(
-        preserved.conflicts[1].as_ref().and_then(|c| c.resolution),
-        Some(ConflictResolution::KeepMine)
-    );
-    assert_eq!(
-        preserved.conflicts[2]
-            .as_ref()
-            .and_then(|c| c.saved.as_deref()),
-        Some("jpn")
-    );
-    assert_eq!(
-        preserved.conflicts[2].as_ref().and_then(|c| c.resolution),
-        None
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn recovery_covers_corruption_repair_read_error_and_deletion() {
-    use crate::language::{FieldDecision, LanguageFile, LanguageSaveRequest};
-
-    // 1. Startup corruption + another instance repairs before retry -> merges from defaults.
-    let disk = SharedDisk::new(LanguageFile::Corrupt);
-    let (core, _) = spawn_core_with_languages(
-        FakeInspector::default(),
-        FakeLauncher::default(),
-        FakeSampler::default(),
-        disk.store(),
-    );
-    let startup = core.state().await.unwrap().languages;
-    assert!(!startup.setup);
-    assert!(startup.warning.as_deref().unwrap().contains("overwrite"));
-
-    disk.set_file(LanguageFile::Valid(prefs(None, Some("eng"), None)));
-    assert_eq!(
-        core.dispatch(Intent::SaveLanguages(prefs(None, None, Some("fin")).into()))
-            .await,
-        Ok(true)
-    );
-    assert_eq!(
-        disk.file(),
-        LanguageFile::Valid(prefs(None, Some("eng"), Some("fin")))
-    );
-
-    // 2. Mid-session corruption preserves file on first save, allows repair on next save, or merges
-    // from last good baseline if repaired externally.
-    disk.set_file(LanguageFile::Corrupt);
-    assert_eq!(
-        core.dispatch(Intent::SaveLanguages(
-            prefs(None, Some("eng"), Some("jpn")).into()
-        ))
-        .await,
-        Ok(false)
-    );
-    assert_eq!(disk.file(), LanguageFile::Corrupt);
-    let mid_corrupt = core.state().await.unwrap().languages;
-    assert!(mid_corrupt
-        .warning
-        .as_deref()
-        .unwrap()
-        .contains("overwrite"));
-
-    // Dismissing warning must not revoke repair permission.
-    core.dispatch(Intent::DismissLanguageWarning).await.unwrap();
-    // Another instance repairs audio=deu (leaving subtitle=fin); untouched audio follows repair.
-    disk.set_file(LanguageFile::Valid(prefs(None, Some("deu"), Some("fin"))));
-    assert_eq!(
-        core.dispatch(Intent::SaveLanguages(mid_corrupt.active.into()))
-            .await,
-        Ok(true)
-    );
-    assert_eq!(
-        disk.file(),
-        LanguageFile::Valid(prefs(None, Some("deu"), Some("jpn")))
-    );
-
-    // Corrupt again and repair without external fix: first save warns, second replaces.
-    disk.set_file(LanguageFile::Corrupt);
-    assert_eq!(
-        core.dispatch(Intent::SaveLanguages(
-            prefs(Some("jpn"), Some("deu"), Some("jpn")).into()
-        ))
-        .await,
-        Ok(false)
-    );
-    assert_eq!(disk.file(), LanguageFile::Corrupt);
-    assert_eq!(
-        core.dispatch(Intent::SaveLanguages(
-            prefs(Some("jpn"), Some("deu"), Some("jpn")).into()
-        ))
-        .await,
-        Ok(true)
-    );
-    assert_eq!(
-        disk.file(),
-        LanguageFile::Valid(prefs(Some("jpn"), Some("deu"), Some("jpn")))
-    );
-
-    // 3. OS read error warns without promising overwrite and never authorizes replacement.
-    let read_err_disk = SharedDisk::new(LanguageFile::ReadError("permission denied".into()));
-    let (read_core, _) = spawn_core_with_languages(
-        FakeInspector::default(),
-        FakeLauncher::default(),
-        FakeSampler::default(),
-        read_err_disk.store(),
-    );
-    let err_start = read_core.state().await.unwrap().languages;
-    assert!(!err_start.setup);
-    assert!(!err_start.warning.as_deref().unwrap().contains("overwrite"));
-    assert_eq!(
-        read_core
-            .dispatch(Intent::SaveLanguages(prefs(None, Some("eng"), None).into()))
-            .await,
-        Ok(false)
-    );
-    assert!(matches!(read_err_disk.file(), LanguageFile::ReadError(_)));
-    let err_after = read_core.state().await.unwrap().languages;
-    assert!(!err_after.warning.as_deref().unwrap().contains("overwrite"));
-
-    // 4. Deleted after load recreates from full submitted choices, using shown saved for dropped edit.
-    disk.set_file(LanguageFile::Absent);
-    let dropped_recreate = LanguageSaveRequest {
-        chosen: prefs(Some("jpn"), Some("spa"), Some("jpn")),
-        decisions: [
-            None,
-            Some(FieldDecision::UseSaved {
-                shown_saved: Some("eng".into()),
-            }),
-            None,
-        ],
-    };
-    assert_eq!(
-        core.dispatch(Intent::SaveLanguages(dropped_recreate)).await,
-        Ok(true)
-    );
-    assert_eq!(
-        disk.file(),
-        LanguageFile::Valid(prefs(Some("jpn"), Some("eng"), Some("jpn")))
-    );
 }

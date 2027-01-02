@@ -470,7 +470,6 @@ pub struct Core<P, I, L, S> {
     next_scan_id: u64,
     assets_token: u64,
     languages: LanguageState,
-    language_store: Arc<LanguageStore>,
     snapshot: Option<JobSnapshot>,
     job_started_at: Option<Instant>,
     active: bool,
@@ -493,7 +492,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
     pub fn spawn(runtime: Handle, publisher: P, ports: Ports<I, L, S>) -> CoreHandle {
         let defaults = EffectiveSettings::defaults();
         let (inbox_tx, inbox) = mpsc::unbounded_channel();
-        let languages = LanguageState::load(&ports.languages);
+        let languages = LanguageState::load(Arc::new(ports.languages));
         let mut last_published = ViewState::new(defaults.clone());
         last_published.languages.clone_from(languages.view());
         let mut core = Core {
@@ -508,7 +507,6 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             next_scan_id: 0,
             assets_token: 0,
             languages,
-            language_store: Arc::new(ports.languages),
             snapshot: None,
             job_started_at: None,
             active: false,
@@ -709,12 +707,11 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
 
     fn start_language_op(&mut self, op: LanguageOp, reply: Reply) {
         let snapshot = self.languages.begin();
-        let store = Arc::clone(&self.language_store);
         self.dirty = true;
         self.flush();
         let inbox = self.inbox.clone();
         self.runtime.spawn_blocking(move || {
-            let settled = snapshot.commit(op, &store);
+            let settled = snapshot.commit(op);
             if let Some(inbox) = inbox.upgrade() {
                 let _ = inbox.send(Msg::LanguageSettled { settled, reply });
             }

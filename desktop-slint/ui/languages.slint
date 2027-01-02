@@ -9,7 +9,7 @@ export enum ConflictChoice { none, use-saved, keep-mine }
 export struct LanguageConflict {
     active: bool,
     saved-code: string,
-    saved-label: string,
+    resolution: ConflictChoice,
 }
 
 export global Languages {
@@ -18,31 +18,25 @@ export global Languages {
     // Video, audio and subtitle codes. Empty means the picker's `automatic` choice.
     in property <[string]> active: ["", "", ""];
     in property <bool> setup;
-    in property <bool> setup-has-saved;
     in property <bool> core-pending;
     in-out property <bool> submitting;
     out property <bool> pending: self.submitting || self.core-pending;
     in-out property <int> settled-seq;
     in-out property <[LanguageConflict]> conflicts: [
-        { active: false, saved-code: "", saved-label: "" },
-        { active: false, saved-code: "", saved-label: "" },
-        { active: false, saved-code: "", saved-label: "" },
+        { active: false, saved-code: "", resolution: ConflictChoice.none },
+        { active: false, saved-code: "", resolution: ConflictChoice.none },
+        { active: false, saved-code: "", resolution: ConflictChoice.none },
     ];
     out property <bool> open;
     // The dialog's choices, which reach Desktop Core only on save.
     in-out property <[string]> codes: ["", "", ""];
-    in-out property <[ConflictChoice]> resolutions: [
-        ConflictChoice.none,
-        ConflictChoice.none,
-        ConflictChoice.none,
-    ];
 
     out property <bool> has-conflicts: self.conflicts[0].active || self.conflicts[1].active || self.conflicts[2].active;
 
     pure public function field-needs-decision(i: int) -> bool {
         self.conflicts[i].active
             && self.codes[i] != self.conflicts[i].saved-code
-            && self.resolutions[i] == ConflictChoice.none
+            && self.conflicts[i].resolution == ConflictChoice.none
     }
 
     out property <bool> can-save: !self.field-needs-decision(0)
@@ -53,21 +47,16 @@ export global Languages {
     pure callback choice-label(field: int, code: string) -> string;
     pure callback search(automatic: string, query: string) -> LanguageOptions;
     pure callback listed(tag: string) -> string;
-    callback save(codes: [string], resolutions: [ConflictChoice], conflicts: [LanguageConflict]);
+    callback save(codes: [string], conflicts: [LanguageConflict]);
     callback dismiss-setup();
     callback cancel-dialog();
     callback dismiss();
 
     function clear-conflicts() {
         self.conflicts = [
-            { active: false, saved-code: "", saved-label: "" },
-            { active: false, saved-code: "", saved-label: "" },
-            { active: false, saved-code: "", saved-label: "" },
-        ];
-        self.resolutions = [
-            ConflictChoice.none,
-            ConflictChoice.none,
-            ConflictChoice.none,
+            { active: false, saved-code: "", resolution: ConflictChoice.none },
+            { active: false, saved-code: "", resolution: ConflictChoice.none },
+            { active: false, saved-code: "", resolution: ConflictChoice.none },
         ];
     }
 
@@ -89,7 +78,7 @@ export global Languages {
         if self.codes[index] != code {
             self.codes[index] = code;
             if self.conflicts[index].active {
-                self.resolutions[index] = ConflictChoice.none;
+                self.conflicts[index].resolution = ConflictChoice.none;
             }
         }
     }
@@ -98,7 +87,7 @@ export global Languages {
         if self.pending || index < 0 || index >= 3 || !self.conflicts[index].active {
             return;
         }
-        self.resolutions[index] = resolution;
+        self.conflicts[index].resolution = resolution;
     }
 
     public function restore-defaults() {
@@ -115,7 +104,7 @@ export global Languages {
             return;
         }
         self.submitting = true;
-        self.save(self.codes, self.resolutions, self.conflicts);
+        self.save(self.codes, self.conflicts);
     }
 
     // Leaving first-launch setup adopts saved preferences or writes defaults if still absent.
@@ -444,7 +433,7 @@ export component LanguageDialog inherits Rectangle {
                             Caption {
                                 horizontal-stretch: 1;
                                 vertical-alignment: center;
-                                text: "Saved: " + conflict.saved-label + "  ·  Yours: " + Languages.choice-label(i, Languages.codes[i]);
+                                text: "Saved: " + Languages.choice-label(i, conflict.saved-code) + "  ·  Yours: " + Languages.choice-label(i, Languages.codes[i]);
                                 color: needs-decision ? Theme.warn : Theme.mute;
                                 wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                             }
@@ -461,14 +450,14 @@ export component LanguageDialog inherits Rectangle {
                                 ChoiceButton {
                                     text: "Use saved";
                                     accessible-name: "Use saved " + row.label;
-                                    selected: Languages.resolutions[i] == ConflictChoice.use-saved;
+                                    selected: Languages.conflicts[i].resolution == ConflictChoice.use-saved;
                                     enabled: !Languages.pending;
                                     clicked => { Languages.choose-resolution(i, ConflictChoice.use-saved); }
                                 }
                                 ChoiceButton {
                                     text: "Keep mine";
                                     accessible-name: "Keep my " + row.label;
-                                    selected: Languages.resolutions[i] == ConflictChoice.keep-mine;
+                                    selected: Languages.conflicts[i].resolution == ConflictChoice.keep-mine;
                                     enabled: !Languages.pending;
                                     clicked => { Languages.choose-resolution(i, ConflictChoice.keep-mine); }
                                 }
@@ -487,7 +476,7 @@ export component LanguageDialog inherits Rectangle {
                     cancel-button := PillButton {
                         init => { self.focus(); }
                         text: !Languages.setup ? "Cancel"
-                            : Languages.setup-has-saved ? "Use saved preferences" : "Use defaults";
+                            : Languages.has-conflicts ? "Use saved preferences" : "Use defaults";
                         enabled: !Languages.pending;
                         clicked => { Languages.cancel(); }
                     }

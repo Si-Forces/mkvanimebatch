@@ -7,7 +7,9 @@ use crate::preferences;
 use crate::publisher::{install_models, SlintPublisher};
 use crate::run_log;
 use i_slint_backend_testing::{mock_elapsed_time, ElementHandle};
-use mkv_anime_batch_ui::{App, Languages, Mode, QueueFilter, Sheet, StatusTone, Theme};
+use mkv_anime_batch_ui::{
+    App, ConflictChoice, Languages, Mode, QueueFilter, Sheet, StatusTone, Theme,
+};
 use mkv_core::item_id::ItemId;
 use mkv_core::log_line::LogLine;
 use mkv_core::manifest::{InspectionManifest, InspectionMetadata, ManifestItem};
@@ -28,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Clone, Default)]
-struct FakeInspector {
+pub(crate) struct FakeInspector {
     manifests: Arc<Mutex<HashMap<String, InspectionManifest>>>,
 }
 
@@ -79,7 +81,7 @@ impl Inspector for FakeInspector {
 }
 
 #[derive(Clone, Default)]
-struct FakeLauncher {
+pub(crate) struct FakeLauncher {
     sink: Arc<Mutex<Option<(u64, PipelineMode, ActorSink)>>>,
 }
 
@@ -111,7 +113,7 @@ impl Launcher for FakeLauncher {
 }
 
 #[derive(Clone, Default)]
-struct NoSamples;
+pub(crate) struct NoSamples;
 
 impl Sampler for NoSamples {
     async fn sample(&self) -> Result<TelemetryData, String> {
