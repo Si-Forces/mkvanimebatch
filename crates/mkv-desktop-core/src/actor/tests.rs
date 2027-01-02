@@ -1,6 +1,7 @@
 use super::timers::{BUSY_PERIOD, IDLE_PERIOD};
 use super::*;
 use crate::control::StopTarget;
+use crate::language::test_support::SharedDisk;
 use crate::queue::test_support::manifest_of;
 use crate::snapshot::test_support::{
     batch_complete, batch_start, effective_settings, item_complete, item_start,
@@ -238,21 +239,6 @@ impl Sampler for FakeSampler {
     }
 }
 
-fn memory_language_store(initial: crate::language::LanguageFile) -> LanguageStore {
-    let file = Arc::new(Mutex::new(initial.clone()));
-    LanguageStore {
-        loaded: initial,
-        commit: Box::new(move |plan| {
-            let mut guard = file.lock().unwrap();
-            let read = guard.clone();
-            if let Some(next) = plan(read) {
-                *guard = crate::language::LanguageFile::Valid(next);
-            }
-            Ok(())
-        }),
-    }
-}
-
 fn spawn_core(
     inspector: FakeInspector,
     launcher: FakeLauncher,
@@ -262,7 +248,7 @@ fn spawn_core(
         inspector,
         launcher,
         sampler,
-        memory_language_store(crate::language::LanguageFile::Valid(Default::default())),
+        SharedDisk::new(crate::language::LanguageFile::Valid(Default::default())).store(),
     )
 }
 

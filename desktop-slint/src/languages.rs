@@ -6,8 +6,7 @@ use mkv_core::language::LanguagePreferences;
 use mkv_desktop_core::actor::Intent;
 use mkv_desktop_core::inspector::listed_language;
 use mkv_desktop_core::language::{
-    choice_label, label, search, ConflictResolution, FieldConflict, LanguageSaveRequest,
-    LanguageView,
+    label, search, ConflictResolution, FieldConflict, LanguageSaveRequest, LanguageView,
 };
 use slint::{ComponentHandle, Model, SharedString, StandardListViewItem};
 
@@ -41,7 +40,6 @@ pub(crate) fn show(app: &App, view: &LanguageView) {
 
     let seq = view.settled_seq as i32;
     if seq != ui.get_settled_seq() {
-        ui.set_settled_seq(seq);
         ui.set_submitting(false);
         if view.has_conflicts() {
             let conflicts = map_conflicts(&view.conflicts);
@@ -49,6 +47,7 @@ pub(crate) fn show(app: &App, view: &LanguageView) {
         } else {
             ui.invoke_close_settled();
         }
+        ui.set_settled_seq(seq);
     }
 
     // The open dialog keeps its own choices, so a later snapshot cannot undo an edit.
@@ -69,11 +68,6 @@ fn clear_submitting_on_refusal(window: slint::Weak<App>, result: Result<bool, St
 pub(crate) fn wire(app: &App, send: Intents) {
     let ui = app.global::<Languages>();
     ui.on_label(|automatic, code| label(&automatic, &code).into());
-    ui.on_choice_label(|field, code| {
-        let index = usize::try_from(field).unwrap_or(0);
-        let code = (!code.is_empty()).then_some(code.as_str());
-        choice_label(index, code).into()
-    });
     ui.on_listed(|tag| listed_language(&tag).unwrap_or_default().into());
     ui.on_search(|automatic, query| {
         let (codes, items): (Vec<SharedString>, Vec<StandardListViewItem>) =

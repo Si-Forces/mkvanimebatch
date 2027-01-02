@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::language::test_support::SharedDisk;
+use crate::language::test_support::{prefs, SharedDisk};
 use crate::language::{LanguageFile, LanguageSaveRequest};
 use mkv_core::language::LanguagePreferences;
 
@@ -351,14 +351,6 @@ async fn saving_refreshes_both_queues_in_place_after_a_batch() {
     launcher.end_job(0);
 }
 
-fn prefs(video: Option<&str>, audio: Option<&str>, subtitle: Option<&str>) -> LanguagePreferences {
-    LanguagePreferences {
-        video: video.map(str::to_owned),
-        audio: audio.map(str::to_owned),
-        subtitle: subtitle.map(str::to_owned),
-    }
-}
-
 async fn save(core: &CoreHandle, request: LanguageSaveRequest) -> Result<bool, String> {
     core.dispatch(Intent::SaveLanguages(request)).await
 }
@@ -404,7 +396,7 @@ async fn pending_save_blocks_run_repeat_save_and_setup_dismissal() {
     .unwrap();
     core.dispatch(scan(REMUX)).await.unwrap();
 
-    let first_save = core.dispatch(Intent::SaveLanguages(prefs(None, Some("eng"), None).into()));
+    let first_save = core.dispatch(Intent::SaveLanguages(prefs("", "eng", "").into()));
     tokio::task::spawn_blocking(move || entered_rx.recv().unwrap())
         .await
         .unwrap();
@@ -419,7 +411,7 @@ async fn pending_save_blocks_run_repeat_save_and_setup_dismissal() {
         Err(RUN_LANGUAGES_SAVING.into())
     );
     assert_eq!(
-        core.dispatch(Intent::SaveLanguages(prefs(None, Some("jpn"), None).into()))
+        core.dispatch(Intent::SaveLanguages(prefs("", "jpn", "").into()))
             .await,
         Ok(false)
     );
@@ -433,13 +425,10 @@ async fn pending_save_blocks_run_repeat_save_and_setup_dismissal() {
     assert!(!settled.languages.pending);
     assert!(!settled.languages.setup);
     assert!(!settled.remux.controls.run_disabled);
-    assert_eq!(settled.languages.active, prefs(None, Some("eng"), None));
+    assert_eq!(settled.languages.active, prefs("", "eng", ""));
 
     assert_eq!(core.dispatch(Intent::Run { mode: REMUX }).await, Ok(true));
-    assert_eq!(
-        launcher.launched()[0].languages,
-        prefs(None, Some("eng"), None)
-    );
+    assert_eq!(launcher.launched()[0].languages, prefs("", "eng", ""));
     launcher.end_job(0);
 }
 
@@ -452,18 +441,16 @@ async fn two_instances_merge_independently_and_unedited_save_adopts_preserving_a
         item.metadata.subtitle_tracks = vec![subtitle(3, "ASS", "ind"), subtitle(4, "ASS", "fin")];
     }
     let disk = SharedDisk::new(LanguageFile::Valid(Default::default()));
-    let (core_a, _) = spawn_core_with_languages(
-        FakeInspector::default().with("/anime", manifest.clone()),
-        FakeLauncher::default(),
-        FakeSampler::default(),
-        disk.store(),
-    );
-    let (core_b, _) = spawn_core_with_languages(
-        FakeInspector::default().with("/anime", manifest),
-        FakeLauncher::default(),
-        FakeSampler::default(),
-        disk.store(),
-    );
+    let spawn = |manifest| {
+        spawn_core_with_languages(
+            FakeInspector::default().with("/anime", manifest),
+            FakeLauncher::default(),
+            FakeSampler::default(),
+            disk.store(),
+        )
+        .0
+    };
+    let (core_a, core_b) = (spawn(manifest.clone()), spawn(manifest));
 
     for core in [&core_a, &core_b] {
         for mode in [REMUX, EXTRACT] {
@@ -490,65 +477,35 @@ async fn two_instances_merge_independently_and_unedited_save_adopts_preserving_a
     }
 
     // A saves English audio, B saves Finnish subtitles without changing audio.
-    assert_eq!(
-        save(&core_a, prefs(None, Some("eng"), None).into()).await,
-        Ok(true)
-    );
-    assert_eq!(
-        save(&core_b, prefs(None, None, Some("fin")).into()).await,
-        Ok(true)
-    );
+    assert_eq!(save(&core_a, prefs("", "eng", "").into()).await, Ok(true));
+    assert_eq!(save(&core_b, prefs("", "", "fin").into()).await, Ok(true));
 
-    let merged = prefs(None, Some("eng"), Some("fin"));
+    let merged = prefs("", "eng", "fin");
     assert_eq!(disk.file(), LanguageFile::Valid(merged.clone()));
 
+    // Saving merges the other instance's audio, updates previews in place, and keeps manual assignments.
+    let assert_merged = |state: &ViewState, merged: &LanguagePreferences| {
+        assert_eq!(state.languages.active, *merged);
+        assert_eq!(state.remux.rows[0].id, "Show 02");
+        let inspector = state.remux.inspector.as_ref().unwrap();
+        assert_eq!(
+            inspector.assignment.as_ref().unwrap().asset_path,
+            std::path::Path::new("custom.ass")
+        );
+        assert!(inspector.audio.contains("English"));
+        assert!(state.extract.rows[0].meta.contains("Finnish"));
+    };
     let state_b = core_b.state().await.unwrap();
-    assert_eq!(state_b.languages.active, merged);
-    assert_eq!(state_b.remux.rows[0].id, "Show 02");
-    assert_eq!(
-        state_b
-            .remux
-            .inspector
-            .as_ref()
-            .unwrap()
-            .assignment
-            .as_ref()
-            .unwrap()
-            .asset_path,
-        std::path::Path::new("custom.ass")
-    );
-    assert!(state_b
-        .remux
-        .inspector
-        .as_ref()
-        .unwrap()
-        .audio
-        .contains("English"));
-    assert!(state_b.extract.rows[0].meta.contains("Finnish"));
+    assert_merged(&state_b, &merged);
 
     // A stays unchanged until an unedited Save adopts both.
     let before_a = core_a.state().await.unwrap();
-    assert_eq!(before_a.languages.active, prefs(None, Some("eng"), None));
+    assert_eq!(before_a.languages.active, prefs("", "eng", ""));
     assert!(before_a.extract.rows[0].meta.contains("Indonesian"));
 
     assert_eq!(
         save(&core_a, before_a.languages.active.into()).await,
         Ok(true)
     );
-    let after_a = core_a.state().await.unwrap();
-    assert_eq!(after_a.languages.active, merged);
-    assert_eq!(after_a.remux.rows[0].id, "Show 02");
-    assert_eq!(
-        after_a
-            .remux
-            .inspector
-            .as_ref()
-            .unwrap()
-            .assignment
-            .as_ref()
-            .unwrap()
-            .asset_path,
-        std::path::Path::new("custom.ass")
-    );
-    assert!(after_a.extract.rows[0].meta.contains("Finnish"));
+    assert_merged(&core_a.state().await.unwrap(), &merged);
 }

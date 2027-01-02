@@ -123,21 +123,15 @@ impl LanguageView {
     }
 }
 
-/// What a session-only failure remembers for one field until adoption or the next save.
+/// How one field resolves on a save; session-only failures keep one per field until adoption or
+/// the next save.
 #[derive(Clone)]
-pub(crate) enum Retry {
-    /// Keep following the latest saved value; the active choice is the last shown value.
-    FollowSaved,
+pub(crate) enum FieldIntent {
+    /// Keep following the latest saved value; `shown` is the last value shown to the user.
+    FollowSaved { shown: Option<String> },
     /// Keep the active local choice, authorized against `authorized_saved`.
     KeepMine { authorized_saved: Option<String> },
-    /// Edited after a failed save: ask again unless saved now matches the draft.
-    Edited,
-}
-
-/// How one field resolves on this save.
-enum FieldIntent {
-    FollowSaved { shown: Option<String> },
-    KeepMine { authorized_saved: Option<String> },
+    /// Edited: ask again unless saved now matches the draft.
     Edited,
 }
 
@@ -181,13 +175,16 @@ impl FieldIntent {
         self,
         local: &Option<String>,
         fresh: Option<&Option<String>>,
-    ) -> (Option<String>, Retry) {
+    ) -> (Option<String>, Self) {
         match self {
-            Self::FollowSaved { shown } => (fresh.cloned().unwrap_or(shown), Retry::FollowSaved),
-            Self::KeepMine { authorized_saved } => {
-                (local.clone(), Retry::KeepMine { authorized_saved })
+            Self::FollowSaved { shown } => {
+                let value = fresh.cloned().unwrap_or(shown);
+                (value.clone(), Self::FollowSaved { shown: value })
             }
-            Self::Edited => (local.clone(), Retry::Edited),
+            Self::KeepMine { authorized_saved } => {
+                (local.clone(), Self::KeepMine { authorized_saved })
+            }
+            Self::Edited => (local.clone(), Self::Edited),
         }
     }
 }
@@ -202,7 +199,7 @@ pub(crate) enum LanguageOp {
 pub(crate) struct LanguageState {
     view: LanguageView,
     baseline: LanguagePreferences,
-    retry: [Option<Retry>; 3],
+    retry: [Option<FieldIntent>; 3],
     allow_corrupt_replace: bool,
     store: Arc<LanguageStore>,
 }
@@ -214,9 +211,7 @@ pub(crate) enum LanguageSettled {
     },
     Failed {
         active: LanguagePreferences,
-        /// Reset the comparison baseline (setup dismissal error); `None` keeps it for retry.
-        baseline: Option<LanguagePreferences>,
-        retry: [Option<Retry>; 3],
+        retry: [Option<FieldIntent>; 3],
         warning: &'static str,
         allow_corrupt_replace: bool,
     },
@@ -226,7 +221,6 @@ impl LanguageSettled {
     fn setup_failed(warning: &'static str, allow_corrupt_replace: bool) -> Self {
         Self::Failed {
             active: LanguagePreferences::default(),
-            baseline: Some(LanguagePreferences::default()),
             retry: [None, None, None],
             warning,
             allow_corrupt_replace,
@@ -323,16 +317,12 @@ impl LanguageState {
             }
             LanguageSettled::Failed {
                 active,
-                baseline,
                 retry,
                 warning,
                 allow_corrupt_replace,
             } => {
                 self.close();
                 self.view.active = active;
-                if let Some(baseline) = baseline {
-                    self.baseline = baseline;
-                }
                 self.retry = retry;
                 self.view.warning = Some(warning.into());
                 self.allow_corrupt_replace = allow_corrupt_replace;
@@ -361,7 +351,7 @@ impl LanguageState {
             to_write
         });
         match result {
-            Ok(()) => planned.unwrap_or_else(|| self.on_failure(&op, None)),
+            Ok(()) => planned.expect("language storage port must plan before succeeding"),
             Err(LanguageCommitError::Lock(_)) => self.on_failure(&op, None),
             Err(LanguageCommitError::Write { read, .. }) => self.on_failure(&op, Some(read)),
         }
@@ -442,7 +432,9 @@ impl LanguageState {
             return (LanguageSettled::Conflict { conflicts }, None);
         }
         let merged = from_array(merged);
-        (LanguageSettled::Adopted(merged.clone()), Some(merged))
+        // A no-op merge adopts the saved choices without asking the port to rewrite the file.
+        let to_write = (merged != *saved).then(|| merged.clone());
+        (LanguageSettled::Adopted(merged), to_write)
     }
 
     /// Resolve one field from an explicit resolution, an open conflict, or retry state.
@@ -454,37 +446,34 @@ impl LanguageState {
         resolution: Option<ConflictResolution>,
     ) -> Option<FieldIntent> {
         if let Some(conflict) = &self.view.conflicts[index] {
-            if let Some(resolution) = resolution {
-                return Some(match resolution {
-                    ConflictResolution::UseSaved => FieldIntent::FollowSaved {
-                        shown: conflict.saved.clone(),
-                    },
-                    ConflictResolution::KeepMine => FieldIntent::KeepMine {
-                        authorized_saved: conflict.saved.clone(),
-                    },
-                });
-            }
-            return Some(if local == &conflict.saved {
-                FieldIntent::FollowSaved {
+            return Some(match resolution {
+                Some(ConflictResolution::UseSaved) => FieldIntent::FollowSaved {
                     shown: conflict.saved.clone(),
-                }
-            } else {
-                FieldIntent::Edited
+                },
+                Some(ConflictResolution::KeepMine) => FieldIntent::KeepMine {
+                    authorized_saved: conflict.saved.clone(),
+                },
+                None if local == &conflict.saved => FieldIntent::FollowSaved {
+                    shown: conflict.saved.clone(),
+                },
+                None => FieldIntent::Edited,
             });
         }
         match &self.retry[index] {
-            Some(Retry::FollowSaved) if local == active => Some(FieldIntent::FollowSaved {
-                shown: active.clone(),
-            }),
-            Some(Retry::FollowSaved) => Some(FieldIntent::KeepMine {
+            Some(FieldIntent::FollowSaved { shown }) if local == active => {
+                Some(FieldIntent::FollowSaved {
+                    shown: shown.clone(),
+                })
+            }
+            Some(FieldIntent::FollowSaved { .. }) => Some(FieldIntent::KeepMine {
                 authorized_saved: active.clone(),
             }),
-            Some(Retry::KeepMine { authorized_saved }) if local == active => {
+            Some(FieldIntent::KeepMine { authorized_saved }) if local == active => {
                 Some(FieldIntent::KeepMine {
                     authorized_saved: authorized_saved.clone(),
                 })
             }
-            Some(Retry::KeepMine { .. }) | Some(Retry::Edited) => Some(FieldIntent::Edited),
+            Some(FieldIntent::KeepMine { .. } | FieldIntent::Edited) => Some(FieldIntent::Edited),
             None => None,
         }
     }
@@ -543,7 +532,6 @@ impl LanguageState {
 
         LanguageSettled::Failed {
             active: from_array(next_active),
-            baseline: None,
             retry,
             warning,
             allow_corrupt_replace,
@@ -594,19 +582,6 @@ fn from_array([video, audio, subtitle]: [Option<String>; 3]) -> LanguagePreferen
     }
 }
 
-/// Short display label for a Language Preferences field (`0` video, `1` audio, `2` subtitle).
-pub fn choice_label(field: usize, code: Option<&str>) -> String {
-    let default = if field == 0 {
-        "Keep original"
-    } else {
-        "Automatic"
-    };
-    match code {
-        None | Some("") => default.into(),
-        Some(code) => language_text(code),
-    }
-}
-
 /// A picker's text for `code`. `automatic` names its empty choice; the manual picker has none.
 pub fn label(automatic: &str, code: &str) -> String {
     match code {
@@ -649,6 +624,16 @@ pub fn search(automatic: &str, query: &str) -> Vec<(&'static str, String)> {
 pub(crate) mod test_support {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    /// Preferences from plain codes; an empty code means automatic.
+    pub(crate) fn prefs(video: &str, audio: &str, subtitle: &str) -> LanguagePreferences {
+        let code = |code: &str| (!code.is_empty()).then(|| code.to_owned());
+        LanguagePreferences {
+            video: code(video),
+            audio: code(audio),
+            subtitle: code(subtitle),
+        }
+    }
 
     #[derive(Clone)]
     pub(crate) struct SharedDisk {
@@ -721,27 +706,12 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::SharedDisk;
+    use super::test_support::{prefs, SharedDisk};
     use super::*;
     use std::sync::Arc;
 
-    fn prefs(
-        video: Option<&str>,
-        audio: Option<&str>,
-        subtitle: Option<&str>,
-    ) -> LanguagePreferences {
-        LanguagePreferences {
-            video: video.map(str::to_owned),
-            audio: audio.map(str::to_owned),
-            subtitle: subtitle.map(str::to_owned),
-        }
-    }
-
     fn audio(code: &str) -> LanguagePreferences {
-        LanguagePreferences {
-            audio: Some(code.to_owned()),
-            ..Default::default()
-        }
+        prefs("", code, "")
     }
 
     fn audio_resolution(resolution: ConflictResolution) -> [Option<ConflictResolution>; 3] {
@@ -755,6 +725,10 @@ mod tests {
         view.conflicts[field]
             .as_ref()
             .map(|conflict| (conflict.saved.as_deref(), conflict.resolution))
+    }
+
+    fn warning(session: &Session) -> &str {
+        session.view().warning.as_deref().unwrap_or("")
     }
 
     struct Session {
@@ -787,13 +761,14 @@ mod tests {
     }
 
     /// Baseline eng, saved fra, draft jpn; fail the save with `resolution`.
-    fn failed_resolution(disk: &SharedDisk, resolution: ConflictResolution) -> Session {
-        let mut session = Session::new(disk);
+    fn failed_resolution(resolution: ConflictResolution) -> (SharedDisk, Session) {
+        let disk = SharedDisk::new(LanguageFile::Valid(audio("eng")));
+        let mut session = Session::new(&disk);
         disk.set_valid(audio("fra"));
         assert!(!session.save(audio("jpn"), [None; 3]));
         disk.set_fail_lock(true);
         assert!(!session.save(audio("jpn"), audio_resolution(resolution)));
-        session
+        (disk, session)
     }
 
     #[test]
@@ -822,58 +797,57 @@ mod tests {
         let mut session = Session::new(&disk);
 
         // Another instance saves audio=eng; local edits audio=jpn and subtitle=fin -> conflict on audio.
-        disk.set_valid(prefs(None, Some("eng"), None));
-        assert!(!session.save(prefs(None, Some("jpn"), Some("fin")), [None; 3]));
+        disk.set_valid(audio("eng"));
+        assert!(!session.save(prefs("", "jpn", "fin"), [None; 3]));
         assert_eq!(conflict_at(session.view(), 1), Some((Some("eng"), None)));
         assert!(session.view().conflicts[2].is_none());
         assert_eq!(session.view().active, LanguagePreferences::default());
 
-        // Resolve audio with Use saved, force a lock failure, then change saved audio elsewhere to fra.
+        // Resolve audio with Use saved, then fail the save: a lock failure falls back to the
+        // shown saved value for audio, keeping the independent subtitle edit.
         disk.set_fail_lock(true);
         assert!(!session.save(
-            prefs(None, Some("jpn"), Some("fin")),
+            prefs("", "jpn", "fin"),
             audio_resolution(ConflictResolution::UseSaved),
         ));
         assert!(!session.view().has_conflicts());
-        assert!(session
-            .view()
-            .warning
-            .as_deref()
-            .unwrap()
-            .contains("for this session only"));
-        // Fallback shown saved value applied for audio, local edit applied for subtitle.
-        assert_eq!(session.view().active, prefs(None, Some("eng"), Some("fin")));
+        assert!(warning(&session).contains("for this session only"));
+        assert_eq!(session.view().active, prefs("", "eng", "fin"));
 
-        // Another instance changes audio to fra, lock clears, and user retries without editing audio.
+        // Unlock with a fresh saved audio value and fail the write: active follows that fresh
+        // value, then a retry follows another external value and writes the merged file.
         disk.set_fail_lock(false);
-        disk.set_valid(prefs(None, Some("fra"), None));
-        assert!(session.save(prefs(None, Some("eng"), Some("fin")), [None; 3]));
-        assert_eq!(session.view().active, prefs(None, Some("fra"), Some("fin")));
-        assert_eq!(
-            disk.file(),
-            LanguageFile::Valid(prefs(None, Some("fra"), Some("fin")))
-        );
+        disk.set_valid(audio("deu"));
+        disk.set_fail_write(true);
+        assert!(!session.save(prefs("", "eng", "fin"), [None; 3]));
+        assert_eq!(session.view().active, prefs("", "deu", "fin"));
+
+        disk.set_fail_write(false);
+        disk.set_valid(audio("fra"));
+        assert!(session.save(prefs("", "deu", "fin"), [None; 3]));
+        assert_eq!(session.view().active, prefs("", "fra", "fin"));
+        assert_eq!(disk.file(), LanguageFile::Valid(prefs("", "fra", "fin")));
 
         // Keep mine, failed save, then another instance restores baseline -> must ask again.
-        disk.set_valid(prefs(None, Some("deu"), Some("fin")));
-        assert!(!session.save(prefs(None, Some("spa"), Some("fin")), [None; 3]));
+        disk.set_valid(prefs("", "deu", "fin"));
+        assert!(!session.save(prefs("", "spa", "fin"), [None; 3]));
         disk.set_fail_write(true);
         assert!(!session.save(
-            prefs(None, Some("spa"), Some("fin")),
+            prefs("", "spa", "fin"),
             audio_resolution(ConflictResolution::KeepMine),
         ));
-        assert_eq!(session.view().active, prefs(None, Some("spa"), Some("fin")));
+        assert_eq!(session.view().active, prefs("", "spa", "fin"));
 
         // Other instance restores baseline (fra); retry must re-conflict even though disk == baseline.
         disk.set_fail_write(false);
-        disk.set_valid(prefs(None, Some("fra"), Some("fin")));
-        assert!(!session.save(prefs(None, Some("spa"), Some("fin")), [None; 3]));
+        disk.set_valid(prefs("", "fra", "fin"));
+        assert!(!session.save(prefs("", "spa", "fin"), [None; 3]));
         assert_eq!(conflict_at(session.view(), 1), Some((Some("fra"), None)));
 
         // Still-valid Keep mine on audio is preserved if subtitle hits a new conflict on Save.
-        disk.set_valid(prefs(None, Some("fra"), Some("jpn")));
+        disk.set_valid(prefs("", "fra", "jpn"));
         assert!(!session.save(
-            prefs(None, Some("spa"), Some("eng")),
+            prefs("", "spa", "eng"),
             audio_resolution(ConflictResolution::KeepMine),
         ));
         assert_eq!(
@@ -886,8 +860,7 @@ mod tests {
     #[test]
     fn edited_retry_fields_revalidate_against_the_shown_saved_value() {
         // Edited Use saved: the shown saved value authorizes the edit while it is still on disk.
-        let disk = SharedDisk::new(LanguageFile::Valid(audio("eng")));
-        let mut session = failed_resolution(&disk, ConflictResolution::UseSaved);
+        let (disk, mut session) = failed_resolution(ConflictResolution::UseSaved);
         assert_eq!(session.view().active, audio("fra"));
         // A second failed save keeps the shown value as the authorization.
         assert!(!session.save(audio("eng"), [None; 3]));
@@ -897,16 +870,14 @@ mod tests {
         assert_eq!(disk.file(), LanguageFile::Valid(audio("eng")));
 
         // If the saved value changed instead, ask again.
-        let disk = SharedDisk::new(LanguageFile::Valid(audio("eng")));
-        let mut session = failed_resolution(&disk, ConflictResolution::UseSaved);
+        let (disk, mut session) = failed_resolution(ConflictResolution::UseSaved);
         disk.set_fail_lock(false);
         disk.set_valid(audio("spa"));
         assert!(!session.save(audio("eng"), [None; 3]));
         assert_eq!(conflict_at(session.view(), 1), Some((Some("spa"), None)));
 
         // Edited Keep mine: ask again unless saved matches the new draft.
-        let disk = SharedDisk::new(LanguageFile::Valid(audio("eng")));
-        let mut session = failed_resolution(&disk, ConflictResolution::KeepMine);
+        let (disk, mut session) = failed_resolution(ConflictResolution::KeepMine);
         assert_eq!(session.view().active, audio("jpn"));
         // A second failed save keeps the edited context.
         assert!(!session.save(audio("eng"), [None; 3]));
@@ -916,8 +887,7 @@ mod tests {
         assert!(session.save(audio("eng"), [None; 3]));
         assert_eq!(disk.file(), LanguageFile::Valid(audio("eng")));
 
-        let disk = SharedDisk::new(LanguageFile::Valid(audio("eng")));
-        let mut session = failed_resolution(&disk, ConflictResolution::KeepMine);
+        let (disk, mut session) = failed_resolution(ConflictResolution::KeepMine);
         assert!(!session.save(audio("eng"), [None; 3]));
         disk.set_fail_lock(false);
         assert!(!session.save(audio("eng"), [None; 3]));
@@ -925,93 +895,64 @@ mod tests {
     }
 
     #[test]
-    fn preserved_use_saved_survives_rechecks_while_another_field_conflicts() {
-        // A temporary match with the draft must not forget an explicit Use saved resolution.
-        for next_audio in ["spa", "eng"] {
+    fn preserved_conflict_decisions_survive_rechecks_while_another_field_conflicts() {
+        // Use saved: a temporary match between saved and draft must not forget the decision, and
+        // choosing the displayed saved value via the picker sets the same decision.
+        for (local, resolution, next_audio) in [
+            ("jpn", Some(ConflictResolution::UseSaved), "spa"),
+            ("jpn", Some(ConflictResolution::UseSaved), "eng"),
+            ("fra", None, "spa"),
+        ] {
             let disk = SharedDisk::new(LanguageFile::Valid(audio("eng")));
             let mut session = Session::new(&disk);
             disk.set_valid(audio("fra"));
-            assert!(!session.save(prefs(None, Some("jpn"), Some("fin")), [None; 3]));
-            disk.set_valid(prefs(None, Some("jpn"), Some("deu")));
-            assert!(!session.save(
-                prefs(None, Some("jpn"), Some("fin")),
-                audio_resolution(ConflictResolution::UseSaved),
-            ));
+            assert!(!session.save(prefs("", "jpn", "fin"), [None; 3]));
+            // Saved audio now matches the draft; subtitle hits a new conflict.
+            disk.set_valid(prefs("", local, "deu"));
+            assert!(!session.save(prefs("", local, "fin"), [None, resolution, None]));
             assert_eq!(
                 conflict_at(session.view(), 1),
-                Some((Some("jpn"), Some(ConflictResolution::UseSaved)))
+                Some((Some(local), Some(ConflictResolution::UseSaved)))
             );
             assert_eq!(conflict_at(session.view(), 2), Some((Some("deu"), None)));
-            disk.set_valid(prefs(None, Some(next_audio), Some("deu")));
+            disk.set_valid(prefs("", next_audio, "deu"));
             let use_saved = [
                 None,
                 Some(ConflictResolution::UseSaved),
                 Some(ConflictResolution::UseSaved),
             ];
-            assert!(session.save(prefs(None, Some("jpn"), Some("fin")), use_saved));
+            assert!(session.save(prefs("", local, "fin"), use_saved));
             assert_eq!(
                 disk.file(),
-                LanguageFile::Valid(prefs(None, Some(next_audio), Some("deu")))
+                LanguageFile::Valid(prefs("", next_audio, "deu"))
             );
         }
 
-        // Choosing the displayed saved value via the picker also stays preserved.
-        let disk = SharedDisk::new(LanguageFile::Valid(audio("eng")));
-        let mut session = Session::new(&disk);
-        disk.set_valid(audio("fra"));
-        assert!(!session.save(prefs(None, Some("jpn"), Some("fin")), [None; 3]));
-        disk.set_valid(prefs(None, Some("fra"), Some("deu")));
-        assert!(!session.save(prefs(None, Some("fra"), Some("fin")), [None; 3]));
-        assert_eq!(
-            conflict_at(session.view(), 1),
-            Some((Some("fra"), Some(ConflictResolution::UseSaved)))
-        );
-        disk.set_valid(prefs(None, Some("spa"), Some("deu")));
-        assert!(session.save(
-            prefs(None, Some("fra"), Some("fin")),
-            [
-                None,
-                Some(ConflictResolution::UseSaved),
-                Some(ConflictResolution::UseSaved),
-            ],
-        ));
-        assert_eq!(
-            disk.file(),
-            LanguageFile::Valid(prefs(None, Some("spa"), Some("deu")))
-        );
-    }
-
-    #[test]
-    fn preserved_keep_mine_survives_rechecks_while_another_field_conflicts() {
+        // Keep mine stays authorized against the saved value shown when it was chosen.
         for (next_audio, accepted) in [("spa", false), ("fra", true)] {
-            // Baseline jpn; Keep mine restores it over fra, then saved temporarily matches it.
             let disk = SharedDisk::new(LanguageFile::Valid(audio("jpn")));
             let mut session = Session::new(&disk);
             disk.set_valid(audio("fra"));
-            assert!(!session.save(prefs(None, Some("spa"), Some("fin")), [None; 3]));
-            let keep_mine = audio_resolution(ConflictResolution::KeepMine);
-            disk.set_valid(prefs(None, Some("jpn"), Some("deu")));
-            assert!(!session.save(prefs(None, Some("jpn"), Some("fin")), keep_mine));
+            assert!(!session.save(prefs("", "spa", "fin"), [None; 3]));
+            disk.set_valid(prefs("", "jpn", "deu"));
+            assert!(!session.save(
+                prefs("", "jpn", "fin"),
+                audio_resolution(ConflictResolution::KeepMine),
+            ));
             assert_eq!(
                 conflict_at(session.view(), 1),
                 Some((Some("fra"), Some(ConflictResolution::KeepMine)))
             );
             assert_eq!(conflict_at(session.view(), 2), Some((Some("deu"), None)));
-            disk.set_valid(prefs(None, Some(next_audio), Some("deu")));
+            disk.set_valid(prefs("", next_audio, "deu"));
             let resolved = [
                 None,
                 Some(ConflictResolution::KeepMine),
                 Some(ConflictResolution::UseSaved),
             ];
-            assert_eq!(
-                session.save(prefs(None, Some("jpn"), Some("fin")), resolved),
-                accepted
-            );
+            assert_eq!(session.save(prefs("", "jpn", "fin"), resolved), accepted);
             if accepted {
-                assert_eq!(
-                    disk.file(),
-                    LanguageFile::Valid(prefs(None, Some("jpn"), Some("deu")))
-                );
+                assert_eq!(disk.file(), LanguageFile::Valid(prefs("", "jpn", "deu")));
             } else {
                 assert_eq!(conflict_at(session.view(), 1), Some((Some("spa"), None)));
             }
@@ -1024,76 +965,47 @@ mod tests {
         let disk = SharedDisk::new(LanguageFile::Corrupt);
         let mut session = Session::new(&disk);
         assert!(!session.view().setup);
-        assert!(session
-            .view()
-            .warning
-            .as_deref()
-            .unwrap()
-            .contains("overwrite"));
-        disk.set_valid(prefs(None, Some("eng"), None));
-        assert!(session.save(prefs(None, None, Some("fin")), [None; 3]));
-        assert_eq!(
-            disk.file(),
-            LanguageFile::Valid(prefs(None, Some("eng"), Some("fin")))
-        );
+        assert!(warning(&session).contains("overwrite"));
+        disk.set_valid(audio("eng"));
+        assert!(session.save(prefs("", "", "fin"), [None; 3]));
+        assert_eq!(disk.file(), LanguageFile::Valid(prefs("", "eng", "fin")));
 
         // 2. Mid-session corruption preserves file on first save, allows repair on next save, or
         // merges from the last good baseline if repaired externally.
         disk.set_file(LanguageFile::Corrupt);
-        assert!(!session.save(prefs(None, Some("eng"), Some("jpn")), [None; 3]));
+        assert!(!session.save(prefs("", "eng", "jpn"), [None; 3]));
         assert_eq!(disk.file(), LanguageFile::Corrupt);
-        assert!(session
-            .view()
-            .warning
-            .as_deref()
-            .unwrap()
-            .contains("overwrite"));
+        assert!(warning(&session).contains("overwrite"));
         // Dismissing warning must not revoke repair permission.
         assert!(session.state.dismiss_warning());
         // Another instance repairs audio=deu (leaving subtitle=fin); untouched audio follows repair.
-        disk.set_valid(prefs(None, Some("deu"), Some("fin")));
-        assert!(session.save(prefs(None, Some("eng"), Some("jpn")), [None; 3]));
-        assert_eq!(
-            disk.file(),
-            LanguageFile::Valid(prefs(None, Some("deu"), Some("jpn")))
-        );
+        disk.set_valid(prefs("", "deu", "fin"));
+        assert!(session.save(prefs("", "eng", "jpn"), [None; 3]));
+        assert_eq!(disk.file(), LanguageFile::Valid(prefs("", "deu", "jpn")));
 
         // Corrupt again and repair without external fix: first save warns, second replaces.
         disk.set_file(LanguageFile::Corrupt);
-        let both = prefs(Some("jpn"), Some("deu"), Some("jpn"));
+        let both = prefs("jpn", "deu", "jpn");
         assert!(!session.save(both.clone(), [None; 3]));
         assert_eq!(disk.file(), LanguageFile::Corrupt);
         assert!(session.save(both.clone(), [None; 3]));
         assert_eq!(disk.file(), LanguageFile::Valid(both));
 
         // 3. OS read error warns without promising overwrite and never authorizes replacement.
-        let read_err_disk = SharedDisk::new(LanguageFile::ReadError("permission denied".into()));
-        let mut read_session = Session::new(&read_err_disk);
-        assert!(!read_session.view().setup);
-        assert!(!read_session
-            .view()
-            .warning
-            .as_deref()
-            .unwrap()
-            .contains("overwrite"));
-        assert!(!read_session.save(prefs(None, Some("eng"), None), [None; 3]));
-        assert!(matches!(read_err_disk.file(), LanguageFile::ReadError(_)));
-        assert!(!read_session
-            .view()
-            .warning
-            .as_deref()
-            .unwrap()
-            .contains("overwrite"));
+        let read_disk = SharedDisk::new(LanguageFile::ReadError("permission denied".into()));
+        let mut read = Session::new(&read_disk);
+        assert!(!read.view().setup);
+        assert!(!warning(&read).contains("overwrite"));
+        assert!(!read.save(prefs("", "eng", ""), [None; 3]));
+        assert!(matches!(read_disk.file(), LanguageFile::ReadError(_)));
+        assert!(!warning(&read).contains("overwrite"));
 
         // 4. Deleted after load recreates from full submitted choices, using shown saved for dropped edit.
-        disk.set_valid(prefs(Some("jpn"), Some("eng"), Some("jpn")));
-        let dropped = prefs(Some("jpn"), Some("spa"), Some("jpn"));
+        disk.set_valid(prefs("jpn", "eng", "jpn"));
+        let dropped = prefs("jpn", "spa", "jpn");
         assert!(!session.save(dropped.clone(), [None; 3]));
         disk.set_file(LanguageFile::Absent);
         assert!(session.save(dropped, [None, Some(ConflictResolution::UseSaved), None]));
-        assert_eq!(
-            disk.file(),
-            LanguageFile::Valid(prefs(Some("jpn"), Some("eng"), Some("jpn")))
-        );
+        assert_eq!(disk.file(), LanguageFile::Valid(prefs("jpn", "eng", "jpn")));
     }
 }

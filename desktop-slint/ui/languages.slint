@@ -1,4 +1,4 @@
-import { Button, LineEdit, StandardListView } from "std-widgets.slint";
+import { Button, LineEdit, RadioGroup, ScrollView, StandardListView } from "std-widgets.slint";
 import { Caption, ClickArea, GlassPane, Surface, Theme } from "theme.slint";
 import { CapButton, PillButton } from "jobs.slint";
 
@@ -44,7 +44,6 @@ export global Languages {
         && !self.field-needs-decision(2);
 
     pure callback label(automatic: string, code: string) -> string;
-    pure callback choice-label(field: int, code: string) -> string;
     pure callback search(automatic: string, query: string) -> LanguageOptions;
     pure callback listed(tag: string) -> string;
     callback save(codes: [string], conflicts: [LanguageConflict]);
@@ -72,7 +71,7 @@ export global Languages {
     }
 
     public function choose-code(index: int, code: string) {
-        if self.pending || index < 0 || index >= 3 {
+        if self.pending {
             return;
         }
         if self.codes[index] != code {
@@ -84,7 +83,7 @@ export global Languages {
     }
 
     public function choose-resolution(index: int, resolution: ConflictChoice) {
-        if self.pending || index < 0 || index >= 3 || !self.conflicts[index].active {
+        if self.pending || !self.conflicts[index].active {
             return;
         }
         self.conflicts[index].resolution = resolution;
@@ -122,32 +121,28 @@ export global Languages {
     }
 }
 
-component ChoiceButton inherits ClickArea {
-    in property <string> text;
-    in property <string> accessible-name;
-    in property <bool> selected;
+// One conflicting field's choices. RadioGroup can't drop a selection once made, and the group
+// writes RadioButton.checked itself, so each instance owns the checked booleans bound from the
+// resolution. The dialog swaps in a fresh instance when a resolution is cleared.
+component ResolutionChoices inherits HorizontalLayout {
+    in property <int> field;
+    in property <string> label;
+    in property <ConflictChoice> resolution;
 
-    width: label.preferred-width + 20px;
-    height: 26px;
-    border-radius: 6px;
-    background: root.selected ? Theme.accent
-        : self.enabled && self.hovered ? Theme.hover : Theme.field;
-    opacity: self.enabled ? 1 : Theme.disabled-opacity;
-    border-width: 1px;
-    border-color: root.selected ? Theme.accent : Theme.edge;
-    accessible-role: radio-button;
-    accessible-checkable: true;
-    accessible-checked: root.selected;
-    accessible-label: root.accessible-name;
+    alignment: end;
+    private property <bool> use-saved: root.resolution == ConflictChoice.use-saved;
+    private property <bool> keep-mine: root.resolution == ConflictChoice.keep-mine;
 
-    label := Caption {
-        text: root.text;
-        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-        color: root.selected ? Theme.accent-fg : Theme.fg;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        accessible-role: none;
+    RadioGroup {
+        orientation: Orientation.horizontal;
+        enabled: !Languages.pending;
+        accessible-label: "Resolve " + root.label;
+        selected(value) => {
+            Languages.choose-resolution(root.field,
+                value == "Use saved" ? ConflictChoice.use-saved : ConflictChoice.keep-mine);
+        }
+        RadioButton { text: "Use saved"; checked <=> root.use-saved; }
+        RadioButton { text: "Keep mine"; checked <=> root.keep-mine; }
     }
 }
 
@@ -356,15 +351,19 @@ export component LanguageDialog inherits Rectangle {
 
         GlassPane {
             width: min(560px, root.width - 32px);
-            height: body.preferred-height;
+            height: min(body.preferred-height, root.height - 24px);
+            clip-content: true;
             accessible-role: groupbox;
             accessible-label: "Language Preferences";
             accessible-description: prompt.text;
 
             body := VerticalLayout {
-                padding: 18px;
+                padding-top: 18px;
+                padding-bottom: 18px;
                 spacing: 12px;
                 HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
                     Text {
                         text: "Language Preferences";
                         vertical-alignment: center;
@@ -382,90 +381,113 @@ export component LanguageDialog inherits Rectangle {
                         clicked => { Languages.cancel(); }
                     }
                 }
-                prompt := Text {
-                    accessible-role: none;
-                    text: Languages.has-conflicts
-                        ? "Another window saved different language preferences. Choose which values to keep, then save again."
-                        : "Choose your preferred track languages. You can change these later in Settings.";
-                    color: Languages.has-conflicts ? Theme.warn : Theme.mute;
-                    wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    prompt := Text {
+                        horizontal-stretch: 1;
+                        accessible-role: none;
+                        text: Languages.has-conflicts
+                            ? "Another window saved different language preferences. Choose which values to keep, then save again."
+                            : "Choose your preferred track languages. You can change these later in Settings.";
+                        color: Languages.has-conflicts ? Theme.warn : Theme.mute;
+                        wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
+                    }
                 }
-                for row[i] in [
-                    { label: "Video language tag", automatic: "Keep original" },
-                    { label: "Audio language", automatic: "Automatic (prefers Japanese)" },
-                    { label: "Subtitle language", automatic: "Automatic (prefers Indonesian)" },
-                ]: Rectangle {
-                    property <LanguageConflict> conflict: Languages.conflicts[i];
-                    property <bool> needs-decision: Languages.field-needs-decision(i);
-                    border-radius: conflict.active ? 8px : 0px;
-                    border-width: conflict.active ? 1px : 0px;
-                    border-color: needs-decision ? Theme.warn : Theme.accent;
-                    background: !conflict.active ? transparent
-                        : needs-decision ? Theme.warn.transparentize(88%) : Theme.sel;
-
-                    VerticalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        padding-top: conflict.active ? 8px : 0px;
-                        padding-bottom: conflict.active ? 8px : 0px;
-                        spacing: 6px;
-                        HorizontalLayout {
-                            spacing: 16px;
-                            Caption {
-                                width: 130px;
-                                text: row.label;
-                                color: Theme.fg;
-                                vertical-alignment: center;
-                                accessible-role: none;
-                            }
-                            LanguagePicker {
-                                popup-top: root.absolute-position.y;
-                                popup-bottom: root.absolute-position.y + root.height;
-                                label: row.label;
-                                automatic: row.automatic;
-                                code: Languages.codes[i];
-                                enabled: !Languages.pending;
-                                selected(code) => { Languages.choose-code(i, code); }
-                            }
-                        }
-                        if conflict.active: HorizontalLayout {
-                            spacing: 8px;
-                            Caption {
-                                horizontal-stretch: 1;
-                                vertical-alignment: center;
-                                text: "Saved: " + Languages.choice-label(i, conflict.saved-code) + "  ·  Yours: " + Languages.choice-label(i, Languages.codes[i]);
-                                color: needs-decision ? Theme.warn : Theme.mute;
-                                wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
-                            }
-                            if Languages.codes[i] == conflict.saved-code: Caption {
-                                vertical-alignment: center;
-                                text: "Matches saved";
-                                color: Theme.ok;
-                                font-weight: 600;
-                                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
-                            }
-                            if Languages.codes[i] != conflict.saved-code: HorizontalLayout {
-                                spacing: 6px;
-                                alignment: end;
-                                ChoiceButton {
-                                    text: "Use saved";
-                                    accessible-name: "Use saved " + row.label;
-                                    selected: Languages.conflicts[i].resolution == ConflictChoice.use-saved;
-                                    enabled: !Languages.pending;
-                                    clicked => { Languages.choose-resolution(i, ConflictChoice.use-saved); }
+                ScrollView {
+                    vertical-stretch: 1;
+                    preferred-height: fields.preferred-height;
+                    content-width: self.visible-width;
+                    content-height: fields.preferred-height;
+                    fields := VerticalLayout {
+                        width: parent.width;
+                        padding-left: 18px;
+                        padding-right: 18px;
+                        spacing: 12px;
+                        for row[i] in [
+                            { label: "Video language tag", automatic: "Keep original", short: "Keep original" },
+                            { label: "Audio language", automatic: "Automatic (prefers Japanese)", short: "Automatic" },
+                            { label: "Subtitle language", automatic: "Automatic (prefers Indonesian)", short: "Automatic" },
+                        ]: field := Rectangle {
+                            property <LanguageConflict> conflict: Languages.conflicts[i];
+                            property <bool> needs-decision: Languages.field-needs-decision(i);
+                            property <ConflictChoice> resolution: conflict.resolution;
+                            property <bool> radio-parity: false;
+                            // Cleared resolutions (picker edit, Restore defaults, changed saved value)
+                            // need a fresh group to show both choices unselected again.
+                            changed resolution => {
+                                if self.resolution == ConflictChoice.none {
+                                    self.radio-parity = !self.radio-parity;
                                 }
-                                ChoiceButton {
-                                    text: "Keep mine";
-                                    accessible-name: "Keep my " + row.label;
-                                    selected: Languages.conflicts[i].resolution == ConflictChoice.keep-mine;
-                                    enabled: !Languages.pending;
-                                    clicked => { Languages.choose-resolution(i, ConflictChoice.keep-mine); }
+                            }
+                            border-radius: conflict.active ? 8px : 0px;
+                            border-width: conflict.active ? 1px : 0px;
+                            border-color: needs-decision ? Theme.warn : Theme.accent;
+                            background: !conflict.active ? transparent
+                                : needs-decision ? Theme.warn.transparentize(88%) : Theme.sel;
+
+                            VerticalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                padding-top: conflict.active ? 8px : 0px;
+                                padding-bottom: conflict.active ? 8px : 0px;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 16px;
+                                    Caption {
+                                        width: 130px;
+                                        text: row.label;
+                                        color: Theme.fg;
+                                        vertical-alignment: center;
+                                        accessible-role: none;
+                                    }
+                                    LanguagePicker {
+                                        popup-top: root.absolute-position.y;
+                                        popup-bottom: root.absolute-position.y + root.height;
+                                        label: row.label;
+                                        automatic: row.automatic;
+                                        code: Languages.codes[i];
+                                        enabled: !Languages.pending;
+                                        selected(code) => { Languages.choose-code(i, code); }
+                                    }
+                                }
+                                if conflict.active: HorizontalLayout {
+                                    spacing: 8px;
+                                    Caption {
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                        text: "Saved: " + Languages.label(row.short, conflict.saved-code) + "  ·  Yours: " + Languages.label(row.short, Languages.codes[i]);
+                                        color: needs-decision ? Theme.warn : Theme.mute;
+                                        wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
+                                    }
+                                    if Languages.codes[i] == conflict.saved-code: Caption {
+                                        vertical-alignment: center;
+                                        text: "Matches saved";
+                                        color: Theme.ok;
+                                        font-weight: 600;
+                                        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                                    }
+                                    if Languages.codes[i] != conflict.saved-code: HorizontalLayout {
+                                        alignment: end;
+                                        if field.radio-parity: ResolutionChoices {
+                                            field: i;
+                                            label: row.label;
+                                            resolution: field.resolution;
+                                        }
+                                        if !field.radio-parity: ResolutionChoices {
+                                            field: i;
+                                            label: row.label;
+                                            resolution: field.resolution;
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
                 HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
                     spacing: 8px;
                     if !Languages.setup: PillButton {
                         text: "Restore defaults";

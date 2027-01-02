@@ -275,6 +275,12 @@ fn failed_save_applies_for_the_session_and_keeps_the_previous_file() {
     assert_eq!(test.summary(), CHOSEN);
     assert!(languages.get_warning().contains("for this session only"));
     assert_eq!(launch(dir.path()).summary(), DEFAULTS);
+
+    // Saving back the unchanged saved choices adopts without writing through the blocked path.
+    test.save(["", "", ""]);
+    assert!(!languages.get_open());
+    assert_eq!(languages.get_warning(), "");
+    assert_eq!(test.summary(), DEFAULTS);
 }
 
 #[test]
@@ -673,6 +679,20 @@ fn conflict_dialog_resolves_edits_restore_defaults_and_cancellation() {
     let a = launch(dir.path());
     let b = launch(dir.path());
     let ui_b = b.ui();
+    let tick = || mock_elapsed_time(Duration::from_millis(16));
+    let radio = |field: &str, label: &str| {
+        ElementQuery::from_root(&b.app)
+            .match_accessible_role(AccessibleRole::RadioGroup)
+            .match_accessible_label(format!("Resolve {field}"))
+            .find_first()
+            .unwrap()
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::RadioButton)
+            .match_accessible_label(label)
+            .find_first()
+            .unwrap()
+    };
+    let checked = |label: &str| radio("Audio language", label).accessible_checked();
 
     // Matching edits accept silently.
     a.save(["", "eng", ""]);
@@ -713,11 +733,20 @@ fn conflict_dialog_resolves_edits_restore_defaults_and_cancellation() {
         "no partial save on disk"
     );
 
-    // Choosing a third value clears resolution and keeps Save disabled.
-    ui_b.invoke_choose_resolution(1, ConflictChoice::KeepMine);
+    // A real radio click resolves the field; editing the picker clears the selection visibly and
+    // disables Save, and picking the same action again still records the resolution.
+    tick();
+    radio("Audio language", "Keep mine").mock_single_click(PointerEventButton::Left);
+    tick();
     assert!(ui_b.get_can_save());
     ui_b.invoke_choose_code(1, "spa".into());
+    tick();
     assert!(!ui_b.get_can_save());
+    assert_eq!(checked("Keep mine"), Some(false));
+    radio("Audio language", "Keep mine").mock_single_click(PointerEventButton::Left);
+    tick();
+    assert!(ui_b.get_can_save());
+    assert_eq!(checked("Keep mine"), Some(true));
 
     // Choosing the displayed saved value accepts it and enables Save.
     ui_b.invoke_choose_code(1, "deu".into());
@@ -740,10 +769,12 @@ fn conflict_dialog_resolves_edits_restore_defaults_and_cancellation() {
     b.open();
     b.choose(["", "fra", "fin"]);
     b.commit();
+    tick();
     assert!(ui_b.get_open());
     ui_b.invoke_choose_code(1, "jpn".into()); // return to baseline (jpn)
     assert!(!ui_b.get_can_save());
-    ui_b.invoke_choose_resolution(1, ConflictChoice::KeepMine);
+    radio("Audio language", "Keep mine").mock_single_click(PointerEventButton::Left);
+    tick();
     assert!(ui_b.get_can_save());
 
     // Further change on disk before confirmation must ask again on Keep mine.
@@ -753,6 +784,8 @@ fn conflict_dialog_resolves_edits_restore_defaults_and_cancellation() {
     assert!(ui_b.get_open(), "recheck must ask again after disk changed");
     assert!(!ui_b.get_can_save());
     assert_eq!(ui_b.get_conflicts().row_data(1).unwrap().saved_code, "por");
+    tick();
+    assert_eq!(checked("Keep mine"), Some(false));
 
     // Now Keep mine against por restores baseline jpn and saves independent edit fin.
     ui_b.invoke_choose_resolution(1, ConflictChoice::KeepMine);
@@ -782,6 +815,48 @@ fn conflict_dialog_resolves_edits_restore_defaults_and_cancellation() {
     let used_saved = "Video Japanese  ·  Audio German  ·  Subtitles Finnish";
     assert_eq!(b.summary(), used_saved);
     assert_eq!(launch(dir.path()).summary(), used_saved);
+
+    // Three conflicts plus the long warning stay within the minimum window, with the scrolled
+    // fields and footer reachable by keyboard and pointer.
+    std::fs::write(dir.path().join("languages"), "broken\n").unwrap();
+    b.save(["zza", "ast", "nno"]);
+    assert!(b.ui().get_warning().contains("corrupt"));
+    let d = launch(dir.path());
+    d.save(["nds", "him", "rup"]);
+    b.app
+        .window()
+        .set_size(slint::LogicalSize::new(760.0, 480.0));
+    b.open();
+    b.commit();
+    tick();
+    assert!(b.ui().get_open() && b.ui().get_has_conflicts());
+
+    let find = |role: AccessibleRole, label: &str| {
+        ElementQuery::from_root(&b.app)
+            .match_accessible_role(role)
+            .match_accessible_label(label)
+            .find_first()
+            .unwrap()
+    };
+    let pane = find(AccessibleRole::Groupbox, "Language Preferences");
+    let warning = ElementHandle::find_by_accessible_label(&b.app, &b.ui().get_warning())
+        .next()
+        .unwrap();
+    let top = pane.absolute_position();
+    assert!(
+        top.y >= warning.absolute_position().y + warning.size().height
+            && top.y + pane.size().height <= b.app.window().size().height as f32
+    );
+
+    find(AccessibleRole::Combobox, "Audio language").scroll(0., -400.);
+    tick();
+    let keep = radio("Subtitle language", "Keep mine");
+    keep.mock_single_click(PointerEventButton::Left);
+    tick();
+    assert_eq!(keep.accessible_checked(), Some(true));
+    find(AccessibleRole::Button, "Cancel").mock_single_click(PointerEventButton::Left);
+    tick();
+    assert!(!b.ui().get_open());
 }
 
 #[test]
