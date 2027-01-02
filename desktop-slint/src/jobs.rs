@@ -2,7 +2,9 @@
 
 use crate::intents::{pipeline, Intents};
 use mkv_anime_batch_ui::{App, DialogTexts, JobControls, JobProgress, Mode, Sheet, StatusTone};
-use mkv_desktop_core::actor::{Intent, ModeView, ViewState, RUN_BUSY, RUN_SCANNING};
+use mkv_desktop_core::actor::{
+    Intent, ModeView, ViewState, RUN_BUSY, RUN_LANGUAGES_SAVING, RUN_SCANNING,
+};
 use mkv_desktop_core::presentation::{close_failed_text, PillTone, CLOSE_FAILED_TITLE};
 use slint::ComponentHandle;
 use std::cell::RefCell;
@@ -78,7 +80,7 @@ pub(crate) fn wire(app: &App, send: Intents) {
             },
             move |answer| {
                 if let Err(error) = answer {
-                    if error != RUN_BUSY && error != RUN_SCANNING {
+                    if error != RUN_BUSY && error != RUN_SCANNING && error != RUN_LANGUAGES_SAVING {
                         let _ = window.upgrade_in_event_loop(move |app| {
                             let flagged = match mode {
                                 Mode::Remux => !app.get_remux_invalid().is_empty(),

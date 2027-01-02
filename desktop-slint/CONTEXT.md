@@ -7,7 +7,7 @@ Native desktop GUI over `mkv-core`: presents the episode queue, drives preflight
 | Term | Definition |
 | :--- | :--- |
 | **Desktop Core** | Toolkit-agnostic `crates/mkv-desktop-core` actor owning per-mode queue, `SettingsDraft`, `RunLog`, `JobSnapshot`, job/scan coordination, telemetry cadence, and all derived display values (ADR-0016). |
-| **Intent** | Typed input sent by the Slint host via `CoreHandle::dispatch` (scan, selection, reorder, inspect, assign/clear track, edit/step draft, preset, save language preferences, dismiss language warning, run, stop, clear cache, view visibility). |
+| **Intent** | Typed input sent by the Slint host via `CoreHandle::dispatch` (scan, selection, reorder, inspect, assign/clear track, edit/step draft, preset, save language preferences, dismiss language setup, cancel language dialog, dismiss language warning, run, stop, clear cache, view visibility). |
 | **Engine Bridge** | In-process integration layer (`job.rs`, `control.rs`, `inspection.rs`) connecting Desktop Core to `mkv-core` with panic isolation, dual event/log channels, and two-phase cancellation. |
 | **Job Slot** | Single global reservation for the one active batch across Remux and Extract; Stop cancels cooperatively (2 s) then aborts. |
 | **Directory Identity** | Canonicalized directory path produced by the Engine Bridge and compared byte-for-byte by Queue and Run preflight. |
@@ -19,7 +19,9 @@ Native desktop GUI over `mkv-core`: presents the episode queue, drives preflight
 | **Rescan** | A scan of the folder whose episodes are already in the queue, started by the user or by Run. It keeps the episodes on screen while it runs, and keeps order, selection and Track Assignments for the episodes it finds again. |
 | **Library & Episode Inspector** | Sidebar release list (scroll navigation) and right-hand episode detail pane showing output path, effective Remux video tag, audio and subtitle choices, Track Assignment controls, Extract Subtitle Preview, fonts and Language Fallback warnings. |
 | **Remux Audio Preview** | The queue row and Episode Inspector’s description of the Selected Audio Track under the current Settings Draft. It shows passthrough for copied audio or the Effective Opus Bitrate for FLAC. |
-| **Language Preferences** | App-wide choices persisted for the current user, separate from each mode’s live Settings Draft. The dialog stages changes until Save and refreshes both modes together. |
+| **Language Preferences** | App-wide choices (`video`, `audio`, `subtitle`) distinguishing **active** in-memory choices (owned by Desktop Core for the current session's previews and Runs) from **saved** per-user choices persisted in `languages` under `languages.lock` (ADR-0019). Separate from each mode’s live **Settings Draft**. |
+| **Language Preferences Draft** | Uncommitted edits staged in the open Language Preferences dialog (held by the Slint view, separate from each mode's live **Settings Draft**) until Save merges them against the session baseline and the latest saved preferences, or Cancel discards them. |
+| **Language Preference Conflict** | Per-field divergence detected under `languages.lock` when both the current session and another instance changed the same field differently since the baseline. Leaves saved and active choices untouched and keeps the Language Preferences Draft open until the user resolves each conflict (**Use saved** or **Keep mine**) or cancels. |
 | **Custom Language Tag** | A BCP-47 tag typed for a Track Assignment instead of choosing a listed language, such as `pt-BR`. |
 | **Extract Subtitle Preview** | The queue and Episode Inspector show the winning embedded ASS or SSA track and its language, or None. |
 | **Settings Draft** | Per-mode user-typed form values (not persisted across launches); parsed and converted into a `BatchRequest` solely by Desktop Core. |

@@ -634,6 +634,7 @@ pub struct Hold {
     pub owner: Option<PipelineMode>,
     pub stopping: bool,
     pub busy: bool,
+    pub language_saving: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -695,7 +696,7 @@ pub fn controls(mode: PipelineMode, view: &ModeView, hold: &Hold) -> Controls {
         } else {
             format!("{verb} {name}")
         },
-        run_disabled: hold.busy || view.scan != ScanView::Idle || unticked,
+        run_disabled: hold.busy || hold.language_saving || view.scan != ScanView::Idle || unticked,
         owns,
         stop_label: if owns && hold.stopping {
             "Stopping…"
@@ -884,6 +885,7 @@ mod tests {
             owner: Some(PipelineMode::Extract),
             stopping: false,
             busy: true,
+            ..Hold::default()
         };
         let locked = controls(PipelineMode::Remux, &view, &busy_other);
         assert!(locked.run_disabled && locked.selection_locked);

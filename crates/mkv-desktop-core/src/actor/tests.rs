@@ -238,10 +238,39 @@ impl Sampler for FakeSampler {
     }
 }
 
+fn memory_language_store(initial: crate::language::LanguageFile) -> LanguageStore {
+    let file = Arc::new(Mutex::new(initial.clone()));
+    LanguageStore {
+        loaded: initial,
+        commit: Box::new(move |plan| {
+            let mut guard = file.lock().unwrap();
+            let read = guard.clone();
+            if let Some(next) = plan(read) {
+                *guard = crate::language::LanguageFile::Valid(next);
+            }
+            Ok(())
+        }),
+    }
+}
+
 fn spawn_core(
     inspector: FakeInspector,
     launcher: FakeLauncher,
     sampler: FakeSampler,
+) -> (CoreHandle, RecordingPublisher) {
+    spawn_core_with_languages(
+        inspector,
+        launcher,
+        sampler,
+        memory_language_store(crate::language::LanguageFile::Valid(Default::default())),
+    )
+}
+
+fn spawn_core_with_languages(
+    inspector: FakeInspector,
+    launcher: FakeLauncher,
+    sampler: FakeSampler,
+    languages: LanguageStore,
 ) -> (CoreHandle, RecordingPublisher) {
     let publisher = RecordingPublisher::default();
     let core = Core::spawn(
@@ -251,10 +280,7 @@ fn spawn_core(
             inspector,
             launcher,
             sampler,
-            languages: LanguageStore {
-                loaded: Ok(Some(Default::default())),
-                save: Box::new(|_| Ok(())),
-            },
+            languages,
         },
     );
     (core, publisher)

@@ -124,9 +124,19 @@ fn harness(
     launcher: FakeLauncher,
 ) -> (tokio::runtime::Runtime, App, CoreHandle, SlintPublisher) {
     i_slint_backend_testing::init_no_event_loop();
+    let file = Arc::new(Mutex::new(mkv_desktop_core::language::LanguageFile::Valid(
+        Default::default(),
+    )));
     let languages = LanguageStore {
-        loaded: Ok(Some(Default::default())),
-        save: Box::new(|_| Ok(())),
+        loaded: mkv_desktop_core::language::LanguageFile::Valid(Default::default()),
+        commit: Box::new(move |plan| {
+            let mut guard = file.lock().unwrap();
+            let read = guard.clone();
+            if let Some(next) = plan(read) {
+                *guard = mkv_desktop_core::language::LanguageFile::Valid(next);
+            }
+            Ok(())
+        }),
     };
     harness_with(inspector, launcher, languages)
 }

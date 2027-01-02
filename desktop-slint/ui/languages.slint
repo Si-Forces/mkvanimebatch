@@ -4,43 +4,161 @@ import { CapButton, PillButton } from "jobs.slint";
 
 export struct LanguageOptions { items: [StandardListViewItem], codes: [string] }
 
+export enum ConflictChoice { none, use-saved, keep-mine }
+
+export struct LanguageConflict {
+    active: bool,
+    saved-code: string,
+    saved-label: string,
+}
+
 export global Languages {
     in property <string> summary;
     in property <string> warning;
     // Video, audio and subtitle codes. Empty means the picker's `automatic` choice.
     in property <[string]> active: ["", "", ""];
     in property <bool> setup;
+    in property <bool> setup-has-saved;
+    in property <bool> core-pending;
+    in-out property <bool> submitting;
+    out property <bool> pending: self.submitting || self.core-pending;
+    in-out property <int> settled-seq;
+    in-out property <[LanguageConflict]> conflicts: [
+        { active: false, saved-code: "", saved-label: "" },
+        { active: false, saved-code: "", saved-label: "" },
+        { active: false, saved-code: "", saved-label: "" },
+    ];
     out property <bool> open;
     // The dialog's choices, which reach Desktop Core only on save.
     in-out property <[string]> codes: ["", "", ""];
+    in-out property <[ConflictChoice]> resolutions: [
+        ConflictChoice.none,
+        ConflictChoice.none,
+        ConflictChoice.none,
+    ];
+
+    out property <bool> has-conflicts: self.conflicts[0].active || self.conflicts[1].active || self.conflicts[2].active;
+
+    pure public function field-needs-decision(i: int) -> bool {
+        self.conflicts[i].active
+            && self.codes[i] != self.conflicts[i].saved-code
+            && self.resolutions[i] == ConflictChoice.none
+    }
+
+    out property <bool> can-save: !self.field-needs-decision(0)
+        && !self.field-needs-decision(1)
+        && !self.field-needs-decision(2);
 
     pure callback label(automatic: string, code: string) -> string;
+    pure callback choice-label(field: int, code: string) -> string;
     pure callback search(automatic: string, query: string) -> LanguageOptions;
     pure callback listed(tag: string) -> string;
-    callback save(codes: [string]);
+    callback save(codes: [string], resolutions: [ConflictChoice], conflicts: [LanguageConflict]);
+    callback dismiss-setup();
+    callback cancel-dialog();
     callback dismiss();
+
+    function clear-conflicts() {
+        self.conflicts = [
+            { active: false, saved-code: "", saved-label: "" },
+            { active: false, saved-code: "", saved-label: "" },
+            { active: false, saved-code: "", saved-label: "" },
+        ];
+        self.resolutions = [
+            ConflictChoice.none,
+            ConflictChoice.none,
+            ConflictChoice.none,
+        ];
+    }
 
     public function open-dialog() {
         self.codes = [self.active[0], self.active[1], self.active[2]];
+        self.clear-conflicts();
         self.open = true;
     }
 
+    public function close-settled() {
+        self.open = false;
+        self.clear-conflicts();
+    }
+
+    public function choose-code(index: int, code: string) {
+        if self.pending || index < 0 || index >= 3 {
+            return;
+        }
+        if self.codes[index] != code {
+            self.codes[index] = code;
+            if self.conflicts[index].active {
+                self.resolutions[index] = ConflictChoice.none;
+            }
+        }
+    }
+
+    public function choose-resolution(index: int, resolution: ConflictChoice) {
+        if self.pending || index < 0 || index >= 3 || !self.conflicts[index].active {
+            return;
+        }
+        self.resolutions[index] = resolution;
+    }
+
     public function restore-defaults() {
-        self.codes = ["", "", ""];
+        if self.pending {
+            return;
+        }
+        self.choose-code(0, "");
+        self.choose-code(1, "");
+        self.choose-code(2, "");
     }
 
     public function commit() {
-        self.open = false;
-        self.save(self.codes);
+        if self.pending || !self.can-save {
+            return;
+        }
+        self.submitting = true;
+        self.save(self.codes, self.resolutions, self.conflicts);
     }
 
-    // Leaving first-launch setup saves the defaults, so it does not open again.
+    // Leaving first-launch setup adopts saved preferences or writes defaults if still absent.
     public function cancel() {
-        self.open = false;
-        if self.setup {
-            self.restore-defaults();
-            self.save(self.codes);
+        if self.pending {
+            return;
         }
+        if self.setup {
+            self.submitting = true;
+            self.dismiss-setup();
+        } else {
+            self.close-settled();
+            self.cancel-dialog();
+        }
+    }
+}
+
+component ChoiceButton inherits ClickArea {
+    in property <string> text;
+    in property <string> accessible-name;
+    in property <bool> selected;
+
+    width: label.preferred-width + 20px;
+    height: 26px;
+    border-radius: 6px;
+    background: root.selected ? Theme.accent
+        : self.enabled && self.hovered ? Theme.hover : Theme.field;
+    opacity: self.enabled ? 1 : Theme.disabled-opacity;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.edge;
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-label: root.accessible-name;
+
+    label := Caption {
+        text: root.text;
+        wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+        color: root.selected ? Theme.accent-fg : Theme.fg;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
     }
 }
 
@@ -74,8 +192,10 @@ export component LanguagePicker inherits ClickArea {
     accessible-expanded: popup.is-open;
     accessible-action-expand => { if root.enabled { root.clicked(); } }
     clicked => {
-        root.focus();
-        popup.show();
+        if root.enabled {
+            root.focus();
+            popup.show();
+        }
     }
 
     HorizontalLayout {
@@ -205,16 +325,40 @@ export component LanguageDialog inherits Rectangle {
     background: Theme.dim;
     TouchArea { }
 
-    FocusScope {
+    property <bool> pending: Languages.pending;
+    changed pending => {
+        if self.pending {
+            dialog-scope.focus();
+        }
+    }
+
+    property <int> settled-seq: Languages.settled-seq;
+    changed settled-seq => {
+        if Languages.open && Languages.has-conflicts && !Languages.pending {
+            cancel-button.focus();
+        }
+    }
+
+    dialog-scope := FocusScope {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
             let back = event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift);
+            if Languages.pending {
+                if event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.Return || event.text == " " {
+                    return accept;
+                }
+                return reject;
+            }
             if back && close.has-focus {
-                save.focus();
+                if save.enabled {
+                    save.focus();
+                } else {
+                    cancel-button.focus();
+                }
                 return accept;
             }
-            if !back && event.text == Key.Tab && save.focused {
+            if !back && event.text == Key.Tab && (save.focused || (!save.enabled && cancel-button.focused)) {
                 close.focus();
                 return accept;
             }
@@ -222,15 +366,15 @@ export component LanguageDialog inherits Rectangle {
         }
 
         GlassPane {
-            width: 540px;
+            width: min(560px, root.width - 32px);
             height: body.preferred-height;
             accessible-role: groupbox;
             accessible-label: "Language Preferences";
             accessible-description: prompt.text;
 
             body := VerticalLayout {
-                padding: 20px;
-                spacing: 14px;
+                padding: 18px;
+                spacing: 12px;
                 HorizontalLayout {
                     Text {
                         text: "Language Preferences";
@@ -244,52 +388,112 @@ export component LanguageDialog inherits Rectangle {
                     close := Button {
                         text: "×";
                         width: 32px;
+                        enabled: !Languages.pending;
                         accessible-label: "Close Language Preferences";
                         clicked => { Languages.cancel(); }
                     }
                 }
                 prompt := Text {
                     accessible-role: none;
-                    text: "Choose your preferred track languages. You can change these later in Settings.";
-                    color: Theme.mute;
-                    wrap: word-wrap;
+                    text: Languages.has-conflicts
+                        ? "Another window saved different language preferences. Choose which values to keep, then save again."
+                        : "Choose your preferred track languages. You can change these later in Settings.";
+                    color: Languages.has-conflicts ? Theme.warn : Theme.mute;
+                    wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
                 }
                 for row[i] in [
                     { label: "Video language tag", automatic: "Keep original" },
                     { label: "Audio language", automatic: "Automatic (prefers Japanese)" },
                     { label: "Subtitle language", automatic: "Automatic (prefers Indonesian)" },
-                ]: HorizontalLayout {
-                    spacing: 16px;
-                    Caption {
-                        width: 130px;
-                        text: row.label;
-                        color: Theme.fg;
-                        vertical-alignment: center;
-                        accessible-role: none;
-                    }
-                    LanguagePicker {
-                        popup-top: root.absolute-position.y;
-                        popup-bottom: root.absolute-position.y + root.height;
-                        label: row.label;
-                        automatic: row.automatic;
-                        code: Languages.codes[i];
-                        selected(code) => { Languages.codes[i] = code; }
+                ]: Rectangle {
+                    property <LanguageConflict> conflict: Languages.conflicts[i];
+                    property <bool> needs-decision: Languages.field-needs-decision(i);
+                    border-radius: conflict.active ? 8px : 0px;
+                    border-width: conflict.active ? 1px : 0px;
+                    border-color: needs-decision ? Theme.warn : Theme.accent;
+                    background: !conflict.active ? transparent
+                        : needs-decision ? Theme.warn.transparentize(88%) : Theme.sel;
+
+                    VerticalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: conflict.active ? 8px : 0px;
+                        padding-bottom: conflict.active ? 8px : 0px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 16px;
+                            Caption {
+                                width: 130px;
+                                text: row.label;
+                                color: Theme.fg;
+                                vertical-alignment: center;
+                                accessible-role: none;
+                            }
+                            LanguagePicker {
+                                popup-top: root.absolute-position.y;
+                                popup-bottom: root.absolute-position.y + root.height;
+                                label: row.label;
+                                automatic: row.automatic;
+                                code: Languages.codes[i];
+                                enabled: !Languages.pending;
+                                selected(code) => { Languages.choose-code(i, code); }
+                            }
+                        }
+                        if conflict.active: HorizontalLayout {
+                            spacing: 8px;
+                            Caption {
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                text: "Saved: " + conflict.saved-label + "  ·  Yours: " + Languages.choice-label(i, Languages.codes[i]);
+                                color: needs-decision ? Theme.warn : Theme.mute;
+                                wrap: Surface.epoch >= 0 ? word-wrap : word-wrap;
+                            }
+                            if Languages.codes[i] == conflict.saved-code: Caption {
+                                vertical-alignment: center;
+                                text: "Matches saved";
+                                color: Theme.ok;
+                                font-weight: 600;
+                                wrap: Surface.epoch >= 0 ? no-wrap : no-wrap;
+                            }
+                            if Languages.codes[i] != conflict.saved-code: HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+                                ChoiceButton {
+                                    text: "Use saved";
+                                    accessible-name: "Use saved " + row.label;
+                                    selected: Languages.resolutions[i] == ConflictChoice.use-saved;
+                                    enabled: !Languages.pending;
+                                    clicked => { Languages.choose-resolution(i, ConflictChoice.use-saved); }
+                                }
+                                ChoiceButton {
+                                    text: "Keep mine";
+                                    accessible-name: "Keep my " + row.label;
+                                    selected: Languages.resolutions[i] == ConflictChoice.keep-mine;
+                                    enabled: !Languages.pending;
+                                    clicked => { Languages.choose-resolution(i, ConflictChoice.keep-mine); }
+                                }
+                            }
+                        }
                     }
                 }
                 HorizontalLayout {
                     spacing: 8px;
                     if !Languages.setup: PillButton {
                         text: "Restore defaults";
+                        enabled: !Languages.pending;
                         clicked => { Languages.restore-defaults(); }
                     }
                     Rectangle { horizontal-stretch: 1; }
-                    PillButton {
+                    cancel-button := PillButton {
                         init => { self.focus(); }
-                        text: Languages.setup ? "Use defaults" : "Cancel";
+                        text: !Languages.setup ? "Cancel"
+                            : Languages.setup-has-saved ? "Use saved preferences" : "Use defaults";
+                        enabled: !Languages.pending;
                         clicked => { Languages.cancel(); }
                     }
                     save := CapButton {
                         text: Languages.setup ? "Save preferences" : "Save";
+                        enabled: !Languages.pending && Languages.can-save;
                         clicked => { Languages.commit(); }
                     }
                 }

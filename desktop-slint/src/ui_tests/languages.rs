@@ -32,14 +32,29 @@ impl Launched {
     }
 
     fn flush(&self) {
+        self.rt.block_on(async {
+            for _ in 0..200 {
+                let state = self.core.state().await.unwrap();
+                if !state.languages.pending {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        self.publisher.flush();
+    }
+
+    fn flush_once(&self) {
         self.rt.block_on(self.core.state()).unwrap();
         self.publisher.flush();
     }
 
     /// Edits the open dialog's choices without saving them.
     fn choose(&self, codes: [&str; 3]) {
-        let codes = codes.map(slint::SharedString::from);
-        self.app.global::<Languages>().set_codes(codes.into());
+        let ui = self.app.global::<Languages>();
+        for (i, code) in codes.into_iter().enumerate() {
+            ui.invoke_choose_code(i as i32, code.into());
+        }
     }
 
     fn codes(&self) -> Vec<String> {
@@ -589,4 +604,316 @@ fn inspector_switches_custom_language_when_finished() {
     assert_eq!(app.get_sub_language(), "custom");
     assert_eq!(app.get_sub_custom(), "fil-PH");
     assert_eq!(app.get_sub_title(), "fil");
+}
+
+#[test]
+fn two_instances_merge_independently_and_adopt_on_unedited_save() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = tempfile::tempdir().unwrap();
+    // Seed saved defaults via setup dismissal.
+    launch(dir.path()).press(&[Key::Escape]);
+
+    let a = launch(dir.path());
+    let b = launch(dir.path());
+    assert!(!a.app.global::<Languages>().get_open());
+    assert!(!b.app.global::<Languages>().get_open());
+
+    // A saves English audio.
+    a.app.global::<Languages>().invoke_open_dialog();
+    a.choose(["", "eng", ""]);
+    a.app.global::<Languages>().invoke_commit();
+    a.flush();
+    assert!(!a.app.global::<Languages>().get_open());
+    assert_eq!(
+        a.summary(),
+        "Video Keep original  ·  Audio English  ·  Subtitles Automatic"
+    );
+
+    // B saves Finnish subtitles without editing audio -> B and relaunch get both.
+    b.app.global::<Languages>().invoke_open_dialog();
+    b.choose(["", "", "fin"]);
+    b.app.global::<Languages>().invoke_commit();
+    b.flush();
+    assert!(!b.app.global::<Languages>().get_open());
+    let both = "Video Keep original  ·  Audio English  ·  Subtitles Finnish";
+    assert_eq!(b.summary(), both);
+    assert_eq!(launch(dir.path()).summary(), both);
+
+    // A remains unchanged until an unedited Save adopts both.
+    assert_eq!(
+        a.summary(),
+        "Video Keep original  ·  Audio English  ·  Subtitles Automatic"
+    );
+    a.app.global::<Languages>().invoke_open_dialog();
+    a.app.global::<Languages>().invoke_commit();
+    a.flush();
+    assert_eq!(a.summary(), both);
+}
+
+#[test]
+fn conflict_dialog_resolves_edits_restore_defaults_and_cancellation() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path()).press(&[Key::Escape]);
+
+    let a = launch(dir.path());
+    let b = launch(dir.path());
+    let ui_b = b.app.global::<Languages>();
+
+    // Matching edits accept silently.
+    a.app.global::<Languages>().invoke_open_dialog();
+    a.choose(["", "eng", ""]);
+    a.app.global::<Languages>().invoke_commit();
+    a.flush();
+
+    ui_b.invoke_open_dialog();
+    b.choose(["", "eng", ""]);
+    ui_b.invoke_commit();
+    b.flush();
+    assert!(!ui_b.get_open());
+    assert_eq!(
+        b.summary(),
+        "Video Keep original  ·  Audio English  ·  Subtitles Automatic"
+    );
+
+    // Edit-and-revert and Restore defaults before conflict: only the final value matters.
+    a.app.global::<Languages>().invoke_open_dialog();
+    a.choose(["", "jpn", ""]);
+    a.app.global::<Languages>().invoke_commit();
+    a.flush();
+
+    ui_b.invoke_open_dialog();
+    b.choose(["", "fra", ""]);
+    b.choose(["", "eng", ""]); // reverted back to baseline (eng)
+    ui_b.invoke_commit();
+    b.flush();
+    assert!(!ui_b.get_open());
+    assert_eq!(
+        b.summary(),
+        "Video Keep original  ·  Audio Japanese  ·  Subtitles Automatic"
+    );
+
+    // Mixed draft: conflict on audio + independent edit on subtitle.
+    a.app.global::<Languages>().invoke_open_dialog();
+    a.choose(["", "deu", ""]);
+    a.app.global::<Languages>().invoke_commit();
+    a.flush();
+
+    ui_b.invoke_open_dialog();
+    b.choose(["", "fra", "fin"]);
+    ui_b.invoke_commit();
+    b.flush();
+    assert!(ui_b.get_open(), "conflict must keep dialog open");
+    assert!(ui_b.get_has_conflicts());
+    assert!(
+        !ui_b.get_can_save(),
+        "Save disabled until conflict resolved"
+    );
+    assert_eq!(b.codes(), ["", "fra", "fin"], "independent edit preserved");
+    assert_eq!(
+        launch(dir.path()).summary(),
+        "Video Keep original  ·  Audio German  ·  Subtitles Automatic",
+        "no partial save on disk"
+    );
+
+    // Choosing a third value clears resolution and keeps Save disabled.
+    ui_b.invoke_choose_resolution(1, mkv_anime_batch_ui::ConflictChoice::KeepMine);
+    assert!(ui_b.get_can_save());
+    ui_b.invoke_choose_code(1, "spa".into());
+    assert!(!ui_b.get_can_save());
+
+    // Choosing the displayed saved value accepts it and enables Save.
+    ui_b.invoke_choose_code(1, "deu".into());
+    assert!(ui_b.get_can_save());
+
+    // Returning to baseline via Restore defaults requires a fresh decision.
+    ui_b.invoke_restore_defaults();
+    assert_eq!(b.codes(), ["", "", ""]);
+    assert!(!ui_b.get_can_save());
+
+    // Cancel discards draft and leaves session and disk untouched.
+    b.press(&[Key::Escape]);
+    assert!(!ui_b.get_open());
+    assert_eq!(
+        b.summary(),
+        "Video Keep original  ·  Audio Japanese  ·  Subtitles Automatic"
+    );
+
+    // Reopen, trigger conflict, return to baseline via picker and Keep mine to restore baseline.
+    ui_b.invoke_open_dialog();
+    b.choose(["", "fra", "fin"]);
+    ui_b.invoke_commit();
+    b.flush();
+    assert!(ui_b.get_open());
+    ui_b.invoke_choose_code(1, "jpn".into()); // return to baseline (jpn)
+    assert!(!ui_b.get_can_save());
+    ui_b.invoke_choose_resolution(1, mkv_anime_batch_ui::ConflictChoice::KeepMine);
+    assert!(ui_b.get_can_save());
+
+    // Further change on disk before confirmation must ask again on Keep mine.
+    a.app.global::<Languages>().invoke_open_dialog();
+    a.choose(["", "por", ""]);
+    a.app.global::<Languages>().invoke_commit();
+    a.flush();
+
+    ui_b.invoke_commit();
+    b.flush();
+    assert!(ui_b.get_open(), "recheck must ask again after disk changed");
+    assert!(!ui_b.get_can_save());
+    assert_eq!(ui_b.get_conflicts().row_data(1).unwrap().saved_code, "por");
+
+    // Now Keep mine against por restores baseline jpn and saves independent edit fin.
+    ui_b.invoke_choose_resolution(1, mkv_anime_batch_ui::ConflictChoice::KeepMine);
+    ui_b.invoke_commit();
+    b.flush();
+    assert!(!ui_b.get_open());
+    let restored = "Video Keep original  ·  Audio Japanese  ·  Subtitles Finnish";
+    assert_eq!(b.summary(), restored);
+    assert_eq!(launch(dir.path()).summary(), restored);
+
+    // Exercise Use saved in the dialog: drops the local edit and takes the latest saved even if
+    // another instance changes it again before confirmation.
+    let c = launch(dir.path());
+    c.app.global::<Languages>().invoke_open_dialog();
+    c.choose(["", "eng", "fin"]);
+    c.app.global::<Languages>().invoke_commit();
+    c.flush();
+
+    ui_b.invoke_open_dialog();
+    b.choose(["jpn", "fra", "fin"]);
+    ui_b.invoke_commit();
+    b.flush();
+    assert!(ui_b.get_open());
+    ui_b.invoke_choose_resolution(1, mkv_anime_batch_ui::ConflictChoice::UseSaved);
+    assert!(ui_b.get_can_save());
+
+    // Another instance updates audio again to deu before confirmation; Use saved accepts deu.
+    c.app.global::<Languages>().invoke_open_dialog();
+    c.choose(["", "deu", "fin"]);
+    c.app.global::<Languages>().invoke_commit();
+    c.flush();
+
+    ui_b.invoke_commit();
+    b.flush();
+    assert!(!ui_b.get_open());
+    let used_saved = "Video Japanese  ·  Audio German  ·  Subtitles Finnish";
+    assert_eq!(b.summary(), used_saved);
+    assert_eq!(launch(dir.path()).summary(), used_saved);
+}
+
+#[test]
+fn setup_dismissal_adopts_saved_and_updates_dismiss_label_on_conflict() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = tempfile::tempdir().unwrap();
+    let a = launch(dir.path());
+    let b = launch(dir.path());
+    let c = launch(dir.path());
+
+    // A saves English audio from first-launch setup.
+    a.choose(["", "eng", ""]);
+    a.app.global::<Languages>().invoke_commit();
+    a.flush();
+    assert!(!a.app.global::<Languages>().get_open());
+
+    // B dismisses setup with Escape (discarding staged edit) -> adopts A's save, no false conflict later.
+    b.choose(["", "fra", ""]);
+    b.press(&[Key::Escape]);
+    assert!(!b.app.global::<Languages>().get_open());
+    let expected = "Video Keep original  ·  Audio English  ·  Subtitles Automatic";
+    assert_eq!(b.summary(), expected);
+    b.app.global::<Languages>().invoke_open_dialog();
+    b.app.global::<Languages>().invoke_commit();
+    b.flush();
+    assert!(!b.app.global::<Languages>().get_open());
+    assert_eq!(b.summary(), expected);
+
+    // C stages conflicting audio in setup and saves -> conflict reveals saved choices and relabels dismissal.
+    let ui_c = c.app.global::<Languages>();
+    assert!(!ui_c.get_setup_has_saved());
+    c.choose(["", "jpn", ""]);
+    ui_c.invoke_commit();
+    c.flush();
+    assert!(ui_c.get_open());
+    assert!(ui_c.get_setup_has_saved());
+    assert!(ElementQuery::from_root(&c.app)
+        .match_accessible_role(AccessibleRole::Button)
+        .match_accessible_label("Use saved preferences")
+        .find_first()
+        .is_some());
+    ui_c.invoke_cancel();
+    c.flush();
+    assert!(!ui_c.get_open());
+    assert_eq!(c.summary(), expected);
+
+    // Setup dismissal encountering corruption exits setup with defaults and warning, leaving file intact.
+    let corrupt_dir = tempfile::tempdir().unwrap();
+    let d = launch(corrupt_dir.path());
+    let corrupt = "broken\n";
+    std::fs::write(corrupt_dir.path().join("languages"), corrupt).unwrap();
+    d.press(&[Key::Escape]);
+    assert!(!d.app.global::<Languages>().get_open());
+    assert_eq!(d.summary(), DEFAULTS);
+    assert!(d
+        .app
+        .global::<Languages>()
+        .get_warning()
+        .contains("corrupt"));
+    assert_eq!(
+        std::fs::read_to_string(corrupt_dir.path().join("languages")).unwrap(),
+        corrupt
+    );
+}
+
+#[test]
+fn pending_save_locks_dialog_and_timeout_recovers_on_retry() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = tempfile::tempdir().unwrap();
+    launch(dir.path()).press(&[Key::Escape]);
+
+    let test = launch(dir.path());
+    let ui = test.app.global::<Languages>();
+    ui.invoke_open_dialog();
+    test.choose(["jpn", "eng", "fin"]);
+
+    // Hold languages.lock externally so the save stays pending and then times out after 500 ms.
+    let lock_file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.path().join("languages.lock"))
+        .unwrap();
+    lock_file.try_lock().unwrap();
+
+    ui.invoke_commit();
+    // Dialog locks synchronously on submit before any Desktop Core snapshot arrives.
+    assert!(ui.get_pending());
+    assert!(ui.get_open());
+    ui.invoke_cancel();
+    assert!(ui.get_open());
+    test.flush_once();
+    assert!(ui.get_pending());
+    assert!(ui.get_open());
+    // Editing, repeat Save, and Escape are ignored while pending.
+    ui.invoke_choose_code(1, "fra".into());
+    assert_eq!(test.codes(), ["jpn", "eng", "fin"]);
+    press(&test.app, &[Key::Escape]);
+    assert!(ui.get_open());
+
+    // Wait for 500 ms timeout settlement.
+    test.flush();
+    assert!(!ui.get_pending());
+    assert!(!ui.get_open());
+    assert_eq!(test.summary(), CHOSEN);
+    assert!(ui.get_warning().contains("for this session only"));
+    assert_eq!(launch(dir.path()).summary(), DEFAULTS);
+
+    // Release the lock and retry -> persists cleanly and clears warning.
+    lock_file.unlock().unwrap();
+    drop(lock_file);
+    ui.invoke_open_dialog();
+    ui.invoke_commit();
+    test.flush();
+    assert_eq!(ui.get_warning(), "");
+    assert_eq!(launch(dir.path()).summary(), CHOSEN);
 }
