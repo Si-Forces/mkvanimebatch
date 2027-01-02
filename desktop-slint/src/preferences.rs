@@ -1,12 +1,18 @@
 //! Per-user language preferences saved under `<config dir>/com.mkvanimebatch.desktop/languages`,
-//! and the file replacement shared with the theme preference.
+//! coordinated across instances with an exclusive OS lock on `languages.lock`, plus the file
+//! replacement helper shared with the theme preference.
 
 use mkv_core::language::{canonical, LanguagePreferences};
-use mkv_desktop_core::language::LanguageStore;
+use mkv_desktop_core::language::{LanguageCommitError, LanguageFile, LanguageStore};
+use std::fs::{self, OpenOptions, TryLockError};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
+use std::time::{Duration, Instant};
 
 const FILE: &str = "languages";
+const LOCK_FILE: &str = "languages.lock";
+const LOCK_TIMEOUT: Duration = Duration::from_millis(500);
+const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Reads exactly what `write` writes, so anything else is reported instead of half applied.
 fn parse(text: &str) -> Option<LanguagePreferences> {
@@ -26,11 +32,41 @@ fn parse(text: &str) -> Option<LanguagePreferences> {
     lines.next().is_none().then_some(prefs)
 }
 
-fn load(dir: &Path) -> Result<Option<LanguagePreferences>, String> {
-    match fs::read_to_string(dir.join(FILE)) {
-        Ok(text) => parse(&text).map(Some).ok_or("invalid content".into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.to_string()),
+fn load(dir: &Path) -> LanguageFile {
+    match fs::read(dir.join(FILE)) {
+        Ok(bytes) => match std::str::from_utf8(&bytes).ok().and_then(parse) {
+            Some(prefs) => LanguageFile::Valid(prefs),
+            None => LanguageFile::Corrupt,
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => LanguageFile::Absent,
+        Err(error) => LanguageFile::ReadError(error.to_string()),
+    }
+}
+
+/// Takes an exclusive OS lock on persistent `languages.lock`, retrying contention for up to 500 ms.
+fn lock_exclusive(dir: &Path) -> io::Result<fs::File> {
+    fs::create_dir_all(dir)?;
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join(LOCK_FILE))?;
+    let deadline = Instant::now() + LOCK_TIMEOUT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "timed out waiting for languages.lock",
+                    ));
+                };
+                std::thread::sleep(remaining.min(LOCK_RETRY_INTERVAL));
+            }
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
     }
 }
 
@@ -53,16 +89,56 @@ fn write(dir: &Path, prefs: &LanguagePreferences) -> io::Result<()> {
     replace_file(dir, FILE, &text)
 }
 
+fn commit(
+    dir: &Path,
+    plan: &mut dyn FnMut(LanguageFile) -> Option<LanguagePreferences>,
+) -> Result<(), LanguageCommitError> {
+    let lock = lock_exclusive(dir).map_err(|e| LanguageCommitError::Lock(e.to_string()))?;
+    let read = load(dir);
+    let outcome = match plan(read.clone()) {
+        Some(prefs) => write(dir, &prefs).map_err(|error| LanguageCommitError::Write {
+            read,
+            error: error.to_string(),
+        }),
+        None => Ok(()),
+    };
+    let _ = lock.unlock();
+    outcome
+}
+
 pub(crate) fn store(config: Option<PathBuf>) -> LanguageStore {
-    let loaded = config.as_deref().map_or(Ok(None), load);
+    let loaded = config.as_deref().map_or(LanguageFile::Absent, load);
+    match &loaded {
+        LanguageFile::Corrupt => {
+            tracing::warn!("Cannot load language preferences: invalid content");
+        }
+        LanguageFile::ReadError(error) => {
+            tracing::warn!("Cannot load language preferences: {error}");
+        }
+        LanguageFile::Absent | LanguageFile::Valid(_) => {}
+    }
     LanguageStore {
-        loaded: loaded.inspect_err(|e| tracing::warn!("Cannot load language preferences: {e}")),
-        save: Box::new(move |prefs| {
-            config
-                .as_deref()
-                .ok_or("no user configuration directory".into())
-                .and_then(|dir| write(dir, prefs).map_err(|e| e.to_string()))
-                .inspect_err(|e| tracing::warn!("Cannot save language preferences: {e}"))
+        loaded,
+        commit: Box::new(move |plan| {
+            let result = config.as_deref().map_or_else(
+                || {
+                    Err(LanguageCommitError::Lock(
+                        "no user configuration directory".into(),
+                    ))
+                },
+                |dir| commit(dir, plan),
+            );
+            if let Err(error) = &result {
+                match error {
+                    LanguageCommitError::Lock(msg) => {
+                        tracing::warn!("Cannot lock language preferences: {msg}");
+                    }
+                    LanguageCommitError::Write { error, .. } => {
+                        tracing::warn!("Cannot save language preferences: {error}");
+                    }
+                }
+            }
+            result
         }),
     }
 }
@@ -70,6 +146,17 @@ pub(crate) fn store(config: Option<PathBuf>) -> LanguageStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_tests::{FakeInspector, FakeLauncher, NoSamples};
+    use mkv_desktop_core::actor::{Core, Intent, Ports};
+    use std::process::{Child, Command, Stdio};
+
+    fn prefs(audio: Option<&str>, subtitle: Option<&str>) -> LanguagePreferences {
+        LanguagePreferences {
+            audio: audio.map(str::to_owned),
+            subtitle: subtitle.map(str::to_owned),
+            ..Default::default()
+        }
+    }
 
     #[test]
     fn parse_rejects_missing_and_non_canonical_entries() {
@@ -82,5 +169,195 @@ mod tests {
         ] {
             assert_eq!(parse(corrupt), None, "{corrupt:?}");
         }
+    }
+
+    #[test]
+    fn load_distinguishes_invalid_utf8_from_os_read_error() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load(dir.path()), LanguageFile::Absent);
+
+        fs::write(dir.path().join(FILE), [0xff, 0xfe]).unwrap();
+        assert_eq!(load(dir.path()), LanguageFile::Corrupt);
+
+        fs::remove_file(dir.path().join(FILE)).unwrap();
+        fs::create_dir(dir.path().join(FILE)).unwrap();
+        assert!(matches!(load(dir.path()), LanguageFile::ReadError(_)));
+    }
+
+    #[test]
+    fn two_process_worker() {
+        let Some(mode) = std::env::var_os("MKV_TEST_LANG_WORKER") else {
+            return;
+        };
+        let dir = PathBuf::from(std::env::var_os("MKV_TEST_LANG_DIR").unwrap());
+        let sync = PathBuf::from(std::env::var_os("MKV_TEST_LANG_SYNC").unwrap());
+        let go = sync.join("go");
+
+        if mode == "lock" {
+            let lock = lock_exclusive(&dir).unwrap();
+            fs::write(sync.join("ready"), "ready").unwrap();
+            wait_for(&go);
+            let _ = lock.unlock();
+            return;
+        }
+
+        let audio = std::env::var("MKV_TEST_LANG_AUDIO")
+            .ok()
+            .filter(|s| !s.is_empty());
+        let subtitle = std::env::var("MKV_TEST_LANG_SUBTITLE")
+            .ok()
+            .filter(|s| !s.is_empty());
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        struct NoopPub;
+        impl mkv_desktop_core::actor::Publisher for NoopPub {
+            fn state(&self, _: &mkv_desktop_core::actor::ViewState) {}
+            fn logs(&self, _: &mkv_desktop_core::log::LogBatch) {}
+        }
+        let core = Core::spawn(
+            rt.handle().clone(),
+            NoopPub,
+            Ports {
+                inspector: FakeInspector::default(),
+                launcher: FakeLauncher::default(),
+                sampler: NoSamples,
+                languages: store(Some(dir)),
+            },
+        );
+        let _ = rt.block_on(core.state()).unwrap();
+        fs::write(sync.join("ready"), "ready").unwrap();
+        wait_for(&go);
+
+        let chosen = prefs(audio.as_deref(), subtitle.as_deref());
+        let saved = rt
+            .block_on(core.dispatch(Intent::SaveLanguages(chosen.into())))
+            .unwrap();
+        let state = rt.block_on(core.state()).unwrap().languages;
+        let outcome = if saved {
+            "saved"
+        } else {
+            assert!(
+                state.has_conflicts(),
+                "save neither succeeded nor conflicted"
+            );
+            assert_eq!(
+                state.active.audio, None,
+                "conflict must leave active unchanged"
+            );
+            "conflict"
+        };
+        fs::write(sync.join("result"), outcome).unwrap();
+    }
+
+    fn wait_for(path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !path.exists() {
+            assert!(Instant::now() < deadline, "timed out waiting for {path:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Kills and reaps the worker if the parent unwinds before waiting for it.
+    struct Worker(Child);
+
+    impl Worker {
+        fn wait_success(mut self) {
+            let status = self.0.wait().unwrap();
+            assert!(status.success(), "worker failed: {status}");
+        }
+    }
+
+    impl Drop for Worker {
+        fn drop(&mut self) {
+            if matches!(self.0.try_wait(), Ok(None)) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+
+    fn spawn_worker(dir: &Path, sync: &Path, mode: &str, audio: &str, subtitle: &str) -> Worker {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "preferences::tests::two_process_worker"])
+            .stdout(Stdio::null())
+            .env("MKV_TEST_LANG_WORKER", mode)
+            .env("MKV_TEST_LANG_DIR", dir)
+            .env("MKV_TEST_LANG_SYNC", sync)
+            .env("MKV_TEST_LANG_AUDIO", audio)
+            .env("MKV_TEST_LANG_SUBTITLE", subtitle);
+        Worker(cmd.spawn().unwrap())
+    }
+
+    fn read_outcome(sync: &Path) -> String {
+        fs::read_to_string(sync.join("result")).unwrap()
+    }
+
+    /// Runs two save workers at the same time and returns their outcomes.
+    fn run_pair(dir: &Path, a: (&str, &str), b: (&str, &str)) -> (String, String) {
+        let sync_a = tempfile::tempdir().unwrap();
+        let sync_b = tempfile::tempdir().unwrap();
+        let worker_a = spawn_worker(dir, sync_a.path(), "save", a.0, a.1);
+        let worker_b = spawn_worker(dir, sync_b.path(), "save", b.0, b.1);
+        wait_for(&sync_a.path().join("ready"));
+        wait_for(&sync_b.path().join("ready"));
+        fs::write(sync_a.path().join("go"), "go").unwrap();
+        fs::write(sync_b.path().join("go"), "go").unwrap();
+        worker_a.wait_success();
+        worker_b.wait_success();
+        (read_outcome(sync_a.path()), read_outcome(sync_b.path()))
+    }
+
+    #[test]
+    fn overlapping_saves_and_lock_timeout_across_processes() {
+        // 1. Overlapping independent edits in two separate processes both survive.
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), &LanguagePreferences::default()).unwrap();
+        let (a, b) = run_pair(dir.path(), ("eng", ""), ("", "fin"));
+        assert_eq!((a.as_str(), b.as_str()), ("saved", "saved"));
+        assert_eq!(
+            load(dir.path()),
+            LanguageFile::Valid(prefs(Some("eng"), Some("fin")))
+        );
+
+        // 2. Overlapping conflicting edits: one wins, the other conflicts and leaves disk intact.
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), &LanguagePreferences::default()).unwrap();
+        let (a, b) = run_pair(dir.path(), ("eng", ""), ("jpn", ""));
+        assert!(
+            (a.as_str(), b.as_str()) == ("saved", "conflict")
+                || (a.as_str(), b.as_str()) == ("conflict", "saved"),
+            "exactly one must win: A={a}, B={b}"
+        );
+        let winner_audio = if a == "saved" { "eng" } else { "jpn" };
+        assert_eq!(
+            load(dir.path()),
+            LanguageFile::Valid(prefs(Some(winner_audio), None))
+        );
+
+        // 3. Separate process holding languages.lock causes timeout and unchanged disk contents.
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), &LanguagePreferences::default()).unwrap();
+        let sync = tempfile::tempdir().unwrap();
+        let holder = spawn_worker(dir.path(), sync.path(), "lock", "", "");
+        wait_for(&sync.path().join("ready"));
+
+        let err = commit(dir.path(), &mut |_| Some(prefs(Some("eng"), None))).unwrap_err();
+        assert!(matches!(err, LanguageCommitError::Lock(_)), "{err:?}");
+        assert_eq!(
+            load(dir.path()),
+            LanguageFile::Valid(LanguagePreferences::default())
+        );
+
+        fs::write(sync.path().join("go"), "release").unwrap();
+        holder.wait_success();
+        assert!(dir.path().join(LOCK_FILE).exists());
+        assert!(commit(dir.path(), &mut |_| Some(prefs(Some("eng"), None))).is_ok());
+        assert_eq!(
+            load(dir.path()),
+            LanguageFile::Valid(prefs(Some("eng"), None))
+        );
     }
 }

@@ -1,6 +1,7 @@
 use super::timers::{BUSY_PERIOD, IDLE_PERIOD};
 use super::*;
 use crate::control::StopTarget;
+use crate::language::test_support::SharedDisk;
 use crate::queue::test_support::manifest_of;
 use crate::snapshot::test_support::{
     batch_complete, batch_start, effective_settings, item_complete, item_start,
@@ -243,6 +244,20 @@ fn spawn_core(
     launcher: FakeLauncher,
     sampler: FakeSampler,
 ) -> (CoreHandle, RecordingPublisher) {
+    spawn_core_with_languages(
+        inspector,
+        launcher,
+        sampler,
+        SharedDisk::new(crate::language::LanguageFile::Valid(Default::default())).store(),
+    )
+}
+
+fn spawn_core_with_languages(
+    inspector: FakeInspector,
+    launcher: FakeLauncher,
+    sampler: FakeSampler,
+    languages: LanguageStore,
+) -> (CoreHandle, RecordingPublisher) {
     let publisher = RecordingPublisher::default();
     let core = Core::spawn(
         Handle::current(),
@@ -251,10 +266,7 @@ fn spawn_core(
             inspector,
             launcher,
             sampler,
-            languages: LanguageStore {
-                loaded: Ok(Some(Default::default())),
-                save: Box::new(|_| Ok(())),
-            },
+            languages,
         },
     );
     (core, publisher)

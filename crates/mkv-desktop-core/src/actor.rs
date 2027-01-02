@@ -13,7 +13,9 @@ use crate::inspector::{
     SubtitleFields,
 };
 use crate::job::{DirectoryIdentity, JobDone, JobSink, JobStarted, JobState};
-use crate::language::{LanguageStore, LanguageView};
+use crate::language::{
+    LanguageOp, LanguageSaveRequest, LanguageSettled, LanguageState, LanguageStore, LanguageView,
+};
 use crate::log::{error_line, LogBatch, LogView, RunLog};
 use crate::presentation::{
     batch, batch_clock, chips, controls, count_text, empty_list, filter_counts, library,
@@ -25,7 +27,6 @@ use crate::snapshot::JobSnapshot;
 use crate::telemetry::{EngineSampler, Sampler, TelemetryData, TelemetryView};
 use mkv_core::assets::{AssetsSubtitles, MatchedSubtitles};
 use mkv_core::extract::is_extractable_subtitle;
-use mkv_core::language::LanguagePreferences;
 use mkv_core::log_line::{LogKind, LogLine};
 use mkv_core::manifest::InspectionManifest;
 use mkv_core::pipeline::{JobEvent, PipelineMode};
@@ -40,7 +41,7 @@ use tokio::time::Instant;
 mod start;
 mod timers;
 use start::{RunState, Step};
-pub use start::{RUN_BUSY, RUN_SCANNING};
+pub use start::{RUN_BUSY, RUN_LANGUAGES_SAVING, RUN_SCANNING};
 use timers::Telemetry;
 
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(66);
@@ -52,7 +53,9 @@ pub trait Publisher: Send + 'static {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
-    SaveLanguages(LanguagePreferences),
+    SaveLanguages(LanguageSaveRequest),
+    DismissLanguageSetup,
+    CancelLanguageDialog,
     DismissLanguageWarning,
     ScanDirectory {
         mode: PipelineMode,
@@ -266,6 +269,10 @@ enum Msg {
         result: Result<(), String>,
         reply: Reply,
     },
+    LanguageSettled {
+        settled: LanguageSettled,
+        reply: Reply,
+    },
     Sampled(Result<TelemetryData, String>),
 }
 
@@ -462,8 +469,7 @@ pub struct Core<P, I, L, S> {
     extract: ModeState,
     next_scan_id: u64,
     assets_token: u64,
-    languages: LanguageView,
-    language_store: LanguageStore,
+    languages: LanguageState,
     snapshot: Option<JobSnapshot>,
     job_started_at: Option<Instant>,
     active: bool,
@@ -486,9 +492,9 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
     pub fn spawn(runtime: Handle, publisher: P, ports: Ports<I, L, S>) -> CoreHandle {
         let defaults = EffectiveSettings::defaults();
         let (inbox_tx, inbox) = mpsc::unbounded_channel();
-        let languages = LanguageView::load(&ports.languages);
+        let languages = LanguageState::load(Arc::new(ports.languages));
         let mut last_published = ViewState::new(defaults.clone());
-        last_published.languages.clone_from(&languages);
+        last_published.languages.clone_from(languages.view());
         let mut core = Core {
             publisher,
             inspector: Arc::new(ports.inspector),
@@ -501,7 +507,6 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             next_scan_id: 0,
             assets_token: 0,
             languages,
-            language_store: ports.languages,
             snapshot: None,
             job_started_at: None,
             active: false,
@@ -630,6 +635,16 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 self.log(mode, &[line]);
                 self.answer(reply, result.map(|()| true));
             }
+            Msg::LanguageSettled { settled, reply } => {
+                let result = self.languages.apply(settled);
+                if result.refresh_previews {
+                    self.apply_languages();
+                    self.touch(PipelineMode::Remux);
+                    self.touch(PipelineMode::Extract);
+                }
+                self.dirty = true;
+                self.answer(reply, Ok(result.saved_or_adopted));
+            }
             Msg::Sampled(result) => self.sampled(result),
         }
     }
@@ -690,20 +705,46 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         });
     }
 
+    fn start_language_op(&mut self, op: LanguageOp, reply: Reply) {
+        let snapshot = self.languages.begin();
+        self.dirty = true;
+        self.flush();
+        let inbox = self.inbox.clone();
+        self.runtime.spawn_blocking(move || {
+            let settled = snapshot.commit(op);
+            if let Some(inbox) = inbox.upgrade() {
+                let _ = inbox.send(Msg::LanguageSettled { settled, reply });
+            }
+        });
+    }
+
     fn dispatch(&mut self, intent: Intent, reply: Reply) {
         match intent {
-            Intent::SaveLanguages(_) if self.busy() => {
+            Intent::SaveLanguages(_) | Intent::DismissLanguageSetup if self.busy() => {
                 self.answer(reply, Err(DRAFT_REFUSED.into()));
             }
-            Intent::SaveLanguages(chosen) => {
-                self.languages.save(chosen, &self.language_store);
-                self.apply_languages();
-                self.touch(PipelineMode::Remux);
-                self.touch(PipelineMode::Extract);
+            Intent::SaveLanguages(_) | Intent::DismissLanguageSetup if self.languages.pending() => {
+                self.answer(reply, Ok(false));
+            }
+            Intent::SaveLanguages(request) => {
+                self.start_language_op(LanguageOp::Save(request), reply);
+            }
+            Intent::DismissLanguageSetup => {
+                if !self.languages.view().setup {
+                    return self.answer(reply, Ok(false));
+                }
+                self.start_language_op(LanguageOp::DismissSetup, reply);
+            }
+            Intent::CancelLanguageDialog => {
+                if self.languages.pending() || self.languages.view().setup {
+                    return self.answer(reply, Ok(false));
+                }
+                let cleared = self.languages.clear_conflicts();
+                self.dirty |= cleared;
                 self.answer(reply, Ok(true));
             }
             Intent::DismissLanguageWarning => {
-                let dismissed = self.languages.warning.take().is_some();
+                let dismissed = self.languages.dismiss_warning();
                 self.dirty |= dismissed;
                 self.answer(reply, Ok(dismissed));
             }
@@ -772,7 +813,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 title,
                 offset,
             } => {
-                let preferred = self.languages.active.subtitle.clone();
+                let preferred = self.languages.active().subtitle.clone();
                 let answer = self.edit_queue(mode, |q| {
                     if mode == PipelineMode::Extract {
                         return Err("Track Assignments are for remux only.".into());
@@ -854,8 +895,9 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
     }
 
     fn apply_languages(&mut self) {
+        let active = self.languages.active();
         for state in [&mut self.remux, &mut self.extract] {
-            state.queue.set_languages(&self.languages.active);
+            state.queue.set_languages(active);
         }
     }
 
@@ -1048,7 +1090,9 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 settings: run.settings.clone(),
             });
         self.last_published.busy = self.busy();
-        self.last_published.languages.clone_from(&self.languages);
+        self.last_published
+            .languages
+            .clone_from(self.languages.view());
         self.last_published
             .telemetry
             .clone_from(&self.telemetry.view);
@@ -1074,6 +1118,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
                 .as_ref()
                 .is_some_and(|r| r.phase == Phase::Stopping),
             busy: self.busy(),
+            language_saving: self.languages.pending(),
         };
         let batch = self
             .run
@@ -1118,7 +1163,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
             state.queue.assignments().get(&row.id).cloned(),
             matched_subs.unwrap_or(&MatchedSubtitles::default()),
             state.queue.release_candidates(&row.release),
-            &self.languages.active,
+            self.languages.active(),
         ))
     }
 

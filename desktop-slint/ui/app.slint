@@ -4,7 +4,7 @@ import "fonts/Onest-wght.ttf";
 import "fonts/Unbounded-wght.ttf";
 import "fonts/JetBrainsMono-wght.ttf";
 import { Caption, ClickArea, GlassPane, Heading, Surface, Theme } from "theme.slint";
-import { LanguageDialog, LanguageOptions, Languages } from "languages.slint";
+import { ConflictChoice, LanguageConflict, LanguageDialog, LanguageOptions, Languages } from "languages.slint";
 import { TitleBar } from "title-bar.slint";
 import { Button, ScrollView } from "std-widgets.slint";
 import { Mode, QueueCounts, QueueFilter, QueueHead, QueuePane } from "queue.slint";
@@ -14,7 +14,7 @@ import { ChipTexts, DraftForm, GearButton, PresetItem, PresetRow, SettingsSheet,
 import { BottomBar, ConfirmDialog, DialogTexts, JobControls, JobProgress, StatusDot, StatusTone, Telemetry } from "jobs.slint";
 import { LogBadge, LogDrawer, LogFollow, LogRow, LogTone, LogToggle } from "log.slint";
 
-export { Languages, LanguageOptions, Theme, Surface, Inspector, LibraryItem, Mode, QueueCounts, QueueFilter, QueueHead, QueueRow, RowCell, RowMark, RowTone, Rung, ChipTexts, DraftForm, PresetItem, Sheet, SheetLimits, DialogTexts, JobControls, JobProgress, StatusTone, Telemetry, LogBadge, LogFollow, LogRow, LogTone }
+export { Languages, ConflictChoice, LanguageConflict, LanguageOptions, Theme, Surface, Inspector, LibraryItem, Mode, QueueCounts, QueueFilter, QueueHead, QueueRow, RowCell, RowMark, RowTone, Rung, ChipTexts, DraftForm, PresetItem, Sheet, SheetLimits, DialogTexts, JobControls, JobProgress, StatusTone, Telemetry, LogBadge, LogFollow, LogRow, LogTone }
 
 component ModeTab inherits Rectangle {
     in property <string> title;

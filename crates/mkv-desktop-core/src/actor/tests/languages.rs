@@ -1,10 +1,17 @@
 use super::*;
 
+use crate::language::test_support::{prefs, SharedDisk};
+use crate::language::{LanguageFile, LanguageSaveRequest};
+use mkv_core::language::LanguagePreferences;
+
 fn prefer(subtitle: Option<&str>) -> Intent {
-    Intent::SaveLanguages(LanguagePreferences {
-        subtitle: subtitle.map(str::to_owned),
-        ..Default::default()
-    })
+    Intent::SaveLanguages(
+        LanguagePreferences {
+            subtitle: subtitle.map(str::to_owned),
+            ..Default::default()
+        }
+        .into(),
+    )
 }
 
 fn scan(mode: PipelineMode) -> Intent {
@@ -311,7 +318,7 @@ async fn saving_refreshes_both_queues_in_place_after_a_batch() {
         audio: Some("eng".into()),
         subtitle: Some("eng".into()),
     };
-    core.dispatch(Intent::SaveLanguages(prefs.clone()))
+    core.dispatch(Intent::SaveLanguages(prefs.clone().into()))
         .await
         .unwrap();
     let state = core.state().await.unwrap();
@@ -334,7 +341,7 @@ async fn saving_refreshes_both_queues_in_place_after_a_batch() {
     );
 
     prefs.subtitle = Some("jpn".into());
-    core.dispatch(Intent::SaveLanguages(prefs.clone()))
+    core.dispatch(Intent::SaveLanguages(prefs.clone().into()))
         .await
         .unwrap();
     let extract = core.state().await.unwrap().extract;
@@ -342,4 +349,163 @@ async fn saving_refreshes_both_queues_in_place_after_a_batch() {
     core.dispatch(Intent::Run { mode: REMUX }).await.unwrap();
     assert_eq!(launcher.launched()[1].languages, prefs);
     launcher.end_job(0);
+}
+
+async fn save(core: &CoreHandle, request: LanguageSaveRequest) -> Result<bool, String> {
+    core.dispatch(Intent::SaveLanguages(request)).await
+}
+
+#[tokio::test]
+async fn pending_save_blocks_run_repeat_save_and_setup_dismissal() {
+    use std::sync::mpsc;
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let entered = Arc::new(Mutex::new(Some(entered_tx)));
+    let release = Arc::new(Mutex::new(Some(release_rx)));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_ref = Arc::clone(&calls);
+
+    let store = LanguageStore {
+        loaded: LanguageFile::Absent,
+        commit: Box::new(move |plan| {
+            calls_ref.fetch_add(1, Ordering::SeqCst);
+            if let Some(tx) = entered.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = release.lock().unwrap().take() {
+                let _ = rx.recv();
+            }
+            let _ = plan(LanguageFile::Absent);
+            Ok(())
+        }),
+    };
+
+    let scanner = FakeInspector::default().with("/anime", manifest_of(&["Show 01"]));
+    let launcher = FakeLauncher::default();
+    let (core, _) =
+        spawn_core_with_languages(scanner, launcher.clone(), FakeSampler::default(), store);
+    core.dispatch(Intent::EditDraft {
+        mode: REMUX,
+        changes: DraftChanges {
+            input_dir: Some("/anime".into()),
+            ..Default::default()
+        },
+    })
+    .await
+    .unwrap();
+    core.dispatch(scan(REMUX)).await.unwrap();
+
+    let first_save = core.dispatch(Intent::SaveLanguages(prefs("", "eng", "").into()));
+    tokio::task::spawn_blocking(move || entered_rx.recv().unwrap())
+        .await
+        .unwrap();
+
+    let state = core.state().await.unwrap();
+    assert!(state.languages.pending);
+    assert!(state.remux.controls.run_disabled);
+
+    // Run, repeat Save, and setup dismissal must not race a pending save.
+    assert_eq!(
+        core.dispatch(Intent::Run { mode: REMUX }).await,
+        Err(RUN_LANGUAGES_SAVING.into())
+    );
+    assert_eq!(
+        core.dispatch(Intent::SaveLanguages(prefs("", "jpn", "").into()))
+            .await,
+        Ok(false)
+    );
+    assert_eq!(core.dispatch(Intent::DismissLanguageSetup).await, Ok(false));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    release_tx.send(()).unwrap();
+    assert_eq!(first_save.await, Ok(true));
+
+    let settled = core.state().await.unwrap();
+    assert!(!settled.languages.pending);
+    assert!(!settled.languages.setup);
+    assert!(!settled.remux.controls.run_disabled);
+    assert_eq!(settled.languages.active, prefs("", "eng", ""));
+
+    assert_eq!(core.dispatch(Intent::Run { mode: REMUX }).await, Ok(true));
+    assert_eq!(launcher.launched()[0].languages, prefs("", "eng", ""));
+    launcher.end_job(0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_instances_merge_independently_and_unedited_save_adopts_preserving_assignments() {
+    let mut manifest = manifest_of(&["Show 01", "Show 02"]);
+    for item in &mut manifest.items {
+        item.metadata.audio_tracks =
+            vec![track(1, "jpn", "A_FLAC", 2), track(2, "eng", "A_AAC", 2)];
+        item.metadata.subtitle_tracks = vec![subtitle(3, "ASS", "ind"), subtitle(4, "ASS", "fin")];
+    }
+    let disk = SharedDisk::new(LanguageFile::Valid(Default::default()));
+    let spawn = |manifest| {
+        spawn_core_with_languages(
+            FakeInspector::default().with("/anime", manifest),
+            FakeLauncher::default(),
+            FakeSampler::default(),
+            disk.store(),
+        )
+        .0
+    };
+    let (core_a, core_b) = (spawn(manifest.clone()), spawn(manifest));
+
+    for core in [&core_a, &core_b] {
+        for mode in [REMUX, EXTRACT] {
+            core.dispatch(scan(mode)).await.unwrap();
+            core.dispatch(Intent::Reorder {
+                mode,
+                id: "Show 02".into(),
+                direction: Direction::Up,
+            })
+            .await
+            .unwrap();
+        }
+        core.dispatch(Intent::AssignSubtitle {
+            mode: REMUX,
+            id: "Show 02".into(),
+            path: "custom.ass".into(),
+            language: "fra".into(),
+            custom_language: String::new(),
+            title: "Manual".into(),
+            offset: String::new(),
+        })
+        .await
+        .unwrap();
+    }
+
+    // A saves English audio, B saves Finnish subtitles without changing audio.
+    assert_eq!(save(&core_a, prefs("", "eng", "").into()).await, Ok(true));
+    assert_eq!(save(&core_b, prefs("", "", "fin").into()).await, Ok(true));
+
+    let merged = prefs("", "eng", "fin");
+    assert_eq!(disk.file(), LanguageFile::Valid(merged.clone()));
+
+    // Saving merges the other instance's audio, updates previews in place, and keeps manual assignments.
+    let assert_merged = |state: &ViewState, merged: &LanguagePreferences| {
+        assert_eq!(state.languages.active, *merged);
+        assert_eq!(state.remux.rows[0].id, "Show 02");
+        let inspector = state.remux.inspector.as_ref().unwrap();
+        assert_eq!(
+            inspector.assignment.as_ref().unwrap().asset_path,
+            std::path::Path::new("custom.ass")
+        );
+        assert!(inspector.audio.contains("English"));
+        assert!(state.extract.rows[0].meta.contains("Finnish"));
+    };
+    let state_b = core_b.state().await.unwrap();
+    assert_merged(&state_b, &merged);
+
+    // A stays unchanged until an unedited Save adopts both.
+    let before_a = core_a.state().await.unwrap();
+    assert_eq!(before_a.languages.active, prefs("", "eng", ""));
+    assert!(before_a.extract.rows[0].meta.contains("Indonesian"));
+
+    assert_eq!(
+        save(&core_a, before_a.languages.active.into()).await,
+        Ok(true)
+    );
+    assert_merged(&core_a.state().await.unwrap(), &merged);
 }

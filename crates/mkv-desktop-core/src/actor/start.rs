@@ -35,6 +35,8 @@ pub(super) struct RunState {
 
 pub const RUN_BUSY: &str = "A job is already running or stopping. Wait for it to finish.";
 pub const RUN_SCANNING: &str = "The folder is being scanned; a batch can start once the scan ends.";
+pub const RUN_LANGUAGES_SAVING: &str =
+    "Language preferences are being saved. Wait for it to finish.";
 const INSPECTION_FAILED: &str = "Input inspection failed; job was not started.";
 const STOP_REQUESTED: &str = "Stop requested; waiting for shutdown.";
 
@@ -57,6 +59,9 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         if self.busy() {
             return self.answer_run(mode, reply, Err(RUN_BUSY.into()));
         }
+        if self.languages.pending() {
+            return self.answer_run(mode, reply, Err(RUN_LANGUAGES_SAVING.into()));
+        }
         let state = self.mode(mode);
         match state.scan {
             ScanView::Idle => {}
@@ -78,7 +83,7 @@ impl<P: Publisher, I: Inspector, L: Launcher, S: Sampler> Core<P, I, L, S> {
         };
         let captured = Captured::of(&state.queue);
         self.dirty |= unflagged;
-        request.languages = self.languages.active.clone();
+        request.languages = self.languages.active().clone();
         self.set_outcome(mode, None);
         self.attempt += 1;
         let attempt = self.attempt;
